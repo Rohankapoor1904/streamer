@@ -1,0 +1,815 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  Vibration,
+  View,
+} from 'react-native';
+import { FlashList } from '@shopify/flash-list';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Clipboard from 'expo-clipboard';
+import { Ionicons } from '@expo/vector-icons';
+import { searchAllAddons, getInbuiltAddons } from '../utils/addons';
+import { fetchMetaDetail } from '../utils/cinemeta';
+import { useDownloads } from '../context/DownloadContext';
+import { useTheme } from '../context/ThemeContext';
+import { darkTheme, lightTheme } from '../styles/theme';
+import * as Network from 'expo-network';
+import { isGatewayReady, startGatewayHealthPolling, verifyAndRestartPolling } from '../utils/GatewayReady';
+import { extensionManager } from '../utils/ExtensionManager';
+import AnimatedCard from '../components/AnimatedCard';
+
+const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
+const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
+const EMBEDDED_GATEWAY_TARGET = '127.0.0.1:3045';
+
+const normalizeStreamForUI = (stream) => {
+  // 1. Detect loopback
+  let hostname = '';
+  if (stream.url && typeof stream.url === 'string' && stream.url.startsWith('http')) {
+    try {
+      const match = stream.url.match(/^https?:\/\/([^/?#:]+)/i);
+      if (match) hostname = match[1];
+    } catch (_) {}
+  }
+  const isLoopback = !!(stream.url && LOOPBACK_HOST_PATTERN.test(hostname));
+  const isDirectHttp = !!(stream.url && stream.url.startsWith('http') && !isLoopback);
+
+  // 2. Pre-calculate sorting tier
+  let tier = 3;
+  if (stream.isCached && stream.url && stream.url.startsWith('http')) {
+    tier = 0;
+  } else if (stream.url && stream.url.startsWith('http')) {
+    tier = isLoopback ? 2 : 1;
+  }
+
+  // 3. Pre-calculate and standardize size representation robustly
+  let size = stream.size || '';
+  const bytes = stream.behaviorHints?.videoSize || stream.size || stream.filesize;
+  if (typeof bytes === 'number' && bytes > 0) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      size = `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    } else if (bytes >= 1024 * 1024) {
+      size = `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    } else {
+      size = `${(bytes / 1024).toFixed(0)} KB`;
+    }
+  } else if (typeof bytes === 'string' && /^\d+$/.test(bytes)) {
+    const bytesNum = parseInt(bytes, 10);
+    if (bytesNum >= 1024 * 1024 * 1024) {
+      size = `${(bytesNum / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    } else if (bytesNum >= 1024 * 1024) {
+      size = `${(bytesNum / (1024 * 1024)).toFixed(1)} MB`;
+    } else {
+      size = `${(bytesNum / 1024).toFixed(0)} KB`;
+    }
+  } else if (stream.title || stream.description) {
+    const text = stream.title || stream.description || '';
+    const sizeMatch = text.match(/\b([\d.]+)\s*(GB|MB|GiB|MiB|gib|mib|gb|mb)\b/i);
+    if (sizeMatch) {
+      const val = parseFloat(sizeMatch[1]);
+      const unit = sizeMatch[2].toUpperCase().replace('I', ''); // standardise GiB -> GB, MiB -> MB
+      if (!isNaN(val)) {
+        size = `${val} ${unit}`;
+      }
+    }
+  }
+
+  return {
+    ...stream,
+    isLoopback,
+    isDirectHttp,
+    tier,
+    size,
+  };
+};
+
+const getStreamDedupKey = (stream) => {
+  if (!stream) return '';
+  const baseKey = `${stream.addonId || stream.addonName || 'stream'}::${stream.url || stream.infoHash || stream.link || ''}`;
+  return [
+    baseKey,
+    stream.fileIdx ?? '',
+    stream.quality ?? '',
+    stream.title ?? '',
+    stream.server ?? '',
+  ].join('::');
+};
+
+
+const normalizeGatewayHost = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  return value.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+};
+
+const rewriteLoopbackUrl = (rawUrl, replacementHost) => {
+  if (!rawUrl || !replacementHost) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!LOOPBACK_HOST_PATTERN.test(parsed.hostname)) return rawUrl;
+    parsed.hostname = replacementHost;
+    return parsed.toString();
+  } catch (_) { return rawUrl; }
+};
+
+const parseGatewayTarget = (value) => {
+  if (!value || typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (!parsed.hostname) return null;
+    const port = Number(parsed.port);
+    return { host: parsed.hostname, port: Number.isInteger(port) && port > 0 ? port : 3045 };
+  } catch (_) {
+    const cleaned = trimmed.replace(/^https?:\/\//i, '').split('/')[0];
+    const [host, rawPort] = cleaned.split(':');
+    const port = Number(rawPort);
+    if (!host) return null;
+    return { host, port: Number.isInteger(port) && port > 0 ? port : 3045 };
+  }
+};
+
+const buildGatewayTorrentUrl = (target, infoHash, fileIdx, trackers = []) => {
+  if (!target || !target.host || !infoHash) return '';
+  const queryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
+  if (fileIdx !== undefined && fileIdx !== null && `${fileIdx}` !== '') {
+    queryParts.push(`fileIdx=${encodeURIComponent(String(fileIdx))}`);
+  }
+  if (Array.isArray(trackers)) {
+    trackers.forEach((t) => {
+      if (typeof t === 'string' && t.trim()) queryParts.push(`tr=${encodeURIComponent(t.trim())}`);
+    });
+  }
+  return `http://${target.host}:${target.port}/api/stream?${queryParts.join('&')}`;
+};
+
+const QUALITY_COLORS = {
+  '4K':    '#A78BFA',   // champagne gold for 4K
+  '2160p': '#A78BFA',
+  '1080p': '#8EAEC6',   // icy slate blue for 1080p
+  '720p':  '#A3C4A8',   // muted sage green for 720p
+  '480p':  '#D4A865',   // warm muted amber for 480p
+  'SD':    '#8FA5CC',   // muted for SD
+};
+
+const QUALITY_RANK = { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
+
+const getQualityColor = (quality) => {
+  if (!quality) return null;
+  for (const [key, color] of Object.entries(QUALITY_COLORS)) {
+    if (quality.toUpperCase().includes(key.toUpperCase())) return color;
+  }
+  return null;
+};
+
+const resolvePlayableUrl = async (rawUrl) => {
+  if (!rawUrl) return rawUrl;
+  try {
+    // 1. Try the user-configured gateway IP first
+    const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+    const normalizedHost = normalizeGatewayHost(storedHost || '');
+    if (normalizedHost) {
+      return rewriteLoopbackUrl(rawUrl, normalizedHost);
+    }
+    // 2. Auto-detect device WiFi IP to replace loopback URLs (127.0.0.1, localhost)
+    //    This allows local Stremio streams to work without manual settings
+    const parsed = (() => { try { return new URL(rawUrl); } catch (_) { return null; } })();
+    if (parsed && LOOPBACK_HOST_PATTERN.test(parsed.hostname)) {
+      try {
+        const ipInfo = await Network.getIpAddressAsync();
+        if (ipInfo && ipInfo !== '0.0.0.0' && ipInfo !== '127.0.0.1') {
+          parsed.hostname = ipInfo;
+          return parsed.toString();
+        }
+      } catch (_) { }
+    }
+    return rawUrl;
+  } catch (_) { return rawUrl; }
+};
+
+const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }) => {
+  const qColor = getQualityColor(stream.quality);
+  // Determine stream "type" for visual treatment using precomputed values
+  const isDirectHttp = stream.isDirectHttp;
+  const isLoopback = stream.isLoopback;
+  const isCachedDebrid = !!(stream.isCached && isDirectHttp);
+
+  const cardBorder = isCachedDebrid
+    ? 'rgba(163, 196, 168, 0.45)'   // sage border for cached debrid
+    : stream.isTorrent
+      ? 'rgba(142, 174, 198, 0.35)' // icy blue border for torrent
+      : isDirectHttp
+        ? 'rgba(163, 196, 168, 0.30)'// sage border for direct http
+        : theme.colors.border;
+
+  const playIconBg = isCachedDebrid
+    ? '#A3C4A8'                     // sage for cached
+    : stream.isProvider
+      ? '#8EAEC6'                   // icy blue for providers
+      : stream.isTorrent
+        ? '#8EAEC6'                 // icy blue for torrent
+        : isDirectHttp
+          ? '#A3C4A8'               // sage for direct
+          : theme.colors.success;
+
+  // Format seeder count as compact string
+  const seederLabel = stream.seeders != null
+    ? stream.seeders >= 1000
+      ? `${(stream.seeders / 1000).toFixed(1)}k`
+      : `${stream.seeders}`
+    : null;
+
+  const handlePress = useCallback(() => {
+    onPlay(stream);
+  }, [onPlay, stream]);
+
+  const handleLongPress = useCallback(() => {
+    onLongPress(stream);
+  }, [onLongPress, stream]);
+
+  return (
+    <AnimatedCard
+      style={[styles.streamCard, { backgroundColor: theme.colors.surface, borderColor: cardBorder }]}
+      onPress={handlePress}
+      onLongPress={handleLongPress}
+      delayLongPress={2000}
+      animation="slideUp"
+      delay={index * 40}
+    >
+      <View style={styles.streamHeader}>
+        <View style={[styles.playIconContainer, { backgroundColor: playIconBg }]}>
+          <Ionicons name={stream.isTorrent ? 'magnet-outline' : 'play'} size={12} color="#fff" />
+        </View>
+        <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
+          {stream.name || stream.addonName}
+        </Text>
+        {stream.quality && stream.quality !== 'Unknown' && (
+          <View style={[styles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '44' } : { backgroundColor: theme.colors.chipNeutral }]}>
+            <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
+              {stream.quality}
+            </Text>
+          </View>
+        )}
+        {/* Debrid provider tag (RD / AD / PM â€¦) */}
+        {stream.debridTag && (
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.18)', borderColor: 'rgba(163,196,168,0.45)', borderWidth: 1 }]}>
+            <Text style={[styles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>{stream.debridTag}</Text>
+          </View>
+        )}
+        {/* Cached badge â€” guaranteed instant playback */}
+        {isCachedDebrid && (
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.22)', borderColor: '#A3C4A8', borderWidth: 1 }]}>
+            <Ionicons name="flash" size={9} color="#A3C4A8" />
+            <Text style={[styles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>Cached</Text>
+          </View>
+        )}
+        {isDirectHttp && !isCachedDebrid && (
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.12)' }]}>
+            <Text style={[styles.streamPillText, { color: '#A3C4A8' }]}>Direct</Text>
+          </View>
+        )}
+        {isLoopback && (
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(212,168,101,0.15)' }]}>
+            <Text style={[styles.streamPillText, { color: '#D4A865' }]}>Gateway</Text>
+          </View>
+        )}
+        {stream.isTorrent && (
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)' }]}>
+            <Text style={[styles.streamPillText, { color: '#8EAEC6' }]}>Torrent</Text>
+          </View>
+        )}
+        {stream.isProvider && (
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)' }]}>
+            <Text style={[styles.streamPillText, { color: '#8EAEC6' }]}>Site Stream</Text>
+          </View>
+        )}
+      </View>
+
+      <Text style={[styles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>{stream.title}</Text>
+
+      <View style={styles.streamFooter}>
+        <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+          <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
+          <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size || '?'}</Text>
+        </View>
+        {/* Seeder count badge */}
+        {seederLabel && (
+          <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+            <Ionicons name="people-outline" size={11} color={theme.colors.textSecondary} />
+            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel}</Text>
+          </View>
+        )}
+        {stream.languages && stream.languages.length > 0 && (
+          <View style={{ flexDirection: 'row', gap: 4 }}>
+            {stream.languages.slice(0, 3).map((flag, idx) => (
+              <View key={`flag-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+    </AnimatedCard>
+  );
+});
+
+const StreamListScreen = ({ route, navigation }) => {
+  const { meta, streamType, id, season, episode } = route.params || {};
+  const { settings, addons, addDownload } = useDownloads();
+  const { theme: contextTheme } = useTheme();
+  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
+
+  useEffect(() => {
+    navigation.setOptions({ title: meta?.name || 'Streams' });
+  }, [meta?.name]);
+
+  const [streams, setStreams] = useState([]);
+  const [loadingStreams, setLoadingStreams] = useState(true);
+  const [activeAddonTab, setActiveAddonTab] = useState('All');
+  const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
+  const pendingStreamBatchRef = useRef([]);
+  const streamFlushTimerRef = useRef(null);
+  const abortControllerRef = useRef(null);
+
+  // Abort on going back
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', () => {
+      console.log('[StreamListScreen] beforeRemove triggered, aborting in-flight loaders');
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      if (streamFlushTimerRef.current) {
+        clearTimeout(streamFlushTimerRef.current);
+        streamFlushTimerRef.current = null;
+      }
+      pendingStreamBatchRef.current = [];
+    });
+    return unsubscribe;
+  }, [navigation]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    void loadStreams(controller.signal);
+    return () => {
+      controller.abort();
+      if (streamFlushTimerRef.current) {
+        clearTimeout(streamFlushTimerRef.current);
+        streamFlushTimerRef.current = null;
+      }
+      pendingStreamBatchRef.current = [];
+    };
+  }, [id, season, episode]);
+
+  const sortStreams = useCallback((arr) => [...arr].sort((a, b) => {
+    const rankMap = (typeof QUALITY_RANK !== 'undefined' && QUALITY_RANK) || { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
+    const LANGUAGE_FLAGS = { English: 'EN', Spanish: 'ES', French: 'FR', German: 'DE', Italian: 'IT', Portuguese: 'PT', Russian: 'RU', Hindi: 'HI', Japanese: 'JA', Korean: 'KO', Chinese: 'ZH' };
+    const prefLang = settings?.audioLanguage && settings.audioLanguage !== 'None' ? LANGUAGE_FLAGS[settings.audioLanguage] : null;
+    if (prefLang) {
+      const hasA = a.languages && (a.languages.includes(prefLang) || a.languages.includes('MULTI'));
+      const hasB = b.languages && (b.languages.includes(prefLang) || b.languages.includes('MULTI'));
+      if (hasA && !hasB) return -1;
+      if (!hasA && hasB) return 1;
+    }
+    const ta = a.tier;
+    const tb = b.tier;
+    if (ta !== tb) return ta - tb;
+    const sameAddon = (a.addonId || a.addonName) === (b.addonId || b.addonName);
+    if (sameAddon) return ((a.addonOrder ?? 0) - (b.addonOrder ?? 0));
+    const qa = rankMap[a.quality] ?? 4, qb = rankMap[b.quality] ?? 4;
+    if (qa !== qb) return qa - qb;
+    return ((b.seeders ?? -1) - (a.seeders ?? -1));
+  }), [settings?.audioLanguage]);
+
+  const flushQueuedStreams = useCallback((signal) => {
+    if (streamFlushTimerRef.current) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+
+    if (signal?.aborted) {
+      pendingStreamBatchRef.current = [];
+      return;
+    }
+
+    const queued = pendingStreamBatchRef.current;
+    pendingStreamBatchRef.current = [];
+
+    if (queued.length === 0) return;
+
+    setStreams(prev => {
+      const existingSet = new Set(prev.map(s => getStreamDedupKey(s)));
+      const uniqueNew = queued.filter(s => {
+        const key = getStreamDedupKey(s);
+        return !existingSet.has(key);
+      });
+      return uniqueNew.length > 0 ? sortStreams([...prev, ...uniqueNew]) : prev;
+    });
+  }, [sortStreams]);
+
+  const queueStreams = useCallback((newStreams, signal) => {
+    if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
+    const normalized = newStreams.map(s => normalizeStreamForUI(s));
+    pendingStreamBatchRef.current.push(...normalized);
+    if (streamFlushTimerRef.current) return;
+    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 16);
+  }, [flushQueuedStreams]);
+
+  const loadStreams = useCallback(async (signal) => {
+    setLoadingStreams(true);
+    setStreams([]);
+    const provider = settings?.debridProvider || '';
+    const apiKey = settings?.debridApiKey || '';
+    const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+    const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
+    (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
+      if (!effectiveAddons.some(a => (a.id && ib.id && a.id === ib.id) || (a.url && ib.url && a.url === ib.url))) {
+        effectiveAddons.push(ib);
+      }
+    });
+
+    if (signal?.aborted) return;
+
+    // Shared dedup-aware stream callback for both addon search and site scrapers
+    const addStream = (newStreams) => {
+      if (signal?.aborted) return;
+      queueStreams(newStreams, signal);
+    };
+
+    try {
+      let effectiveMeta = meta && (meta.name || meta.title) ? meta : null;
+      if (!effectiveMeta && id) {
+        try {
+          const resolved = await fetchMetaDetail(streamType || 'movie', id);
+          if (resolved?.name || resolved?.title) {
+            effectiveMeta = resolved;
+          }
+        } catch (_) {}
+      }
+      if (!effectiveMeta) {
+        effectiveMeta = { name: meta?.name || 'Movie', id, type: streamType };
+      }
+
+      // Standard Stremio-compatible addon search
+      const searchPromise = searchAllAddons(effectiveAddons, streamType, id, season, episode, provider, apiKey, addStream, signal);
+
+      // Site scraper providers
+      let scrapersPromise = Promise.resolve([]);
+      if (!signal?.aborted) {
+        scrapersPromise = extensionManager.getStreamLinks(effectiveMeta, streamType, season, episode, signal, addStream)
+          .catch(err => {
+            console.warn('[StreamListScreen] Provider search error:', err?.message || err);
+            return [];
+          });
+      }
+
+      // Await BOTH standard addons and background site scrapers before completing
+      await Promise.allSettled([searchPromise, scrapersPromise]);
+    } catch (e) {
+      console.warn('[StreamListScreen] loadStreams error:', e?.message || e);
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingStreams(false);
+      }
+    }
+  }, [addons, settings, queueStreams, meta, streamType, id, season, episode]);
+
+  const handlePlay = useCallback(async (stream) => {
+    // Abort loading immediately to free up network and JS thread for VLC/gateway warm-up
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    // Auto-mark watched state for series/movies
+    if (id) {
+      const watchedKey = `@adm_watched_${id}`;
+      try {
+        const watchedStr = await AsyncStorage.getItem(watchedKey);
+        const watched = watchedStr ? JSON.parse(watchedStr) : {};
+        if (streamType === 'series' && season !== undefined && episode !== undefined) {
+          watched[`${season}:${episode}`] = true;
+        } else if (streamType === 'movie') {
+          watched['movie'] = true;
+        }
+        await AsyncStorage.setItem(watchedKey, JSON.stringify(watched));
+      } catch (e) {
+        console.error('Failed to auto-mark watched state:', e);
+      }
+    }
+    try {
+      if (stream.isTorrent) {
+        if (!stream.infoHash) {
+          Alert.alert('Stream Not Playable', 'This torrent stream has no info hash.');
+          return;
+        }
+        const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+        const parsedTarget = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_TARGET);
+        const target = parsedTarget || parseGatewayTarget(EMBEDDED_GATEWAY_TARGET);
+        const streamUrl = buildGatewayTorrentUrl(target, stream.infoHash, stream.fileIdx, stream.trackers || []);
+        if (!streamUrl) {
+          Alert.alert('Error', 'Could not build a playable URL for this torrent.');
+          return;
+        }
+        // Pre-warm: kick off DHT + peer discovery before VLC connects.
+        fetch(streamUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => { });
+        // Start health polling in the background (non-blocking) so GatewayReady
+        // is updated for future plays. Player handles initial buffering + auto-retry.
+        if (!isGatewayReady()) {
+          startGatewayHealthPolling(target.host, target.port);
+        } else {
+          // Asynchronously check and restart the gateway if it went down
+          verifyAndRestartPolling().catch(() => {});
+        }
+        // Navigate immediately â€” no waiting, no overlay.
+        navigation.navigate('Player', {
+          url: streamUrl,
+          title: stream.title || stream.name || meta.name || 'Torrent Stream',
+          mediaTitle: meta.name || 'Torrent Stream',
+          poster: meta?.poster || '',
+          background: meta?.background || '',
+          id: meta?.id || id,
+          season: season,
+          episode: episode,
+          mediaType: streamType || meta?.type,
+          meta: meta,
+        });
+      } else if (stream.url) {
+        const playableUrl = await resolvePlayableUrl(stream.url);
+        if (!playableUrl) {
+          Alert.alert('Error', 'Could not resolve a playable URL for this stream.');
+          return;
+        }
+        navigation.navigate('Player', {
+          url: playableUrl,
+          title: stream.title || stream.name || 'Streaming Video',
+          mediaTitle: meta.name || 'Streaming Video',
+          poster: meta?.poster || '',
+          background: meta?.background || '',
+          id: meta?.id || id,
+          season: season,
+          episode: episode,
+          mediaType: streamType || meta?.type,
+          meta: meta,
+          headers: stream.headers || null,
+        });
+      } else {
+        Alert.alert('Stream Not Playable', 'The addon cannot provide a playable link for this stream.');
+      }
+    } catch (error) {
+      console.error('handlePlay error:', error);
+      Alert.alert('Playback Error', error?.message || 'An unexpected error occurred while trying to play this stream.');
+    }
+  }, [navigation, meta, id, season, episode, streamType]);
+
+  const handleLongPress = useCallback((stream) => {
+    Vibration.vibrate(20);
+    setSelectedStreamDetails(stream);
+  }, []);
+
+  const renderDetailsModal = () => {
+    if (!selectedStreamDetails) return null;
+    const stream = selectedStreamDetails;
+    return (
+      <Modal visible={true} transparent={true} animationType="slide" onRequestClose={() => setSelectedStreamDetails(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Stream Details</Text>
+              <TouchableOpacity onPress={() => setSelectedStreamDetails(null)}>
+                <Ionicons name="close" size={24} color={theme.colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modalBody}>
+              <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Addon</Text>
+              <Text style={[styles.modalValue, { color: theme.colors.text }]}>{stream.addonName || 'Unknown'}</Text>
+
+              <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Title</Text>
+              <Text style={[styles.modalValue, { color: theme.colors.text }]} selectable={true}>{stream.title || stream.name || 'Untitled'}</Text>
+
+              {stream.quality && stream.quality !== 'Unknown' && (
+                <>
+                  <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Quality</Text>
+                  <Text style={[styles.modalValue, { color: theme.colors.text }]}>{stream.quality}</Text>
+                </>
+              )}
+
+              {stream.size && (
+                <>
+                  <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Size</Text>
+                  <Text style={[styles.modalValue, { color: theme.colors.text }]}>{stream.size}</Text>
+                </>
+              )}
+
+              {stream.infoHash && (
+                <>
+                  <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Info Hash</Text>
+                  <Text style={[styles.modalValue, { color: theme.colors.text }]} selectable={true}>{stream.infoHash}</Text>
+                </>
+              )}
+
+            </ScrollView>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.modalButton, { backgroundColor: theme.colors.inputBackground }]}
+                onPress={async () => {
+                  let link = stream.url || (stream.infoHash ? `magnet:?xt=urn:btih:${stream.infoHash}` : null);
+                  if (link) {
+                    await Clipboard.setStringAsync(link);
+                    Alert.alert("Copied", "Stream URL/Magnet copied to clipboard.");
+                  } else {
+                    Alert.alert("Error", "No URL or magnet link available.");
+                  }
+                }}>
+                <Ionicons name="copy-outline" size={18} color={theme.colors.text} />
+                <Text style={[styles.modalButtonText, { color: theme.colors.text }]}>Copy Link</Text>
+              </TouchableOpacity>
+
+              {/* Provide Download button for HTTP URLs and Torrents */}
+              {(stream.url || stream.isTorrent) && (
+                <TouchableOpacity
+                  style={[styles.modalButton, { backgroundColor: theme.colors.primary }]}
+                  onPress={async () => {
+                    let downloadUrl = stream.url;
+                    if (stream.isTorrent) {
+                      try {
+                        const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+                        const parsedTarget = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_TARGET);
+                        const target = parsedTarget || parseGatewayTarget(EMBEDDED_GATEWAY_TARGET);
+                        downloadUrl = buildGatewayTorrentUrl(target, stream.infoHash, stream.fileIdx, stream.trackers || []);
+                      } catch (_) {
+                        Alert.alert('Error', 'Could not parse gateway target for download.');
+                        return;
+                      }
+                    } else {
+                      downloadUrl = await resolvePlayableUrl(stream.url);
+                    }
+
+                    if (downloadUrl) {
+                      const filenameHint = stream.title || stream.name || meta.name || 'Stream';
+                      const sourceTag = stream.isTorrent ? 'magnet' : 'stremio-discover';
+                      const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint });
+                      if (success) {
+                        setSelectedStreamDetails(null);
+                        Alert.alert('Download Added', `"${filenameHint}" added to queue.`);
+                        navigation.getParent()?.navigate('Download');
+                      }
+                    }
+                  }}>
+                  <Ionicons name="download-outline" size={18} color="#fff" />
+                  <Text style={[styles.modalButtonText, { color: '#fff' }]}>Download</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  const displayStreams = activeAddonTab === 'All' ? streams : streams.filter((s) => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
+  const uniqueAddons = ['All', ...new Set(streams.map((s) => s.addonName || s.addonId || 'Unknown'))];
+
+  const renderItem = useCallback(({ item, index }) => (
+    <StreamCardItem
+      stream={item}
+      index={index}
+      theme={theme}
+      onPlay={handlePlay}
+      onLongPress={handleLongPress}
+    />
+  ), [theme, handlePlay, handleLongPress]);
+
+  return (
+    <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+
+      {/* Header Info */}
+      <View style={[styles.headerInfo, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.surfaceGlass || theme.colors.surface, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>{meta.name}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
+            <Text style={[styles.headerSubtitle, { color: theme.colors.textSecondary }]}>
+              {streamType === 'series' ? `Season ${season} • Episode ${episode}` : (meta.year ? `${meta.year} • Movie` : 'Movie')}
+            </Text>
+            {streams.length > 0 && (
+              <View style={{ backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '800' }}>{streams.length} Sources</Text>
+              </View>
+            )}
+          </View>
+        </View>
+        {loadingStreams && (
+          <ActivityIndicator size="small" color={theme.colors.primary} style={{ marginLeft: 10 }} />
+        )}
+      </View>
+
+      <View style={styles.streamsSection}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.addonTabs} contentContainerStyle={{ paddingHorizontal: 16 }}>
+          {uniqueAddons.map((addonName) => (
+            <TouchableOpacity key={addonName}
+              style={[styles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
+              onPress={() => setActiveAddonTab(addonName)}>
+              <Text style={[styles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        <FlashList
+          style={styles.streamsList}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+          data={displayStreams}
+          renderItem={renderItem}
+          keyExtractor={(item, index) => `${item.addonId || item.addonName || 'stream'}-${item.url || item.infoHash || ''}-${index}`}
+          estimatedItemSize={95}
+          ListFooterComponent={
+            loadingStreams ? (
+              <View style={[styles.loadingWrapper, { marginVertical: displayStreams.length > 0 ? 15 : 30 }]}>
+                <ActivityIndicator size="large" color={theme.colors.primary} />
+                <Text style={[styles.loadingStatusText, { color: theme.colors.textSecondary, marginTop: 10, fontSize: 13, textAlign: 'center', fontWeight: '600' }]}>
+                  {displayStreams.length > 0
+                    ? `Searching additional sources... Found ${displayStreams.length} stream links`
+                    : 'Searching addons & providers...'}
+                </Text>
+              </View>
+            ) : null
+          }
+          ListEmptyComponent={
+            !loadingStreams && displayStreams.length === 0 ? (
+              <View style={styles.noStreamsWrap}>
+                <Ionicons name="cloud-offline-outline" size={48} color={theme.colors.textSecondary} style={{ opacity: 0.5 }} />
+                <Text style={[styles.noStreams, { color: theme.colors.textSecondary }]}>
+                  No sources found.
+                </Text>
+                <Text style={[styles.noStreams, { color: theme.colors.textSecondary, fontSize: 13, marginTop: 8 }]}>
+                  Most stream addons require a Debrid API key (Real-Debrid, AllDebrid, etc.) to return{' '}
+                  <Text style={{ color: '#A3C4A8', fontWeight: '700' }}>Direct</Text> HTTP links.{"\n\n"}
+                  Without a key, you will see{' '}
+                  <Text style={{ color: '#8EAEC6', fontWeight: '700' }}>Torrent</Text> streams (handled by the built-in gateway){' '}
+                  or{' '}
+                  <Text style={{ color: '#D4A865', fontWeight: '700' }}>Gateway</Text> streams (local server, LAN only).{"\n\n"}
+                  Configure a Debrid key in{" "}
+                  <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>Settings → Debrid Service</Text>
+                  {" "}or install additional addons from the{" "}
+                  <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>Addons</Text> tab.
+                </Text>
+              </View>
+            ) : null
+          }
+          keyboardShouldPersistTaps="handled"
+        />
+      </View>
+      {renderDetailsModal()}
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  headerInfo: { paddingHorizontal: 20, paddingVertical: 20, borderBottomWidth: 1 },
+  headerTitle: { fontSize: 22, fontWeight: '800', marginBottom: 4 },
+  headerSubtitle: { fontSize: 15, fontWeight: '600' },
+  streamsSection: { flex: 1, paddingTop: 16 },
+  addonTabs: { flexDirection: 'row', marginBottom: 16, maxHeight: 36, minHeight: 36 },
+  addonTab: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
+  addonTabText: { fontWeight: '700', fontSize: 13 },
+  streamsList: { flex: 1 },
+  streamCard: { padding: 16, borderRadius: 16, marginBottom: 14, borderWidth: 1 },
+  streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
+  playIconContainer: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  streamName: { fontSize: 16, fontWeight: '700', flex: 1 },
+  qualityBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 10, borderWidth: 1 },
+  qualityText: { fontSize: 12, fontWeight: '800' },
+  torrentPill: { backgroundColor: 'rgba(142,174,198,0.15)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
+  torrentPillText: { color: '#8EAEC6', fontSize: 10, fontWeight: '700' },
+  streamPill: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999 },
+  streamPillText: { fontSize: 10, fontWeight: '700' },
+  streamTitle: { fontSize: 14, marginBottom: 10, lineHeight: 20 },
+  streamFooter: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
+  metaPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, marginRight: 8, gap: 4 },
+  metaPillText: { fontSize: 12, fontWeight: '600' },
+  noStreamsWrap: { alignItems: 'center', marginTop: 40, paddingHorizontal: 32 },
+  noStreams: { fontSize: 15, fontStyle: 'italic', marginTop: 16, lineHeight: 22, textAlign: 'center' },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
+  modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '80%' },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
+  modalTitle: { fontSize: 22, fontWeight: '800' },
+  modalBody: { marginBottom: 20 },
+  modalLabel: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', marginBottom: 4, marginTop: 12 },
+  modalValue: { fontSize: 15, fontWeight: '500', lineHeight: 22 },
+  modalActions: { flexDirection: 'row', gap: 12, paddingBottom: 10 },
+  modalButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 14, gap: 6 },
+  modalButtonText: { fontSize: 16, fontWeight: '700' },
+  loadingWrapper: { alignItems: 'center', justifyContent: 'center', padding: 20 },
+  loadingStatusText: { fontSize: 13, textAlign: 'center' },
+});
+
+export default StreamListScreen;

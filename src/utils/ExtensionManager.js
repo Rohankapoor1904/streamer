@@ -1,0 +1,1972 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import axios from 'axios';
+import * as cheerio from 'cheerio';
+import * as ExpoCrypto from 'expo-crypto';
+import { openWebView, CLEAN_ANDROID_UA } from './wafResolver';
+import { getCookieHeader, saveCookies } from './cookieManager';
+import { fetchMetaDetail } from './cinemeta';
+
+const createCryptoShim = () => {
+  return Object.freeze({
+    CryptoDigestAlgorithm: Object.freeze({
+      SHA1: 'SHA-1', SHA256: 'SHA-256', SHA384: 'SHA-384',
+      SHA512: 'SHA-512', MD5: 'MD5',
+    }),
+    CryptoEncoding: Object.freeze({ HEX: 'hex', BASE64: 'base64' }),
+    digestStringAsync: (algorithm, data, opts) => {
+      const algoKey = String(algorithm || 'SHA256').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const selected = ExpoCrypto.CryptoDigestAlgorithm[algoKey] || ExpoCrypto.CryptoDigestAlgorithm.SHA256;
+      return ExpoCrypto.digestStringAsync(selected, String(data), opts);
+    },
+    sha1: async (data) => {
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA1, String(data));
+    },
+    sha256: async (data) => {
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA256, String(data));
+    },
+    md5: async (data) => {
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.MD5, String(data));
+    },
+    randomUUID: () => {
+      const hex = '0123456789abcdef';
+      let uuid = '';
+      for (let i = 0; i < 36; i++) {
+        if (i === 8 || i === 13 || i === 18 || i === 23) uuid += '-';
+        else if (i === 14) uuid += '4';
+        else uuid += hex[Math.floor(Math.random() * 16)];
+      }
+      return uuid;
+    },
+  });
+};
+
+const createSandboxAxios = (customFetchFn, defaultBaseUrlGetter) => {
+  const fn = async (urlOrConfig, config) => {
+    let cfg = typeof urlOrConfig === 'string' ? { url: urlOrConfig, ...config } : (urlOrConfig || {});
+    let reqUrl = cfg.url || '';
+    if (reqUrl && !reqUrl.startsWith('http://') && !reqUrl.startsWith('https://') && !reqUrl.startsWith('data:') && !reqUrl.startsWith('blob:')) {
+      const base = cfg.baseURL || (typeof defaultBaseUrlGetter === 'function' ? await defaultBaseUrlGetter() : '');
+      if (base) {
+        reqUrl = `${base.replace(/\/+$/, '')}/${reqUrl.replace(/^\/+/, '')}`;
+        cfg.url = reqUrl;
+      }
+    }
+    const res = await customFetchFn(cfg.url || reqUrl, {
+      method: cfg.method || 'GET',
+      headers: cfg.headers,
+      body: cfg.data ? (typeof cfg.data === 'object' ? JSON.stringify(cfg.data) : cfg.data) : undefined,
+    });
+    const text = await res.text();
+    let data = text;
+    try {
+      if (cfg.responseType !== 'text') data = JSON.parse(text);
+    } catch (_) {}
+    return {
+      data,
+      status: res.status,
+      statusText: res.statusText || '',
+      headers: res.headers,
+      config: cfg,
+      request: { url: cfg.url },
+      text: async () => text,
+      json: async () => {
+        try { return JSON.parse(text); } catch (_) { return {}; }
+      }
+    };
+  };
+
+  fn.get = (url, cfg) => fn(url, { method: 'GET', ...cfg });
+  fn.post = (url, data, cfg) => fn(url, { method: 'POST', data, ...cfg });
+  fn.head = (url, cfg) => fn(url, { method: 'HEAD', ...cfg });
+  fn.put = (url, data, cfg) => fn(url, { method: 'PUT', data, ...cfg });
+  fn.delete = (url, cfg) => fn(url, { method: 'DELETE', ...cfg });
+  fn.patch = (url, data, cfg) => fn(url, { method: 'PATCH', data, ...cfg });
+  fn.request = (cfg) => fn(cfg);
+  fn.create = (instanceCfg) => createSandboxAxios(customFetchFn, defaultBaseUrlGetter || (instanceCfg?.baseURL ? () => instanceCfg.baseURL : null));
+  fn.defaults = { headers: { common: {} } };
+  fn.CancelToken = { source: () => ({ token: {}, cancel: () => {} }) };
+  fn.isCancel = () => false;
+
+  return fn;
+};
+
+const base64Chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const jsAtob = (input) => {
+  const str = String(input).replace(/=+$/, '');
+  let output = '';
+  if (str.length % 4 === 1) return '';
+  for (
+    let bc = 0, bs, buffer, idx = 0, char;
+    (char = str.charAt(idx++));
+    ~char && ((bs = bc % 4 ? bs * 64 + char : char), bc++ % 4)
+      ? (output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6))))
+      : 0
+  ) {
+    char = base64Chars.indexOf(char);
+  }
+  return output;
+};
+
+const jsBtoa = (input) => {
+  const str = String(input);
+  let output = '';
+  for (
+    let block, charCode, idx = 0, map = base64Chars;
+    str.charAt(idx | 0) || ((map = '='), idx % 1);
+    output += map.charAt(63 & (block >> (8 - (idx % 1) * 8)))
+  ) {
+    charCode = str.charCodeAt((idx += 3 / 4));
+    if (charCode > 0xff) return '';
+    block = (block << 8) | charCode;
+  }
+  return output;
+};
+
+const PROVIDERS_KEY = '@adm_installed_providers_v1';
+const ACTIVE_SOURCE_KEY = '@adm_active_provider_source_v1';
+const PROVIDER_SOURCES_KEY = '@adm_provider_sources_v1';
+const DISABLED_PROVIDERS_KEY = '@adm_disabled_providers_v1';
+
+const DEFAULT_SOURCE = {
+  author: 'vega-org',
+  url: 'https://raw.githubusercontent.com/vega-org/vega-providers/main',
+};
+
+// ─── Utility: yield the JS event loop for a frame ─────────────────────────────
+const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// ─── Utility: promise with timeout ───────────────────────────────────────────
+const withTimeout = (promise, ms, label = 'operation') =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`[ExtensionManager] Timeout: ${label} exceeded ${ms}ms`)), ms)
+    ),
+  ]);
+
+// --- Parse rich details from provider post title ---
+// Example titles from VegaMovies:
+//   "Obsession (2026) WEB-DL Dual Audio (Hindi DD5.1 + English DD5.1) Prime Video: 480p [400MB] | 720p [925MB]"
+//   "Inception 1080p BluRay x264 {Hindi-Korean} [2.1GB]"
+const parsePostTitleDetails = (title = '', targetQuality = null) => {
+  const result = { size: null, quality: null, languages: [] };
+  if (!title || typeof title !== 'string') return result;
+
+  // --- File size: look for quality-specific size first
+  let bestSize = null;
+  if (targetQuality) {
+    const qClean = String(targetQuality).toLowerCase().replace(/[p\s]/g, '').trim();
+    if (qClean) {
+      const idx = title.toLowerCase().indexOf(qClean);
+      if (idx !== -1) {
+        const sub = title.slice(idx);
+        const matchSub = sub.match(/\b([\d.]+\s*(?:MB|GB|MiB|GiB))\b/i);
+        if (matchSub) bestSize = matchSub[1].trim().toUpperCase();
+      }
+    }
+  }
+
+  // Fallback to size anywhere in the title
+  if (!bestSize) {
+    const sizeMatch = title.match(/\b([\d.]+\s*(?:MB|GB|MiB|GiB))\b/i);
+    if (sizeMatch) {
+      bestSize = sizeMatch[1].trim().toUpperCase();
+    }
+  }
+  result.size = bestSize;
+
+  // --- Quality: look for 480p, 720p, 1080p, 2160p, 4K
+  const qualMatch = title.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?)\b/i);
+  if (qualMatch) {
+    let q = qualMatch[1].toUpperCase();
+    // normalise: "720" -> "720p", "1080" -> "1080p"
+    if (/^\d+$/.test(q)) q = q + 'p';
+    result.quality = q;
+  }
+
+  // --- Languages: look for (Hindi DD5.1 + English DD5.1), {Hindi-Korean}, "Dual Audio", "Multi Audio"
+  const langFlags = {
+    hindi: '🇮🇳',
+    english: '🇬🇧',
+    korean: '🇰🇷',
+    japanese: '🇯🇵',
+    chinese: '🇨🇳',
+    tamil: '🇮🇳',
+    telugu: '🇮🇳',
+    spanish: '🇪🇸',
+    french: '🇫🇷',
+    german: '🇩🇪',
+    italian: '🇮🇹',
+    portuguese: '🇵🇹',
+    russian: '🇷🇺',
+  };
+
+  // Extract from parentheses like (Hindi DD5.1 + English DD5.1) or {Hindi-Korean}
+  const langBlocks = [...(title.matchAll(/[({]([\w\s+\-,.]+?)[)}]/g) || [])];
+  const found = new Set();
+  for (const block of langBlocks) {
+    const text = block[1].toLowerCase();
+    for (const [lang, flag] of Object.entries(langFlags)) {
+      if (text.includes(lang) && !found.has(flag)) {
+        found.add(flag);
+      }
+    }
+  }
+  // Also check direct mentions in the whole title
+  const lowerTitle = title.toLowerCase();
+  for (const [lang, flag] of Object.entries(langFlags)) {
+    if (lowerTitle.includes(lang) && !found.has(flag)) {
+      found.add(flag);
+    }
+  }
+
+  // Dual Audio / Multi Audio shorthand
+  if (lowerTitle.includes('dual audio') || lowerTitle.includes('multi audio')) {
+    if (!found.has('🌐')) found.add('🌐');
+  }
+
+  result.languages = [...found];
+  return result;
+};
+
+// ─── Resolve target URLs (url/reurl, double base64/plain) in script tags ─────
+global.extractUrlFromScript = (html) => {
+  if (!html || typeof html !== 'string') return '';
+  const decodeB64 = jsAtob;
+  const doubleMatch = html.match(/var\s+\w*url\s*=\s*atob\(atob\(['"]([^'"]+)['"]\)\)/i);
+  if (doubleMatch && doubleMatch[1]) {
+    try {
+      const decoded = decodeB64(doubleMatch[1]);
+      return decodeB64(decoded);
+    } catch (_) {}
+  }
+  const plainMatch = html.match(/var\s+\w*url\s*=\s*['"]([^'"]+)['"]/i);
+  if (plainMatch && plainMatch[1]) {
+    const val = plainMatch[1];
+    if (val.includes('r=')) {
+      try {
+        const base64Part = val.split('r=')[1];
+        return decodeB64(base64Part);
+      } catch (_) {}
+    }
+    return val;
+  }
+  return '';
+};
+
+// ─── Normalise quality from a numeric string returned by providers ───────────
+const normalizeQuality = (rawQuality) => {
+  if (!rawQuality) return 'HD';
+  const s = String(rawQuality).trim();
+  // Already has a trailing 'p'
+  if (/^\d+p$/i.test(s)) return s;
+  // Numeric only → append 'p'
+  if (/^\d+$/.test(s)) return s + 'p';
+  // "4K" etc.
+  if (/^4k$/i.test(s)) return '4K';
+  return s;
+};
+
+// ─── Smart Title & Year Matching Utilities ───────────────────────────────────
+
+const sanitizeTitle = (str) => {
+  if (!str || typeof str !== 'string') return '';
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+const extractCoreTitle = (rawTitle = '') => {
+  if (!rawTitle || typeof rawTitle !== 'string') return '';
+  let cleaned = rawTitle
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  cleaned = cleaned
+    .replace(/\b(4k|2160p|1080p|720p|480p|360p|hdrip|web-dl|webrip|bluray|hdtv|x264|x265|hevc|aac|dss|dd5\.1|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam)\b/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/\b(19\d{2}|20\d{2})\b/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return cleaned;
+};
+
+const calculateLevenshteinSimilarity = (s1, s2) => {
+  if (s1 === s2) return 1.0;
+  if (!s1.length || !s2.length) return 0.0;
+
+  const len1 = s1.length;
+  const len2 = s2.length;
+  const track = Array(len2 + 1).fill(null).map(() => Array(len1 + 1).fill(null));
+
+  for (let i = 0; i <= len1; i += 1) track[0][i] = i;
+  for (let j = 0; j <= len2; j += 1) track[j][0] = j;
+
+  for (let j = 1; j <= len2; j += 1) {
+    for (let i = 1; i <= len1; i += 1) {
+      const indicator = s1[i - 1] === s2[j - 1] ? 0 : 1;
+      track[j][i] = Math.min(
+        track[j][i - 1] + 1,
+        track[j - 1][i] + 1,
+        track[j - 1][i - 1] + indicator
+      );
+    }
+  }
+
+  const distance = track[len2][len1];
+  const maxLength = Math.max(len1, len2);
+  return 1.0 - (distance / maxLength);
+};
+
+const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
+  if (!postTitle || typeof postTitle !== 'string') return { match: false, reason: 'empty_title' };
+
+  const rawMetaTitle = meta?.name || meta?.title || '';
+  const rawYearStr = meta?.year ? String(meta.year) : '';
+  const queryYearMatch = rawYearStr.match(/\b(19\d{2}|20\d{2})\b/);
+  const queryYear = queryYearMatch ? queryYearMatch[1] : '';
+
+  const normQueryCore = extractCoreTitle(rawMetaTitle);
+  const normPostCore = extractCoreTitle(postTitle);
+
+  if (!normQueryCore || !normPostCore) return { match: false, reason: 'empty_core_title' };
+
+  // 1. Stream Type Verification (Only reject if movie query matches an explicit TV season/series pattern)
+  const isExplicitTvPattern = /\b(season\s*\d+|s\d{1,2}e\d{1,2}|complete\s+series|s0\d|s[1-9]\b)/i.test(postTitle);
+  if (streamType === 'movie' && isExplicitTvPattern && !/\b(episode\s+[ivx\d]+|part\s+[ivx\d]+)\b/i.test(rawMetaTitle)) {
+    return { match: false, reason: 'tv_season_in_movie_search' };
+  }
+
+  // 2. Release Year Verification (ONLY strictly enforced for movies; TV Series often have season release years in post titles)
+  if (streamType !== 'series') {
+    const postYearMatch = postTitle.match(/\b(19\d{2}|20\d{2})\b/);
+    if (queryYear && postYearMatch && /^\d{4}$/.test(queryYear)) {
+      const postYear = parseInt(postYearMatch[1], 10);
+      const qYear = parseInt(queryYear, 10);
+      if (!isNaN(postYear) && !isNaN(qYear) && Math.abs(postYear - qYear) > 1) {
+        return { match: false, reason: `year_mismatch (query: ${queryYear}, post: ${postYear})` };
+      }
+    }
+  }
+
+  // 3. Exact Core Match
+  if (normQueryCore === normPostCore) {
+    return { match: true, score: 200, ratio: 1.0 };
+  }
+
+  // 4. Substring / Inclusion check (e.g. query is inside post title or vice versa)
+  if (normPostCore.includes(normQueryCore) || normQueryCore.includes(normPostCore)) {
+    return { match: true, score: 180, ratio: 0.9 };
+  }
+
+  // 5. Word Token Overlap Match
+  const queryWords = normQueryCore.split(/\s+/).filter(w => w.length > 1);
+  const postWords = new Set(normPostCore.split(/\s+/).filter(w => w.length > 1));
+  const matchedWords = queryWords.filter(w => postWords.has(w));
+
+  const overlapRatio = queryWords.length > 0 ? matchedWords.length / queryWords.length : 0;
+  if (overlapRatio >= 0.45) {
+    return { match: true, score: Math.round(100 + overlapRatio * 50), ratio: overlapRatio };
+  }
+
+  // 6. Similarity Ratio (Levenshtein) - relaxed threshold (>= 0.50)
+  const ratio = calculateLevenshteinSimilarity(normQueryCore, normPostCore);
+  if (ratio < 0.50) {
+    return { match: false, reason: `similarity_below_threshold (${ratio.toFixed(2)} < 0.50)` };
+  }
+
+  return { match: true, score: Math.round(ratio * 100), ratio };
+};
+
+const DEFAULT_MANIFEST = [
+  { value: 'vega', display_name: 'VMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'autoEmbed', display_name: 'MultiStream', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'drive', display_name: 'MoviesDrive', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'multi', display_name: 'MultiMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: '4khdhub', display_name: '4khdHub', version: '1.0.0', type: 'global', disabled: false },
+  { value: '1cinevood', display_name: 'Cinewood', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'world4u', display_name: 'World4uFree', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'katmovies', display_name: 'KatMoviesHd', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'mod', display_name: 'MoviesMod', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'uhd', display_name: 'UHDMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'protonMovies', display_name: 'ProtonMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'filmyfly', display_name: 'FilmyFly', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'movieBox', display_name: 'MovieBox App', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'movieBoxWeb', display_name: 'MovieBox Web', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'gokuHD', display_name: 'GokuHD', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'mkvDrama', display_name: 'MKVDrama', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'eonMovies', display_name: 'EonMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'movies4u', display_name: 'Movies4U', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'kmMovies', display_name: 'KmMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'zeefliz', display_name: 'Zeefliz', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'katMovieFix', display_name: 'KatMovieFix', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'ringz', display_name: 'Ringz', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'netflixMirror', display_name: 'NetflixMirror', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'primeMirror', display_name: 'PrimeMirror', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'hdhub4u', display_name: 'HdHub4u', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'ogomovies', display_name: 'Ogomovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'a111477', display_name: 'A.111477', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'vadapav', display_name: 'VadaPav', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'moviesApi', display_name: 'MoviesApi', version: '1.0.0', type: 'english', disabled: false },
+  { value: 'moviezwap', display_name: 'MoviezWap', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'showbox', display_name: 'ShowBox', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'flixhq', display_name: 'FlixHQ', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'primewire', display_name: 'Primewire', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'hiAnime', display_name: 'HiAnime', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'animetsu', display_name: 'Animetsu', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'tokyoInsider', display_name: 'TokyoInsider', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'kissKh', display_name: 'KissKh', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'dooflix', display_name: 'Dooflix', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'luxMovies', display_name: 'RogMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'topmovies', display_name: 'TopMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'guardahd', display_name: 'GuardaHD', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'skyMovieHD', display_name: 'SkyMovieHD', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'Joya9tv', display_name: 'Joya9tv', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'uniquestream', display_name: 'AnimeStream', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'torrentio', display_name: 'Torrentio', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'cinefreak', display_name: 'CineFreak', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'anikoto', display_name: 'Anikoto', version: '1.8', type: 'anime', disabled: false },
+  { value: 'kickAssAnime', display_name: 'KickAssAnime', version: '1.4', type: 'anime', disabled: false },
+];
+
+class ExtensionManager {
+  constructor() {
+    this.activeSource = DEFAULT_SOURCE;
+    this.sources = [DEFAULT_SOURCE];
+    this.installedProviders = [];
+    this.disabledProviders = new Set();
+    this.loadedModules = new Map(); // providerValue → { catalog, posts, meta, stream, episodes }
+    this.isInitialized = false;
+    this.isSyncing = false;
+    this._providerListeners = [];
+  }
+
+  onProvidersUpdated(listener) {
+    if (typeof listener === 'function') {
+      this._providerListeners.push(listener);
+    }
+    return () => {
+      this._providerListeners = this._providerListeners.filter(l => l !== listener);
+    };
+  }
+
+  _notifyProvidersUpdated() {
+    const list = [...this.installedProviders];
+    this._providerListeners.forEach(fn => {
+      try { fn(list); } catch (_) {}
+    });
+  }
+
+  /**
+   * Initializes the extension manager by loading settings, compiled cache, and syncing providers.
+   */
+  async initialize() {
+    if (this.isInitialized) return;
+    try {
+      const storedSource = await AsyncStorage.getItem(ACTIVE_SOURCE_KEY);
+      if (storedSource) this.activeSource = JSON.parse(storedSource);
+
+      const storedSources = await AsyncStorage.getItem(PROVIDER_SOURCES_KEY);
+      if (storedSources) {
+        this.sources = JSON.parse(storedSources);
+      } else {
+        await AsyncStorage.setItem(PROVIDER_SOURCES_KEY, JSON.stringify([DEFAULT_SOURCE]));
+      }
+
+      const storedDisabled = await AsyncStorage.getItem(DISABLED_PROVIDERS_KEY);
+      if (storedDisabled) {
+        try {
+          const arr = JSON.parse(storedDisabled);
+          this.disabledProviders = new Set(Array.isArray(arr) ? arr : []);
+        } catch (_) {}
+      }
+
+      const storedInstalled = await AsyncStorage.getItem(PROVIDERS_KEY);
+      if (storedInstalled) {
+        try {
+          const parsed = JSON.parse(storedInstalled);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            this.installedProviders = parsed.filter(p => p && p.value);
+          }
+        } catch (_) {}
+      }
+      
+      // Auto-reconcile with DEFAULT_MANIFEST to seed missing providers
+      const existingValues = new Set(this.installedProviders.map(p => p.value));
+      let addedAny = false;
+      for (const defProv of DEFAULT_MANIFEST) {
+        if (!existingValues.has(defProv.value)) {
+          this.installedProviders.push({ ...defProv, source: this.activeSource || DEFAULT_SOURCE });
+          existingValues.add(defProv.value);
+          addedAny = true;
+        }
+      }
+      if (addedAny || !storedInstalled) {
+        await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
+      }
+
+      // Load installed modules from disk cache immediately so the engine is ready in 0ms
+      await this.loadInstalledModules();
+      this.isInitialized = true;
+      this._notifyProvidersUpdated();
+      console.log(`[ExtensionManager] Initialized. Loaded ${this.installedProviders.length} providers. Active compiled modules: ${this.loadedModules.size}.`);
+
+      // Trigger high-speed parallel background sync for all manifest providers (non-blocking)
+      this.syncManifestProviders().catch(e => {
+        console.warn('[ExtensionManager] Background manifest sync error:', e?.message || e);
+      });
+    } catch (error) {
+      console.error('[ExtensionManager] Initialization failed:', error);
+    }
+  }
+
+  /**
+   * Sync all providers from the active manifest in parallel.
+   * Installs missing providers and automatically updates outdated versions.
+   */
+  async syncManifestProviders(force = false) {
+    if (this.isSyncing) return;
+    this.isSyncing = true;
+    try {
+      console.log('[ExtensionManager] Syncing manifest providers in parallel...');
+      const manifest = await this.fetchManifest(this.activeSource);
+      if (!Array.isArray(manifest) || manifest.length === 0) return;
+
+      const toInstall = [];
+      for (const prov of manifest) {
+        const existing = this.installedProviders.find(p => p.value === prov.value);
+        const hasModule = this.loadedModules.has(prov.value);
+
+        if (!existing || existing.version !== prov.version || !hasModule || force) {
+          toInstall.push(prov);
+        }
+      }
+
+      if (toInstall.length === 0) {
+        console.log('[ExtensionManager] All providers are up to date.');
+        return;
+      }
+
+      console.log(`[ExtensionManager] Installing/updating ${toInstall.length} providers with concurrency pool...`);
+      const CONCURRENCY = 8;
+      const executing = new Set();
+      for (const prov of toInstall) {
+        const p = this.installProvider(prov)
+          .then(() => this._notifyProvidersUpdated())
+          .catch(err => console.warn(`[ExtensionManager] Auto-install failed for ${prov.display_name}:`, err?.message || err))
+          .finally(() => executing.delete(p));
+        executing.add(p);
+        if (executing.size >= CONCURRENCY) {
+          await Promise.race(executing);
+        }
+      }
+      await Promise.allSettled(Array.from(executing));
+      this._notifyProvidersUpdated();
+      console.log(`[ExtensionManager] Manifest sync finished. Total installed providers: ${this.installedProviders.length}`);
+    } catch (e) {
+      console.warn('[ExtensionManager] Failed to sync manifest providers:', e?.message || e);
+    } finally {
+      this.isSyncing = false;
+    }
+  }
+
+  /**
+   * Toggle provider enabled/disabled state.
+   */
+  async toggleProvider(providerValue, isEnabled) {
+    if (isEnabled === undefined) {
+      if (this.disabledProviders.has(providerValue)) {
+        this.disabledProviders.delete(providerValue);
+      } else {
+        this.disabledProviders.add(providerValue);
+      }
+    } else if (isEnabled) {
+      this.disabledProviders.delete(providerValue);
+    } else {
+      this.disabledProviders.add(providerValue);
+    }
+    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders)));
+  }
+
+  isProviderDisabled(providerValue) {
+    return this.disabledProviders.has(providerValue);
+  }
+
+  async enableAllProviders() {
+    this.disabledProviders.clear();
+    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify([]));
+  }
+
+  async disableAllProviders() {
+    this.installedProviders.forEach(p => this.disabledProviders.add(p.value));
+    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders)));
+  }
+
+  /**
+   * Evaluates JavaScript code inside a CommonJS module sandbox.
+   *
+   * @param {string} code - The minified/compiled provider module code.
+   * @param {object} [providerGlobal={}] - Per-provider isolated global state object.
+   *   Provider scripts use `providerGlobal` to store their URL-cache object
+   *   (`__vegaProviderBaseUrlCache__`). Injecting a pre-seeded object here means
+   *   the script's internal getBaseUrl() resolves domains without a network round-trip.
+   */
+  evaluateModule(code, providerGlobal = {}) {
+    try {
+      let patchedCode = code;
+
+      // 1. Patch hubcloudExtractor and locker domains in stream.js
+      patchedCode = patchedCode.replace(
+        /!\s*link\.includes\s*\(\s*["']cloud["']\s*\)/g,
+        '!link.includes("cloud") && !link.includes("nexdrive") && !link.includes("fastdl") && !link.includes("hubcloud") && !link.includes("vcloud")'
+      );
+      patchedCode = patchedCode.replace(
+        /<a\s+href="([^"]*cloud\.[^"]*)"/gi,
+        '<a\\s+href="([^"]*(?:cloud|nexdrive|fastdl|hubcloud|vcloud)[^"]*)"'
+      );
+      patchedCode = patchedCode.replace(
+        /\$\(["']\.btn-success\.btn-lg\.h6,\.btn-danger,\.btn-secondary["']\)/g,
+        '$("a[class*=\'btn\'], a[class*=\'dwd\'], a[class*=\'down\'], #download, a[href*=\'pixeldrain\'], a[href*=\'gofile\'], a[href*=\'megaup\'], a[href*=\'fastdl\'], a[href*=\'vcloud\'], a[href*=\'filebee\'], a[href*=\'dropgalaxy\'], a[href*=\'uploadever\'], a[href*=\'hubcloud\'], a[href*=\'1fichier\'], a[href*=\'workers.dev\'], a[href*=\'cloudflarestorage\']")'
+      );
+
+      // 2. Domain and helper function mappings
+      patchedCode = patchedCode.replace(/https:\/\/cloud\./g, 'https://nexdrive.');
+      patchedCode = patchedCode.replace(/extractUrlFromScript\(/g, 'global.extractUrlFromScript(');
+
+      const exportsVarMatch = patchedCode.match(/(?:var|,)\s*(\w+_exports)\s*=\s*\{\}/);
+      const exportsVarName = exportsVarMatch ? exportsVarMatch[1] : null;
+
+      const moduleObj = { exports: {} };
+      const result = {};
+
+      const evalFunc = new Function(
+        'module',
+        'exports',
+        'console',
+        'atob',
+        'btoa',
+        'fetch',
+        'result',
+        'global',
+        'providerGlobal',
+        'providerContext',
+        patchedCode + (exportsVarName
+          ? '\ntry { result.value = (typeof ' + exportsVarName + ' !== \'undefined\' && Object.keys(' + exportsVarName + ').length > 0) ? ' + exportsVarName + ' : module.exports; } catch(_){ result.value = module.exports; }'
+          : '\nresult.value = Object.keys(module.exports).length > 0 ? module.exports : exports;')
+      );
+
+      // Build providerContext so provider code (stream.js, meta.js, posts.js)
+      // can call providerContext.openWebView / providerContext.axios / etc.
+      const buildProviderContext = (customFetchFn) => {
+        const sandboxAxios = createSandboxAxios(customFetchFn, () => providerGlobal.__currentBaseUrl || '');
+        const Crypto = createCryptoShim();
+
+        return Object.freeze({
+          axios: sandboxAxios,
+          cheerio,
+          Crypto,
+          crypto: Crypto,
+          commonHeaders: {
+            'sec-ch-ua': '"Not_A Brand";v="8", "Chromium";v="131", "Mobile";v="131"',
+            'sec-ch-ua-mobile': '?1',
+            'sec-ch-ua-platform': '"Android"',
+            'User-Agent': CLEAN_ANDROID_UA,
+          },
+          openWebView: (url, options) => openWebView(url, options),
+          getBaseUrl: async (pvValue) => {
+            if (pvValue && typeof pvValue === 'string') {
+              return pvValue;
+            }
+            return providerGlobal.__currentBaseUrl || '';
+          },
+        });
+      };
+
+      // FIX[customFetch]: Route sandbox fetches through axios to guarantee proper headers, redirects, and sequential delays.
+      const customFetch = async (input, init) => {
+        try {
+          const finalInit = { ...init };
+          const headersObj = {};
+          if (finalInit.headers) {
+            if (typeof finalInit.headers.forEach === 'function') {
+              finalInit.headers.forEach((val, key) => { headersObj[key] = val; });
+            } else {
+              Object.assign(headersObj, finalInit.headers);
+            }
+          }
+
+          let reqUrl = typeof input === 'string' ? input : (input?.url || '');
+          if (reqUrl && !reqUrl.startsWith('http://') && !reqUrl.startsWith('https://') && !reqUrl.startsWith('data:') && !reqUrl.startsWith('blob:')) {
+            const currentBase = providerGlobal.__currentBaseUrl || '';
+            if (currentBase) {
+              reqUrl = `${currentBase.replace(/\/+$/, '')}/${reqUrl.replace(/^\/+/, '')}`;
+            }
+          }
+
+          // Inject clean modern user agent if absent
+          if (!headersObj['User-Agent'] && !headersObj['user-agent']) {
+            headersObj['User-Agent'] = CLEAN_ANDROID_UA;
+          }
+
+          // Inject Referer if absent
+          if (!headersObj['Referer'] && !headersObj['referer']) {
+            headersObj['Referer'] = reqUrl.includes('vcloud.') || reqUrl.includes('fastdl.') || reqUrl.includes('hubcloud.') || reqUrl.includes('nexdrive.')
+              ? 'https://nexdrive.fit/'
+              : 'https://vegamovies.navy/';
+          }
+
+          // Enforce sequential delay for same host on locker domains to avoid rate limits
+          let host = '';
+          try {
+            const u = new URL(reqUrl);
+            host = u.host.toLowerCase();
+          } catch (_) {}
+
+          const isLocker = host && (host.includes('vcloud.') || host.includes('hubcloud.') || host.includes('fastdl.') || host.includes('nexdrive.'));
+
+          if (isLocker) {
+            if (!this._globalLockerPromise) this._globalLockerPromise = Promise.resolve();
+            if (!this._lastRequestTimes) this._lastRequestTimes = {};
+
+            const currentPromise = this._globalLockerPromise;
+            let resolveLock;
+            this._globalLockerPromise = new Promise(resolve => { resolveLock = resolve; });
+
+            await currentPromise;
+
+            const now = Date.now();
+            const lastTime = this._lastRequestTimes['global_locker'] || 0;
+            const diff = now - lastTime;
+            if (diff < 600) {
+              const waitTime = 600 - diff;
+              console.log(`[Locker-Fetch] Spacing request to ${host} by ${waitTime}ms`);
+              await new Promise(resolve => setTimeout(resolve, waitTime));
+            }
+            this._lastRequestTimes['global_locker'] = Date.now();
+            resolveLock();
+          }
+
+          // Auto-inject saved domain cookies (cf_clearance, WAF session) if not already provided
+          try {
+            const storedCookie = await getCookieHeader(reqUrl);
+            if (storedCookie && !headersObj.Cookie && !headersObj.cookie) {
+              headersObj.Cookie = storedCookie;
+            }
+          } catch (_) {}
+
+          const config = {
+            url: reqUrl,
+            method: finalInit.method || 'GET',
+            headers: headersObj,
+            data: finalInit.body,
+            signal: finalInit.signal,
+            timeout: 25000,
+            validateStatus: () => true,
+          };
+
+          if (finalInit.redirect === 'manual') {
+            config.maxRedirects = 0;
+          }
+
+          const res = await axios(config);
+
+          return {
+            ok: res.status >= 200 && res.status < 300,
+            status: res.status,
+            url: res.config?.url || input,
+            headers: {
+              get: (name) => {
+                if (!res.headers) return null;
+                if (typeof res.headers.get === 'function') {
+                  const val = res.headers.get(name) || res.headers.get(name.toLowerCase());
+                  if (val !== undefined && val !== null) return val;
+                }
+                const v = res.headers[name.toLowerCase()] || res.headers[name] || null;
+                return Array.isArray(v) ? v.join('; ') : v;
+              },
+            },
+            data: res.data,
+            text: async () => typeof res.data === 'string' ? res.data : JSON.stringify(res.data),
+            json: async () => typeof res.data === 'object' ? res.data : JSON.parse(res.data),
+          };
+        } catch (err) {
+          if (err.response) {
+            return {
+              ok: err.response.status >= 200 && err.response.status < 300,
+              status: err.response.status,
+              url: err.response.config.url,
+              headers: {
+                get: (name) => {
+                  if (!err.response.headers) return null;
+                  if (typeof err.response.headers.get === 'function') {
+                    const val = err.response.headers.get(name) || err.response.headers.get(name.toLowerCase());
+                    if (val !== undefined && val !== null) return val;
+                  }
+                  const v = err.response.headers[name.toLowerCase()] || err.response.headers[name] || null;
+                  return Array.isArray(v) ? v.join('; ') : v;
+                },
+              },
+              text: async () => typeof err.response.data === 'string' ? err.response.data : JSON.stringify(err.response.data),
+              json: async () => typeof err.response.data === 'object' ? err.response.data : JSON.parse(err.response.data),
+            };
+          }
+          console.warn('[ExtensionManager] customFetch fallback to native fetch:', err?.message || err);
+          return fetch(input, init);
+        }
+      };
+
+      const providerCtx = buildProviderContext(customFetch);
+      evalFunc(
+        moduleObj,
+        moduleObj.exports,
+        console,
+        jsAtob,
+        jsBtoa,
+        customFetch,
+        result,
+        global,
+        providerGlobal,
+        providerCtx
+      );
+
+      const exported = result.value;
+      if (exported && typeof exported === 'object') {
+        const unwrapped = {};
+        for (const key of Object.getOwnPropertyNames(exported)) {
+          try { unwrapped[key] = exported[key]; } catch (_) {}
+        }
+        if (Object.keys(unwrapped).length > 0) return unwrapped;
+      }
+      return exported || moduleObj.exports;
+    } catch (e) {
+      console.error('[ExtensionManager] Script evaluation failed:', e);
+      throw e;
+    }
+  }
+
+  /**
+   * Loads installed providers from local cache/AsyncStorage into memory.
+   */
+  async loadInstalledModules() {
+    for (const provider of this.installedProviders) {
+      try {
+        const cacheKey = `@adm_provider_cache_${provider.value}`;
+        const cachedStr = await AsyncStorage.getItem(cacheKey);
+        let cachedFiles = cachedStr ? JSON.parse(cachedStr) : null;
+
+        // Self-healing: if cache is empty or has missing core scraper files (posts & stream), re-download it!
+        const requiredFiles = ['posts', 'stream'];
+        const hasAllRequired = cachedFiles && requiredFiles.every(f => cachedFiles[f] && typeof cachedFiles[f] === 'string');
+
+        if (!hasAllRequired) {
+          console.log(`[ExtensionManager] Provider ${provider.display_name} has missing/corrupted cache. Attempting self-healing install...`);
+          try {
+            await this.installProvider(provider);
+            const freshStr = await AsyncStorage.getItem(cacheKey);
+            cachedFiles = freshStr ? JSON.parse(freshStr) : null;
+          } catch (installErr) {
+            console.warn(`[ExtensionManager] Self-healing install failed for ${provider.display_name}:`, installErr?.message || installErr);
+            continue;
+          }
+        }
+
+        if (cachedFiles) {
+          const compiled = {};
+          // Each provider gets its own providerGlobal so URL caches are isolated
+          const providerGlobalObj = {};
+          for (const [fileKey, code] of Object.entries(cachedFiles)) {
+            if (code) {
+              try {
+                compiled[fileKey] = this.evaluateModule(code, providerGlobalObj);
+              } catch (evalErr) {
+                if (fileKey === 'posts' || fileKey === 'stream') {
+                  throw evalErr;
+                }
+                console.warn(`[ExtensionManager] Optional file ${fileKey}.js failed evaluation for ${provider.value}:`, evalErr?.message || evalErr);
+              }
+            }
+          }
+          if (compiled.posts && compiled.stream) {
+            compiled.__providerGlobal__ = providerGlobalObj;
+            this.loadedModules.set(provider.value, compiled);
+          }
+        }
+      } catch (e) {
+        console.error(`[ExtensionManager] Failed to load provider module ${provider.value}:`, e);
+      }
+    }
+  }
+
+  /**
+   * Fetches latest manifest from active source.
+   */
+  async fetchManifest(source = this.activeSource) {
+    try {
+      const manifestUrl = `${source.url}/manifest.json`;
+      console.log('[ExtensionManager] Fetching manifest:', manifestUrl);
+      const response = await axios.get(manifestUrl, { timeout: 10000 });
+      if (!response.data || !Array.isArray(response.data)) throw new Error('Invalid manifest structure');
+      return response.data
+        .filter(item => item && item.value)
+        .map(item => ({
+          value: item.value,
+          display_name: item.display_name,
+          version: item.version,
+          icon: item.icon || '',
+          type: item.type || 'global',
+          disabled: item.disabled || false,
+          source: source,
+        }));
+    } catch (e) {
+      console.error('[ExtensionManager] Fetching manifest failed:', e);
+      throw e;
+    }
+  }
+
+  /**
+   * Download and install/cache provider scripts.
+   */
+  async installProvider(provider) {
+    const requiredFiles = ['posts', 'stream'];
+    const optionalFiles = ['meta', 'catalog', 'episodes'];
+    const allFiles = [...requiredFiles, ...optionalFiles];
+    const sourceUrl = provider.source?.url || this.activeSource.url;
+    const downloadedCodes = {};
+
+    await Promise.all(
+      allFiles.map(async fileName => {
+        try {
+          const url = `${sourceUrl}/dist/${provider.value}/${fileName}.js`;
+          const response = await axios.get(url, { timeout: 15000 });
+          if (response.data) downloadedCodes[fileName] = response.data;
+        } catch (error) {
+          if (requiredFiles.includes(fileName)) {
+            throw new Error(`Required file ${fileName}.js failed to download: ${error.message}`);
+          }
+        }
+      })
+    );
+
+    const compiled = {};
+    // Each provider gets its own providerGlobal so URL caches are isolated
+    const providerGlobalObj = {};
+    for (const [fileKey, code] of Object.entries(downloadedCodes)) {
+      try {
+        compiled[fileKey] = this.evaluateModule(code, providerGlobalObj);
+      } catch (evalErr) {
+        if (fileKey === 'posts' || fileKey === 'stream') {
+          throw evalErr;
+        }
+        console.warn(`[ExtensionManager] Optional file ${fileKey}.js failed evaluation during install for ${provider.value}:`, evalErr?.message || evalErr);
+      }
+    }
+
+    if (!compiled.posts || !compiled.stream) {
+      throw new Error(`Provider ${provider.display_name} compiled without required posts/stream endpoints`);
+    }
+
+    compiled.__providerGlobal__ = providerGlobalObj;
+
+    const cacheKey = `@adm_provider_cache_${provider.value}`;
+    await AsyncStorage.setItem(cacheKey, JSON.stringify(downloadedCodes));
+
+    const index = this.installedProviders.findIndex(p => p.value === provider.value);
+    const updatedProvider = { ...provider, source: provider.source || this.activeSource };
+    if (index >= 0) {
+      this.installedProviders[index] = updatedProvider;
+    } else {
+      this.installedProviders.push(updatedProvider);
+    }
+    await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
+    this.loadedModules.set(provider.value, compiled);
+    console.log(`[ExtensionManager] Installed provider: ${provider.display_name} (${Object.keys(compiled).filter(k => !k.startsWith('__')).join(', ')})`);
+  }
+
+  /**
+   * Uninstalls a provider.
+   */
+  async uninstallProvider(providerValue) {
+    this.installedProviders = this.installedProviders.filter(p => p.value !== providerValue);
+    await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
+    await AsyncStorage.removeItem(`@adm_provider_cache_${providerValue}`);
+    this.loadedModules.delete(providerValue);
+    console.log(`[ExtensionManager] Uninstalled provider: ${providerValue}`);
+  }
+
+  /**
+   * Resolves stream links using all installed providers.
+   *
+   * Design:
+   *  1. Resolves domains registry first (cached, 1-hr TTL).
+   *  2. ALL providers are launched IN PARALLEL via Promise.allSettled â€” the
+   *     old sequential for-loop stagger is gone. A small per-index startup
+   *     delay (80ms) is kept purely to spread initial network load, but it
+   *     runs inside each provider's own async task so it doesn't block others.
+   *  3. Per-provider hard timeouts: posts=20s, meta=30s, episodes=20s, stream=45s.
+   *     Generous enough for real-world CDN latency, strict enough to prevent hangs.
+   *  4. Abort signal is checked at every async boundary; any abort exits only
+   *     that single provider, not all of them.
+   *  5. A 16ms yield (one animation frame) is added before every onStreamFound
+   *     callback to give React/RN a chance to render pending frames before we
+   *     push more state updates â€” prevents UI micro-stuttering.
+   *  6. Caller should NOT await this function â€” fire it as a promise and let
+   *     results stream in via onStreamFound. The function itself resolves only
+   *     after all providers finish (or time out), so awaiting it WOULD block.
+   */
+  async getStreamLinks(meta, streamType, season, episode, abortSignal, onStreamFound) {
+    const streamResults = [];
+    if (!meta) return streamResults;
+
+    let effectiveMeta = { ...meta };
+    let metaName = effectiveMeta.name || effectiveMeta.title || '';
+    if (!metaName && (effectiveMeta.id || effectiveMeta.imdb_id || effectiveMeta.imdbId)) {
+      try {
+        const idToResolve = effectiveMeta.id || effectiveMeta.imdb_id || effectiveMeta.imdbId;
+        const resolved = await fetchMetaDetail(streamType || 'movie', idToResolve);
+        if (resolved?.name || resolved?.title) {
+          effectiveMeta = { ...resolved, ...effectiveMeta, name: resolved.name || resolved.title, year: resolved.year || effectiveMeta.year };
+          metaName = effectiveMeta.name;
+        }
+      } catch (_) {}
+    }
+
+    if (!metaName) {
+      console.warn('[ExtensionManager] Cannot query stream links: name is missing on metadata object');
+      return streamResults;
+    }
+
+    // FIX[urls.json]: Fetch both domain registries in parallel (1-hour TTL cache each).
+    // Provider scripts have an internal getBaseUrl() that calls urls.json via fetch().
+    // Pre-fetching and injecting into providerGlobal.__vegaProviderBaseUrlCache__ lets
+    // the scripts resolve domains instantly without a cold network round-trip.
+    let domains = null;
+    let urlsJson = null;
+    try {
+      const cacheKey = '@adm_provider_domains_v1';
+      const cacheTimeKey = '@adm_provider_domains_time_v1';
+      const urlsKey = '@adm_provider_urls_json_v1';
+      const urlsTimeKey = '@adm_provider_urls_json_time_v1';
+      const [cachedStr, cachedTimeStr, cachedUrls, cachedUrlsTime] = await Promise.all([
+        AsyncStorage.getItem(cacheKey),
+        AsyncStorage.getItem(cacheTimeKey),
+        AsyncStorage.getItem(urlsKey),
+        AsyncStorage.getItem(urlsTimeKey),
+      ]);
+      const cachedTime = cachedTimeStr ? Number(cachedTimeStr) : 0;
+      const cachedUrlsTimeMs = cachedUrlsTime ? Number(cachedUrlsTime) : 0;
+      if (cachedStr && cachedTime && (Date.now() - cachedTime < 3_600_000)) {
+        try { domains = JSON.parse(cachedStr); } catch (_) {}
+      }
+      if (cachedUrls && cachedUrlsTimeMs && (Date.now() - cachedUrlsTimeMs < 3_600_000)) {
+        try { urlsJson = JSON.parse(cachedUrls); } catch (_) {}
+      }
+      const fetchTasks = [];
+      if (!domains) {
+        fetchTasks.push(
+          withTimeout(axios.get('https://raw.githubusercontent.com/Moat6/providers/main/modflix.json'), 8000, 'domains-fetch')
+            .then(res => {
+              if (res.data && typeof res.data === 'object') {
+                domains = res.data;
+                AsyncStorage.setItem(cacheKey, JSON.stringify(domains));
+                AsyncStorage.setItem(cacheTimeKey, String(Date.now()));
+              }
+            })
+            .catch(e => console.warn('[ExtensionManager] Failed to fetch modflix domains:', e?.message || e))
+        );
+      }
+      if (!urlsJson) {
+        fetchTasks.push(
+          withTimeout(
+            fetch('https://raw.githubusercontent.com/vega-org/vega-providers/main/urls.json')
+              .then(r => { if (!r.ok) throw new Error('urls.json ' + r.status); return r.json(); }),
+            8000, 'urls-json-fetch'
+          )
+            .then(data => {
+              if (data && typeof data === 'object') {
+                urlsJson = data;
+                AsyncStorage.setItem(urlsKey, JSON.stringify(urlsJson));
+                AsyncStorage.setItem(urlsTimeKey, String(Date.now()));
+                console.log('[ExtensionManager] Fetched provider urls.json');
+              }
+            })
+            .catch(e => console.warn('[ExtensionManager] Failed to fetch urls.json:', e?.message || e))
+        );
+      }
+      if (fetchTasks.length > 0) {
+        await Promise.allSettled(fetchTasks);
+      }
+    } catch (e) {
+      console.warn('[ExtensionManager] Failed to fetch provider domain registries:', e?.message || e);
+    }
+
+    // Build a per-provider providerGlobal pre-seeded with the urls.json URL cache.
+    const buildProviderGlobal = () => {
+      const pg = {};
+      if (urlsJson) {
+        pg.__vegaProviderBaseUrlCache__ = {
+          data: urlsJson,
+          expiresAt: Date.now() + 3_600_000,
+        };
+      }
+      return pg;
+    };
+
+    const androidUA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+    const getLinkSize = async (linkUrl) => {
+      if (!linkUrl || !linkUrl.startsWith('http')) return null;
+      try {
+        const headRes = await withTimeout(axios.head(linkUrl, {
+          headers: { 'User-Agent': androidUA }
+        }), 1200, 'size-head');
+        const len = headRes.headers['content-length'] || headRes.headers['Content-Length'];
+        if (len) {
+          const bytes = Number(len);
+          if (bytes > 0) {
+            if (bytes >= 1024 * 1024 * 1024) {
+              return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+            } else {
+              return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+            }
+          }
+        }
+      } catch (e) {
+        // Safe check: do not fallback to GET to avoid downloading massive video files in memory
+      }
+      return null;
+    };
+    const customAxios = async (urlOrConfig, config) => {
+      try {
+        let finalConfig = {};
+        if (typeof urlOrConfig === 'string') {
+          finalConfig = { ...config };
+          finalConfig.url = urlOrConfig;
+        } else if (urlOrConfig && typeof urlOrConfig === 'object') {
+          finalConfig = { ...urlOrConfig };
+        }
+        let reqUrl = finalConfig.url || '';
+        if (reqUrl && !reqUrl.startsWith('http://') && !reqUrl.startsWith('https://') && !reqUrl.startsWith('data:') && !reqUrl.startsWith('blob:')) {
+          const currentBase = providerContext?._currentProviderBaseUrl || (finalConfig.baseURL || '');
+          if (currentBase) {
+            reqUrl = `${currentBase.replace(/\/+$/, '')}/${reqUrl.replace(/^\/+/, '')}`;
+            finalConfig.url = reqUrl;
+          }
+        }
+
+        // Enforce sequential delay for same host on locker domains to avoid rate limits
+        let host = '';
+        try {
+          const u = new URL(reqUrl);
+          host = u.host.toLowerCase();
+        } catch (_) {}
+
+        const isLocker = host && (host.includes('vcloud.') || host.includes('hubcloud.') || host.includes('fastdl.') || host.includes('nexdrive.'));
+
+        if (isLocker) {
+          if (!this._globalLockerPromise) this._globalLockerPromise = Promise.resolve();
+          if (!this._lastRequestTimes) this._lastRequestTimes = {};
+
+          const currentPromise = this._globalLockerPromise;
+          let resolveLock;
+          this._globalLockerPromise = new Promise(resolve => { resolveLock = resolve; });
+
+          await currentPromise;
+
+          const now = Date.now();
+          const lastTime = this._lastRequestTimes['global_locker'] || 0;
+          const diff = now - lastTime;
+          if (diff < 600) {
+            const waitTime = 600 - diff;
+            console.log(`[Locker] Spacing request to ${host} by ${waitTime}ms`);
+            await new Promise(resolve => setTimeout(resolve, waitTime));
+          }
+          this._lastRequestTimes['global_locker'] = Date.now();
+          resolveLock();
+        }
+
+        // Auto-inject saved domain cookies (cf_clearance, WAF session) if not already provided
+        try {
+          const storedCookie = await getCookieHeader(reqUrl);
+          if (storedCookie && !finalConfig.headers.Cookie && !finalConfig.headers.cookie) {
+            finalConfig.headers.Cookie = storedCookie;
+          }
+        } catch (_) {}
+
+        // Baseline headers go FIRST, script headers spread on top.
+        finalConfig.headers = Object.assign(
+          {
+            'User-Agent': CLEAN_ANDROID_UA,
+          },
+          finalConfig.headers || {}
+        );
+        // Prevent OOM: limit max downloaded size to 2.5 MB to avoid downloading raw videos or large binary files
+        finalConfig.maxContentLength = 2500000;
+        finalConfig.maxBodyLength = 2500000;
+        finalConfig.timeout = 25000;
+        const res = await axios(finalConfig);
+        if (res && typeof res === 'object') {
+          if (res.headers) {
+            if (Array.isArray(res.headers['set-cookie'])) {
+              res.headers['set-cookie'] = res.headers['set-cookie'].join('; ');
+            }
+            if (Array.isArray(res.headers['Set-Cookie'])) {
+              res.headers['Set-Cookie'] = res.headers['Set-Cookie'].join('; ');
+            }
+          }
+          if (typeof res.text !== 'function') {
+            res.text = async () => typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+          }
+          if (typeof res.json !== 'function') {
+            res.json = async () => {
+              if (typeof res.data === 'object' && res.data !== null) return res.data;
+              if (typeof res.data === 'string') {
+                try {
+                  return JSON.parse(res.data);
+                } catch (_) {
+                  return {};
+                }
+              }
+              return res.data || {};
+            };
+          }
+        }
+        return res;
+      } catch (err) {
+        const resErr = err.response;
+        if (resErr && typeof resErr === 'object') {
+          if (typeof resErr.text !== 'function') {
+            resErr.text = async () => typeof resErr.data === 'string' ? resErr.data : JSON.stringify(resErr.data);
+          }
+          if (typeof resErr.json !== 'function') {
+            resErr.json = async () => {
+              if (typeof resErr.data === 'object' && resErr.data !== null) return resErr.data;
+              if (typeof resErr.data === 'string') {
+                try {
+                  return JSON.parse(resErr.data);
+                } catch (_) {
+                  return {};
+                }
+              }
+              return resErr.data || {};
+            };
+          }
+          return resErr;
+        }
+        throw err;
+      }
+    };
+    customAxios.get = (url, config) => customAxios(url, { ...config, method: 'GET' });
+    customAxios.post = (url, data, config) => customAxios(url, { ...config, method: 'POST', data });
+
+    const sandboxAxios = createSandboxAxios(customAxios);
+    const Crypto = createCryptoShim();
+
+    // Build providerContext
+    const providerContext = {
+      axios: sandboxAxios,
+      Crypto,
+      crypto: Crypto,
+      cheerio: {
+        load: (html, options) => {
+          let cleaned = html;
+          if (typeof html === 'string') {
+            cleaned = html
+              .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+              .replace(/<svg[^>]*>[\s\S]*?<\/svg>/gi, '')
+              .replace(/<!--[\s\S]*?-->/g, '')
+              .replace(/<link[^>]*>/gi, '')
+              .replace(/<img[^>]*>/gi, '')
+              .replace(/<header[^>]*>[\s\S]*?<\/header>/gi, '')
+              .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, '')
+              .replace(/<aside[^>]*>[\s\S]*?<\/aside>/gi, '')
+              .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, '')
+              .replace(/<noscript[^>]*>[\s\S]*?<\/noscript>/gi, '');
+          }
+          return cheerio.load(cleaned, options);
+        }
+      },
+      getBaseUrl: async (key) => {
+        if (!key || typeof key !== 'string') return '';
+        
+        const normalizeRegistryKey = (rawKey) => {
+          const k = rawKey.toLowerCase().trim();
+          const aliases = {
+            luxmovies: 'lux',
+            rogmovies: 'lux',
+            hdhub4u: 'hdhub',
+            katmovies: 'kat',
+            katmoviefix: 'kat',
+            world4u: 'w4u',
+            world4ufree: 'w4u',
+            vegamovies: 'vega',
+            moviesmod: 'mod',
+            uhdmovies: 'uhd',
+            moviesdrive: 'drive',
+            multimovies: 'multi',
+            cinewood: '1cinevood',
+            '1cinevood': '1cinevood',
+            kickassanime: 'kickAssAnime',
+            anikoto: 'anikoto',
+            cinefreak: 'cinefreak',
+          };
+          return aliases[k] || k;
+        };
+
+        const normalizedKey = normalizeRegistryKey(key);
+
+        if (urlsJson && typeof urlsJson === 'object') {
+          const matchKey = Object.keys(urlsJson).find(k => normalizeRegistryKey(k) === normalizedKey);
+          if (matchKey && urlsJson[matchKey]?.url) {
+            return urlsJson[matchKey].url.replace(/\/+$/, '');
+          }
+        }
+
+        if (domains && typeof domains === 'object') {
+          const matchKey = Object.keys(domains).find(k => normalizeRegistryKey(k) === normalizedKey);
+          if (matchKey && domains[matchKey]?.url) {
+            return domains[matchKey].url.replace(/\/+$/, '');
+          }
+        }
+
+        const fallbacks = {
+          vega: 'https://vegamovies.catering',
+          '4khdhub': 'https://4khdhub.one',
+          drive: 'https://new2.moviesdrive.christmas',
+          multi: 'https://multimovies.fyi',
+          lux: 'https://new1.rogmovies.click',
+          rogmovies: 'https://new1.rogmovies.click',
+          luxmovies: 'https://new1.rogmovies.click',
+          hdhub: 'https://hdhub4u.observer',
+          hdhub4u: 'https://hdhub4u.observer',
+          w4u: 'https://world4ufree.diy',
+          world4u: 'https://world4ufree.diy',
+          world4ufree: 'https://world4ufree.diy',
+          extra: 'https://extramovies.ist',
+          mod: 'https://moviesmod.zone',
+          moviesmod: 'https://moviesmod.zone',
+          uhd: 'https://uhdmovies.autos',
+          uhdmovies: 'https://uhdmovies.autos',
+          '1cinevood': 'https://1cinevood.run',
+          cinevood: 'https://1cinevood.run',
+          cinewood: 'https://1cinevood.run',
+          movies4u: 'https://movies4u.ax',
+          kmmovies: 'https://kmmovies.online',
+          zeefliz: 'https://zeefliz.life',
+          cinefreak: 'https://cinefreak.net',
+          filmyfly: 'https://filmyfly.diy',
+          cinemaluxe: 'https://cinemaluxe.town',
+          protonmovies: 'https://protonmovies.lat',
+          kat: 'https://katmoviehd.pet',
+          katmovies: 'https://katmoviehd.pet',
+          katmoviefix: 'https://katmoviefix.study',
+          joya9tv: 'https://joya9tv1.com',
+          guardahd: 'https://guardahd.stream',
+          ridomovies: 'https://ridomovies.tv',
+          showbox: 'https://showbox.media',
+          kisskh: 'https://kisskh.co',
+          flixhq: 'https://flixhq.to',
+          vadapav: 'https://vadapav.mov',
+          a111477: 'https://a.111477.xyz',
+          topmovies: 'https://topmovies.tv',
+          autoembed: 'https://autoembed.cc',
+          anikoto: 'https://anikoto.com',
+          kickassanime: 'https://kickassanime.mx',
+          kickAssAnime: 'https://kickassanime.mx',
+          skymoviehd: 'https://skymovieshd.ink',
+          hianime: 'https://hianime.to',
+          animetsu: 'https://animetsu.cc',
+          tokyoinsider: 'https://tokyoinsider.com',
+          dooflix: 'https://dooflix.app',
+          primewire: 'https://primewire.tf',
+          moviezwap: 'https://moviezwap.org',
+          gokuhd: 'https://gokuhd.com',
+          eonmovies: 'https://eonmovies.com',
+        };
+        return fallbacks[normalizedKey] || fallbacks[key?.toLowerCase?.()] || `https://${key}`;
+      },
+      openWebView: async (url, options) => {
+        try {
+          return await openWebView(url, options);
+        } catch (e) {
+          console.warn('[ExtensionManager] openWebView failed:', e?.message || e);
+          return { data: '', cookies: '', cookieMap: {}, url, userAgent: CLEAN_ANDROID_UA };
+        }
+      },
+      commonHeaders: {
+        'sec-ch-ua': '"Not_A Brand";v="8", "Chromium";v="131", "Mobile";v="131"',
+        'sec-ch-ua-mobile': '?1',
+        'sec-ch-ua-platform': '"Android"',
+        'User-Agent': CLEAN_ANDROID_UA,
+      },
+    };
+
+    // Auto-initialize if not initialized or if no providers are loaded
+    if (!this.isInitialized || this.installedProviders.length === 0) {
+      await this.initialize();
+    }
+
+    const runProvider = async (provider, index) => {
+      if (this.isProviderDisabled(provider.value)) {
+        console.log(`[ExtensionManager] Skipping ${provider.display_name}: provider is marked disabled`);
+        return;
+      }
+      const module = this.loadedModules.get(provider.value);
+      if (!module) {
+        console.log(`[ExtensionManager] Skipping ${provider.display_name}: module not loaded in memory`);
+        return;
+      }
+      if (!module.stream || !module.posts) {
+        console.log(`[ExtensionManager] Skipping ${provider.display_name}: module has missing stream/posts endpoints`);
+        return;
+      }
+
+      if (abortSignal?.aborted) return;
+
+      try {
+        console.log(`[ExtensionManager] Starting provider: ${provider.display_name}`);
+
+        if (!module.posts.getSearchPosts) return;
+        if (abortSignal?.aborted) return;
+
+        const providerBaseUrl = await providerContext.getBaseUrl(provider.value);
+        providerContext._currentProviderBaseUrl = providerBaseUrl;
+        if (module.__providerGlobal__) {
+          module.__providerGlobal__.__currentBaseUrl = providerBaseUrl;
+        }
+
+        const imdbId = meta.imdbId || meta.id || meta.imdb_id || '';
+        const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+        const shortMetaName = cleanMetaName.split(' ').slice(0, 3).join(' ');
+
+        let posts = [];
+
+        // Primary search with raw metaName (15s timeout matching vega-app-main standard)
+        try {
+          posts = await withTimeout(
+            module.posts.getSearchPosts({
+              searchQuery: metaName,
+              imdbId,
+              page: 1,
+              providerValue: provider.value,
+              signal: abortSignal,
+              providerContext,
+            }),
+            15000, `${provider.display_name}::getSearchPosts`
+          );
+        } catch (_) {}
+
+        // Fallback 1: try sanitized title if primary returned no posts (15s timeout)
+        if ((!posts || posts.length === 0) && cleanMetaName && cleanMetaName !== metaName && !abortSignal?.aborted) {
+          try {
+            posts = await withTimeout(
+              module.posts.getSearchPosts({
+                searchQuery: cleanMetaName,
+                imdbId,
+                page: 1,
+                providerValue: provider.value,
+                signal: abortSignal,
+                providerContext,
+              }),
+              15000, `${provider.display_name}::getSearchPosts-clean`
+            );
+          } catch (_) {}
+        }
+
+        // Fallback 2: try short title (2-3 words) if still no posts (15s timeout)
+        if ((!posts || posts.length === 0) && shortMetaName && shortMetaName !== cleanMetaName && !abortSignal?.aborted) {
+          try {
+            posts = await withTimeout(
+              module.posts.getSearchPosts({
+                searchQuery: shortMetaName,
+                imdbId,
+                page: 1,
+                providerValue: provider.value,
+                signal: abortSignal,
+                providerContext,
+              }),
+              15000, `${provider.display_name}::getSearchPosts-short`
+            );
+          } catch (_) {}
+        }
+
+        if (abortSignal?.aborted) return;
+        if (!posts || posts.length === 0) {
+          return;
+        }
+
+        // Filter and rank matching posts (take top 5 matching posts per provider)
+        const matchingPosts = [];
+        posts.forEach(p => {
+          const title = p.title || p.name || '';
+          if (!title) return;
+
+          const verifyResult = isExactTitleAndYearMatch(meta, title, streamType);
+          if (verifyResult.match) {
+            matchingPosts.push({ post: p, score: verifyResult.score || 100 });
+          }
+        });
+
+        if (matchingPosts.length === 0 && posts.length > 0) {
+          matchingPosts.push(...posts.slice(0, 2).map(p => ({ post: p, score: 50 })));
+        }
+
+        matchingPosts.sort((a, b) => b.score - a.score);
+        const topPosts = matchingPosts.slice(0, 5).map(item => item.post);
+
+        if (topPosts.length === 0) {
+          return;
+        }
+
+        const matchSeason = (title, s) => {
+          const n = Number(s);
+          if (!n) return true;
+          const ordinals = ['1st','2nd','3rd','4th','5th','6th','7th','8th','9th','10th'];
+          const ord = ordinals[n - 1] || `${n}th`;
+          return new RegExp(
+            `(season[\\s-]*0?${n}\\b|S${String(n).padStart(2,'0')}\\b|S${n}\\b|${ord}[\\s-]*season|season[\\s-]*${ord})`,
+            'i'
+          ).test(title);
+        };
+
+        const matchEpisode = (title, e) => {
+          const n = Number(e);
+          if (!n) return true;
+          const pad = String(n).padStart(2, '0');
+          if (!title || typeof title !== 'string') return false;
+          const cleanTitle = title.trim();
+
+          const epRegex = new RegExp(
+            `(episode[\\s._-]*0?${n}\\b|ep[\\s._-]*0?${n}\\b|\\be0?${n}\\b|\\be${pad}\\b|s\\d+e0?${n}\\b|s\\d+e${pad}\\b)`,
+            'i'
+          );
+          if (!e) return true;
+          const str = String(title).toLowerCase();
+          const eNum = parseInt(e, 10);
+          return str.includes(`episode ${e}`) ||
+            str.includes(`e${e.toString().padStart(2, '0')}`) ||
+            str.includes(`e${e}`) ||
+            (eNum && str.includes(`episode ${eNum}`));
+        };
+
+        // Query each matching post for streams
+        for (const matchingPost of topPosts) {
+          if (!matchingPost.link || abortSignal?.aborted) continue;
+
+          if (!matchingPost.link.startsWith('http://') && !matchingPost.link.startsWith('https://')) {
+            matchingPost.link = `${providerBaseUrl.replace(/\/+$/, '')}/${matchingPost.link.replace(/^\/+/, '')}`;
+          }
+
+          console.log(`[ExtensionManager] ${provider.display_name}: querying direct streams for "${matchingPost.title}"`);
+          const postDetails = parsePostTitleDetails(matchingPost.title || '');
+
+          const streamTargets = [];
+          const seenTargetLinks = new Set();
+          const addTarget = (t) => {
+            if (t?.link && typeof t.link === 'string') {
+              let trimmed = t.link.trim();
+              if (trimmed && !trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+                trimmed = `${providerBaseUrl.replace(/\/+$/, '')}/${trimmed.replace(/^\/+/, '')}`;
+              }
+              if (trimmed && !seenTargetLinks.has(trimmed)) {
+                seenTargetLinks.add(trimmed);
+                streamTargets.push({ ...t, link: trimmed });
+              }
+            }
+          };
+
+          // 1. Fetch metadata first to extract all quality & download links (480p, 720p, 1080p, 4K)
+          if (module.meta?.getMeta) {
+            try {
+              const detailMeta = await withTimeout(
+                module.meta.getMeta({ link: matchingPost.link, providerContext }),
+                20000, `${provider.display_name}::getMeta`
+              );
+
+              if (detailMeta?.linkList?.length > 0) {
+                if (streamType === 'series') {
+                  const targetSeasons = detailMeta.linkList.filter(s => s && matchSeason(s.title || '', season));
+                  const activeSeasons = targetSeasons.length > 0 ? targetSeasons : detailMeta.linkList;
+
+                  for (const seasonEntry of activeSeasons) {
+                    if (Array.isArray(seasonEntry.directLinks) && seasonEntry.directLinks.length > 0) {
+                      const targetEps = seasonEntry.directLinks.filter(e => e && matchEpisode(e.title || '', episode));
+                      for (const ep of (targetEps.length > 0 ? targetEps : seasonEntry.directLinks)) {
+                        addTarget({ link: ep.link, quality: seasonEntry.quality || 'HD', title: ep.title });
+                      }
+                    } else if (seasonEntry.episodesLink && module.episodes?.getEpisodes) {
+                      try {
+                        const episodesList = await withTimeout(
+                          module.episodes.getEpisodes({ url: seasonEntry.episodesLink, providerContext }),
+                          20000, `${provider.display_name}::getEpisodes`
+                        );
+                        if (Array.isArray(episodesList)) {
+                          const targetEps = episodesList.filter(e => e && matchEpisode(e.title || '', episode));
+                          for (const ep of (targetEps.length > 0 ? targetEps : episodesList)) {
+                            addTarget({ link: ep.link, quality: seasonEntry.quality || 'HD', title: ep.title });
+                          }
+                        }
+                      } catch (_) {}
+                    }
+                  }
+                } else {
+                  for (const entry of detailMeta.linkList) {
+                    if (Array.isArray(entry.directLinks) && entry.directLinks.length > 0) {
+                      for (const dl of entry.directLinks) {
+                        addTarget({ link: dl.link || dl.url || dl.episodesLink, quality: entry.quality || dl.quality || 'HD', title: dl.title || entry.title });
+                      }
+                    } else if (entry.link || entry.url || entry.episodesLink) {
+                      addTarget({ link: entry.link || entry.url || entry.episodesLink, quality: entry.quality || 'HD', title: entry.title });
+                    }
+                  }
+                  if (Array.isArray(detailMeta.episodesList) && detailMeta.episodesList.length > 0) {
+                    for (const ep of detailMeta.episodesList) {
+                      addTarget({ link: ep.link || ep.url || ep.episodesLink, quality: ep.quality || 'HD', title: ep.title });
+                    }
+                  }
+                }
+              }
+            } catch (metaErr) {
+              console.warn(`[ExtensionManager] ${provider.display_name} getMeta warning:`, metaErr?.message || metaErr);
+            }
+          }
+
+          // 2. Always include main post link as primary/fallback target
+          addTarget({ link: matchingPost.link, quality: postDetails.quality || 'HD', title: matchingPost.title });
+
+          if (streamTargets.length === 0 || abortSignal?.aborted) continue;
+
+          let resolvedStreams = [];
+
+          // 3. Resolve stream mirrors in parallel across quality targets (all qualities: 480p, 720p, 1080p, 4K)
+          const safeSignal = abortSignal || { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
+          await Promise.allSettled(
+            streamTargets.slice(0, 16).map(async (target) => {
+              try {
+                const subStreams = await withTimeout(
+                  module.stream.getStream({
+                    link: target.link,
+                    type: streamType === 'series' ? 'series' : 'movie',
+                    signal: safeSignal,
+                    providerContext,
+                  }),
+                  25000, `${provider.display_name}::getStream`
+                );
+                if (Array.isArray(subStreams) && subStreams.length > 0) {
+                  resolvedStreams.push(...subStreams);
+                }
+              } catch (strErr) {
+                console.warn(`[ExtensionManager] ${provider.display_name} getStream warning:`, strErr?.message || strErr);
+              }
+            })
+          );
+
+          if (abortSignal?.aborted || resolvedStreams.length === 0) continue;
+
+          const validMapped = resolvedStreams
+            .filter(s => s && typeof s === 'object' && (s.link || s.url || s.file || s.stream))
+            .map((stream) => {
+              const streamUrl = stream.link || stream.url || stream.file || stream.stream;
+              const quality = stream.quality
+                ? normalizeQuality(String(stream.quality))
+                : (postDetails.quality || 'HD');
+
+              const size = (stream.size && typeof stream.size === 'string' && stream.size.trim())
+                ? stream.size.trim()
+                : (parsePostTitleDetails(stream.title || matchingPost.title || '', quality).size || null);
+
+              const languages = Array.isArray(stream.languages) && stream.languages.length > 0
+                ? stream.languages
+                : postDetails.languages;
+
+              const title = (stream.title && stream.title.trim())
+                ? stream.title.trim()
+                : (matchingPost.title || `${metaName} - ${quality} [${provider.display_name}]`);
+
+              return {
+                addonName: provider.display_name,
+                addonId: `provider.${provider.value}`,
+                name: (stream.server && typeof stream.server === 'string') ? stream.server : 'Direct',
+                title,
+                url: streamUrl,
+                quality,
+                size,
+                languages,
+                isTorrent: false,
+                isProvider: true,
+                isDirectHttp: true,
+                headers: stream.headers || providerContext.commonHeaders,
+              };
+            }).filter(Boolean);
+
+          if (validMapped.length > 0 && !abortSignal?.aborted) {
+            streamResults.push(...validMapped);
+            if (onStreamFound) {
+              onStreamFound(validMapped);
+            }
+            console.log(`[ExtensionManager] ${provider.display_name}: delivered ${validMapped.length} stream(s) instantly`);
+          }
+        }
+
+        console.log(`[ExtensionManager] ${provider.display_name}: finished -- total ${streamResults.length} stream(s) accumulated`);
+      } catch (err) {
+        console.warn(`[ExtensionManager] ${provider.display_name} failed:`, err?.message || err);
+      }
+    };
+
+    const cacheKey = `@adm_stream_cache_v2:${meta.imdbId || metaName}:${streamType}:${season}:${episode}`;
+    try {
+      const cachedRaw = await AsyncStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cachedStreams = JSON.parse(cachedRaw);
+        if (Array.isArray(cachedStreams) && cachedStreams.length > 0 && onStreamFound) {
+          onStreamFound(cachedStreams);
+          console.log(`[ExtensionManager] Delivered ${cachedStreams.length} cached stream(s) instantly (0ms)`);
+        }
+      }
+    } catch (_) {}
+
+    // Seed all provider globals with the fetched registry data mapping all key aliases
+    const seedData = {};
+
+    if (domains && typeof domains === 'object') {
+      for (const [k, v] of Object.entries(domains)) {
+        if (v && typeof v === 'object') {
+          seedData[k] = v;
+          seedData[k.toLowerCase()] = v;
+          
+          const lowerK = k.toLowerCase();
+          if (lowerK === 'luxmovies' || lowerK === 'rogmovies' || lowerK === 'lux') {
+            seedData['luxmovies'] = v;
+            seedData['rogmovies'] = v;
+            seedData['lux'] = v;
+          } else if (lowerK === 'hdhub' || lowerK === 'hdhub4u') {
+            seedData['hdhub'] = v;
+            seedData['hdhub4u'] = v;
+          } else if (lowerK === 'w4u' || lowerK === 'world4u' || lowerK === 'world4ufree') {
+            seedData['w4u'] = v;
+            seedData['world4u'] = v;
+            seedData['world4ufree'] = v;
+          } else if (lowerK === 'vega' || lowerK === 'vegamovies') {
+            seedData['vega'] = v;
+            seedData['vegamovies'] = v;
+          } else if (lowerK === 'mod' || lowerK === 'moviesmod') {
+            seedData['mod'] = v;
+            seedData['moviesmod'] = v;
+          } else if (lowerK === 'uhd' || lowerK === 'uhdmovies') {
+            seedData['uhd'] = v;
+            seedData['uhdmovies'] = v;
+          } else if (lowerK === 'drive' || lowerK === 'moviesdrive') {
+            seedData['drive'] = v;
+            seedData['moviesdrive'] = v;
+          } else if (lowerK === 'multi' || lowerK === 'multimovies') {
+            seedData['multi'] = v;
+            seedData['multimovies'] = v;
+          } else if (lowerK === '1cinevood' || lowerK === 'cinewood') {
+            seedData['1cinevood'] = v;
+            seedData['cinewood'] = v;
+          } else if (lowerK === 'kat' || lowerK === 'katmovies' || lowerK === 'katmoviefix') {
+            seedData['kat'] = v;
+            seedData['katmovies'] = v;
+            seedData['katmoviefix'] = v;
+          }
+        }
+      }
+    }
+
+    if (urlsJson && typeof urlsJson === 'object') {
+      for (const [k, v] of Object.entries(urlsJson)) {
+        if (v && typeof v === 'object') {
+          seedData[k] = v;
+          seedData[k.toLowerCase()] = v;
+        }
+      }
+    }
+
+    for (const provider of this.installedProviders) {
+      const module = this.loadedModules.get(provider.value);
+      if (module && module.__providerGlobal__) {
+        module.__providerGlobal__.__vegaProviderBaseUrlCache__ = {
+          data: seedData,
+          expiresAt: Date.now() + 3_600_000,
+        };
+      }
+    }
+
+    // Filter out disabled providers
+    const activeInstalled = this.installedProviders.filter(p => p && !this.isProviderDisabled(p.value));
+
+    // Sort installed providers so Tier-1 primary providers run first (0.5-2s fast delivery)
+    const TIER_1_KEYS = new Set([
+      'vega', 'vegamovies',
+      'drive', 'moviesdrive',
+      '4khdhub', 'hdhub', 'hdhub4u',
+      'cinewood', '1cinevood',
+      'kat', 'katmovies', 'katmoviefix',
+      'mod', 'moviesmod',
+      'uhd', 'uhdmovies',
+      'multi', 'multimovies',
+      'w4u', 'world4u', 'world4ufree',
+      'moviebox', 'movieboxweb',
+      'protonmovies', 'cinemaluxe',
+      'filmyfly', 'gokuhd',
+      'netflixmirror', 'primemirror',
+      'autoembed', 'showbox', 'flixhq',
+      'vadapav', 'moviesapi', 'cinefreak', 'torrentio'
+    ]);
+    const tier1Providers = activeInstalled.filter(p => (TIER_1_KEYS.has((p.value || '').toLowerCase()) || TIER_1_KEYS.has((p.display_name || '').toLowerCase())));
+    const tier2Providers = activeInstalled.filter(p => (!TIER_1_KEYS.has((p.value || '').toLowerCase()) && !TIER_1_KEYS.has((p.display_name || '').toLowerCase())));
+    const sortedProviders = [...tier1Providers, ...tier2Providers];
+
+    // If a specific targetProvider is requested (e.g. when a provider tab is tapped), only run that provider
+    let providersToRun = sortedProviders;
+    if (meta?.targetProvider) {
+      const tp = String(meta.targetProvider).toLowerCase().trim();
+      providersToRun = sortedProviders.filter(p => (p.value || '').toLowerCase() === tp || (p.display_name || '').toLowerCase() === tp);
+    }
+
+    console.log(`[ExtensionManager] Launching ${providersToRun.length} providers (${tier1Providers.length} Tier-1 primary first) in high-speed dynamic worker pool...`);
+    
+    // Dynamic Worker Pool with concurrency 12: fast providers resolve immediately and next providers start without stalling
+    const CONCURRENCY_LIMIT = 12;
+    const executing = new Set();
+    for (let i = 0; i < providersToRun.length; i++) {
+      if (abortSignal?.aborted) break;
+      const provider = providersToRun[i];
+      const p = Promise.resolve()
+        .then(() => runProvider(provider, i))
+        .catch(err => console.warn(`[ExtensionManager] Worker error for ${provider.display_name}:`, err?.message || err))
+        .finally(() => executing.delete(p));
+      executing.add(p);
+      if (executing.size >= CONCURRENCY_LIMIT) {
+        await Promise.race(executing);
+      }
+    }
+    await Promise.allSettled(Array.from(executing));
+
+    if (streamResults.length > 0) {
+      try {
+        await AsyncStorage.setItem(cacheKey, JSON.stringify(streamResults.slice(0, 100)));
+      } catch (_) {}
+    }
+
+    return streamResults;
+  }
+
+  /**
+   * Directly queries a specific provider (by providerValue or display_name) for stream links.
+   * Matches vega-app-main's providerManager.getStream pattern.
+   */
+  async getProviderStream(meta, providerValue, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null) {
+    if (!meta || !providerValue) return [];
+
+    const targetVal = String(providerValue).toLowerCase().trim();
+    const provider = this.installedProviders.find(p =>
+      (p.value || '').toLowerCase() === targetVal ||
+      (p.display_name || '').toLowerCase() === targetVal
+    );
+
+    if (!provider) {
+      console.warn(`[ExtensionManager] getProviderStream: Provider "${providerValue}" not installed.`);
+      return [];
+    }
+
+    const singleResults = [];
+    const callback = (streams) => {
+      singleResults.push(...streams);
+      if (onStreamFound) onStreamFound(streams);
+    };
+
+    try {
+      // Execute stream extraction specifically targeting this provider
+      await this.getStreamLinks({ ...meta, targetProvider: provider.value }, streamType, season, episode, abortSignal, callback);
+    } catch (e) {
+      console.warn(`[ExtensionManager] getProviderStream error for ${provider.display_name}:`, e?.message || e);
+    }
+
+    return singleResults;
+  }
+
+  /**
+   * Set active provider repository source.
+   */
+  async setActiveSource(source) {
+    this.activeSource = source;
+    await AsyncStorage.setItem(ACTIVE_SOURCE_KEY, JSON.stringify(source));
+    console.log('[ExtensionManager] Changed active source to:', source.author);
+  }
+
+  /**
+   * Add a repository source.
+   */
+  async addSource(author, url) {
+    if (this.sources.some(s => s.author === author || s.url === url)) {
+      throw new Error('Source already exists');
+    }
+    const newSource = { author, url };
+    this.sources.push(newSource);
+    await AsyncStorage.setItem(PROVIDER_SOURCES_KEY, JSON.stringify(this.sources));
+  }
+
+  /**
+   * Remove a repository source.
+   */
+  async removeSource(author) {
+    if (author === 'vega-org') throw new Error('Cannot delete default source');
+    this.sources = this.sources.filter(s => s.author !== author);
+    await AsyncStorage.setItem(PROVIDER_SOURCES_KEY, JSON.stringify(this.sources));
+    if (this.activeSource.author === author) {
+      await this.setActiveSource(DEFAULT_SOURCE);
+    }
+  }
+
+  /**
+   * Direct single-provider stream lookup matching vega-app-main ProviderManager.getStream
+   */
+  async getProviderStream({ providerValue, link, type, signal }) {
+    if (!this.isInitialized) await this.initialize();
+    const module = this.loadedModules.get(providerValue);
+    if (!module || !module.stream?.getStream) return [];
+    try {
+      const streams = await withTimeout(
+        module.stream.getStream({ link, type, signal, providerContext: this._lastProviderContext || {} }),
+        5000,
+        `${providerValue}::getProviderStream`
+      );
+      return Array.isArray(streams) ? streams : [];
+    } catch (e) {
+      console.warn(`[ExtensionManager] getProviderStream error (${providerValue}):`, e?.message || e);
+      return [];
+    }
+  }
+
+  /**
+   * Direct single-provider metadata lookup matching vega-app-main ProviderManager.getMetaData
+   */
+  async getProviderMeta({ providerValue, link }) {
+    if (!this.isInitialized) await this.initialize();
+    const module = this.loadedModules.get(providerValue);
+    if (!module || !module.meta?.getMeta) return null;
+    try {
+      return await withTimeout(
+        module.meta.getMeta({ link, providerContext: this._lastProviderContext || {} }),
+        5000,
+        `${providerValue}::getProviderMeta`
+      );
+    } catch (e) {
+      console.warn(`[ExtensionManager] getProviderMeta error (${providerValue}):`, e?.message || e);
+      return null;
+    }
+  }
+}
+
+export const extensionManager = new ExtensionManager();

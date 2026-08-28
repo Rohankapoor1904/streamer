@@ -1,0 +1,141 @@
+/**
+ * Jest Setup File
+ * Mocks for React Native modules that don't work in Node environment
+ */
+
+// Mock AsyncStorage
+const mockStorage = {};
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  setItem: jest.fn((key, value) => {
+    mockStorage[key] = value;
+    return Promise.resolve();
+  }),
+  getItem: jest.fn((key) => Promise.resolve(mockStorage[key] || null)),
+  removeItem: jest.fn((key) => {
+    delete mockStorage[key];
+    return Promise.resolve();
+  }),
+  clear: jest.fn(() => {
+    Object.keys(mockStorage).forEach(key => delete mockStorage[key]);
+    return Promise.resolve();
+  }),
+  getAllKeys: jest.fn(() => Promise.resolve(Object.keys(mockStorage))),
+  multiGet: jest.fn((keys) => 
+    Promise.resolve(keys.map(key => [key, mockStorage[key] || null]))
+  ),
+  multiSet: jest.fn((keyValuePairs) => {
+    keyValuePairs.forEach(([key, value]) => {
+      mockStorage[key] = value;
+    });
+    return Promise.resolve();
+  }),
+  multiRemove: jest.fn((keys) => {
+    keys.forEach(key => delete mockStorage[key]);
+    return Promise.resolve();
+  }),
+}));
+
+// Mock expo-crypto (virtual so tests still run if module is removed)
+jest.mock('expo-crypto', () => ({
+  digestStringAsync: jest.fn((algorithm, data) => 
+    Promise.resolve('mocked_hash_' + data.substring(0, 10))
+  ),
+  CryptoDigestAlgorithm: {
+    SHA256: 'SHA256',
+  },
+}), { virtual: true });
+
+// Mock React Native modules
+// jest.mock('react-native/Libraries/Animated/NativeAnimatedHelper');
+
+// Mock Expo modules
+jest.mock('expo-brightness', () => ({
+  requestPermissionsAsync: jest.fn(),
+  getPermissionsAsync: jest.fn(),
+  setBrightnessAsync: jest.fn(),
+}));
+
+jest.mock('expo-file-system', () => ({
+  getInfoAsync: jest.fn(),
+  documentDirectory: '/mock/documents/',
+  StorageAccessFramework: {
+    requestDirectoryPermissionsAsync: jest.fn(),
+  },
+}));
+
+jest.mock('expo-network', () => ({
+  getNetworkStateAsync: jest.fn(() => Promise.resolve({ isConnected: true })),
+}));
+
+jest.mock('expo-linear-gradient', () => ({
+  LinearGradient: 'LinearGradient',
+}));
+
+jest.mock('@expo/vector-icons', () => ({
+  Ionicons: 'Ionicons',
+}));
+
+jest.mock('expo-av', () => ({
+  Audio: {
+    setAudioModeAsync: jest.fn(),
+  },
+}));
+
+jest.mock('expo-screen-orientation', () => ({
+  lockAsync: jest.fn(),
+  unlockAsync: jest.fn(),
+}));
+
+jest.mock('expo-video', () => ({
+  VideoView: 'VideoView',
+}), { virtual: true });
+
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: jest.fn(),
+}));
+
+jest.mock('nodejs-mobile-react-native', () => ({
+  start: jest.fn(),
+  channel: {
+    addListener: jest.fn(() => ({ remove: jest.fn() })),
+    send: jest.fn(),
+  },
+}));
+
+// Mock React Navigation
+jest.mock('@react-navigation/native', () => {
+  const actualNav = jest.requireActual('@react-navigation/native');
+  return {
+    ...actualNav,
+    NavigationContainer: ({ children }) => children,
+    useNavigation: () => ({
+      navigate: jest.fn(),
+      goBack: jest.fn(),
+      dispatch: jest.fn(),
+    }),
+    useRoute: () => ({
+      params: {},
+    }),
+    useFocusEffect: jest.fn(),
+  };
+});
+
+jest.mock('@react-navigation/bottom-tabs', () => ({
+  createBottomTabNavigator: () => ({
+    Navigator: 'Navigator',
+    Screen: 'Screen',
+  }),
+}));
+
+jest.mock('@react-navigation/stack', () => ({
+  createStackNavigator: () => ({
+    Navigator: 'Navigator',
+    Screen: 'Screen',
+  }),
+}));
+
+// Mock React Native Safe Area Context
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: 'SafeAreaView',
+  SafeAreaProvider: ({ children }) => children,
+}));

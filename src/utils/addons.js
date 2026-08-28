@@ -1,0 +1,1094 @@
+﻿/**
+ * Stremio Addon Manager
+ * Handles fetching manifests and querying multiple addons for stream results.
+ */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
+import { fetchMetaDetail } from './cinemeta';
+import { validateStreamUrl, sanitizeUrlForLogging, validateAddonManifestUrl, addAllowedDomain } from './urlValidator';
+
+const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
+const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
+
+const addAbortListener = (signal, callback) => {
+    if (!signal) return;
+    if (typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', callback);
+    } else {
+        const prev = signal.onabort;
+        signal.onabort = (e) => {
+            if (typeof prev === 'function') prev(e);
+            callback(e);
+        };
+    }
+};
+
+const removeAbortListener = (signal, callback) => {
+    if (!signal) return;
+    if (typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', callback);
+    } else {
+        signal.onabort = null;
+    }
+};
+
+// Stream response cache â€” 10-minute TTL
+const STREAM_CACHE_TTL_MS = 10 * 60 * 1000;
+// Manifest cache â€” 30-minute TTL (manifests rarely change)
+const MANIFEST_CACHE_TTL_MS = 30 * 60 * 1000;
+// Back-compat alias used in setCachedResponse / getCachedResponse
+const CACHE_TTL_MS = STREAM_CACHE_TTL_MS;
+
+const responseCache = new Map();
+// Separate manifest cache keyed by URL
+const manifestCache = new Map();
+// In-flight deduplication â€” prevents redundant parallel fetches for the same content.
+// Key = cache key (stream) or manifest URL, value = Promise<result>
+const inflightRequests = new Map();
+
+/**
+ * Get cached response if still valid.
+ * @param {string} key
+ * @param {number} [ttlMs] â€” override TTL (defaults to STREAM_CACHE_TTL_MS)
+ */
+const getCachedResponse = (key, ttlMs = STREAM_CACHE_TTL_MS) => {
+    const cached = responseCache.get(key);
+    if (!cached) return null;
+
+    const age = Date.now() - cached.timestamp;
+    if (age > ttlMs) {
+        responseCache.delete(key);
+        return null;
+    }
+    // Bump hit counter so LRU eviction keeps popular entries
+    cached.hits = (cached.hits || 0) + 1;
+    return cached.data;
+};
+
+/**
+ * Store a response in the LRU cache.
+ * Evicts the 20 least-hit entries once the cache grows past 150 entries.
+ */
+const setCachedResponse = (key, data) => {
+    responseCache.set(key, { data, timestamp: Date.now(), hits: 0 });
+
+    if (responseCache.size > 150) {
+        // LRU eviction: remove the 20 entries with the fewest cache hits
+        const sorted = [...responseCache.entries()]
+            .sort((a, b) => (a[1].hits || 0) - (b[1].hits || 0));
+        sorted.slice(0, 20).forEach(([k]) => responseCache.delete(k));
+    }
+};
+
+// A default list of addons if the user hasn't added any.
+// Torrentio is the most popular, usually configured with a Real-Debrid key in its URL.
+export const DEFAULT_ADDONS = [
+    // Popular community-hosted Stremio addons (public manifest URLs)
+    'https://torrentio.strem.fun/manifest.json',
+    'https://mediafusion.elfhosted.com/manifest.json',
+    'https://comet.elfhosted.com/manifest.json',
+    'https://peerflix.mov/manifest.json',
+    'https://stremio.torbox.app/manifest.json',
+    'https://vidsrc-api-stremio.vercel.app/manifest.json'
+    , 'https://torrent-catalogs.strem.fun/manifest.json'
+    , 'https://mycine.alwaysdata.net/manifest.json'
+    , 'https://stremio-torrentfreak.krazykayaker.com/manifest.json'
+    , 'https://b89262c192b0-stremio-easynews-addon.baby-beamup.club/manifest.json'
+    , 'https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json'
+    , 'https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json'
+];
+
+const normalizeGatewayHost = (value) => {
+    if (!value || typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+
+    try {
+        const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+        const parsed = new URL(withScheme);
+        return parsed.hostname || '';
+    } catch (_) {
+        return trimmed
+            .replace(/^https?:\/\//i, '')
+            .split('/')[0]
+            .split(':')[0];
+    }
+};
+
+const rewriteLoopbackStreamUrl = (value, gatewayHost) => {
+    if (!value || !gatewayHost) return value;
+    try {
+        const parsed = new URL(value);
+        if (!LOOPBACK_HOST_PATTERN.test(parsed.hostname)) return value;
+        parsed.hostname = gatewayHost;
+        return parsed.toString();
+    } catch (_) {
+        return value;
+    }
+};
+
+const extractTrackersFromSources = (sources) => {
+    if (!Array.isArray(sources)) return [];
+    const trackers = [];
+
+    sources.forEach((source) => {
+        if (typeof source !== 'string') return;
+        if (!source.startsWith('tracker:')) return;
+        const trackerUrl = source.slice('tracker:'.length).trim();
+        if (!trackerUrl) return;
+        trackers.push(trackerUrl);
+    });
+
+    return [...new Set(trackers)];
+};
+
+// Lightweight timing helper for diagnosing slow providers
+const timeIt = async (label, fn) => {
+    const start = Date.now();
+    try {
+        const res = await fn();
+        if (__DEV__) {
+            const dur = Date.now() - start;
+            console.log(`[Timing] ${label} took ${dur}ms`);
+        }
+        return res;
+    } catch (err) {
+        const dur = Date.now() - start;
+        console.warn(`[Timing] ${label} failed after ${dur}ms:`, err?.message || err);
+        throw err;
+    }
+};
+
+/**
+ * Fetch a Stremio Addon manifest to get its name and capabilities.
+ * @param {string} manifestUrl The full URL to the addon's manifest.json
+ */
+export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
+    try {
+        // Validate manifest URL
+        const validation = validateAddonManifestUrl(manifestUrl);
+        if (!validation.valid) {
+            console.warn(`[fetchAddonManifest] Invalid manifest URL for: ${sanitizeUrlForLogging(manifestUrl)}`);
+            return null;
+        }
+        // Register the domain in the URL whitelist so stream URLs from this addon also pass validation
+        if (validation.domain) {
+            addAllowedDomain(validation.domain);
+        }
+
+        // â”€â”€ Manifest cache check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        const mCached = manifestCache.get(manifestUrl);
+        if (mCached && (Date.now() - mCached.timestamp) < MANIFEST_CACHE_TTL_MS) {
+            return mCached.data;
+        }
+
+        // â”€â”€ In-flight deduplication â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        if (inflightRequests.has(manifestUrl)) {
+            try { return await inflightRequests.get(manifestUrl); } catch (_) { return null; }
+        }
+
+        const manifestPromise = (async () => {
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+                let response;
+                try {
+                    response = await fetch(manifestUrl, {
+                        signal: controller.signal,
+                        headers: {
+                            'Accept': 'application/json',
+                            'Accept-Encoding': 'gzip, deflate',
+                        },
+                    });
+                } finally {
+                    clearTimeout(timeoutId);
+                    inflightRequests.delete(manifestUrl);
+                }
+                const data = await response.json();
+                // Resolve logo to an absolute URL when possible (manifests often provide
+                // relative paths). Use the manifest URL as the base for resolution.
+                let logo = data.logo || null;
+                if (typeof logo === 'string' && logo.trim()) {
+                    try {
+                        // The URL constructor with a base will resolve relative paths.
+                        logo = new URL(logo, manifestUrl).toString();
+                        if (/^http:\/\//i.test(logo)) {
+                            logo = logo.replace(/^http:\/\//i, 'https://');
+                        }
+                    } catch (_) {
+                        // Leave logo as provided if resolution fails
+                    }
+                } else {
+                    logo = null;
+                }
+
+                const baseUrl = manifestUrl.replace(/\/manifest\.json$/i, '');
+
+                // Detect optional configuration/install endpoints in the manifest.
+                // Many Stremio community addons expose a web-based configuration UI
+                // at either a `config`/`configure` property or at /configure on the
+                // addon base URL. We expose both `configure` (explicit) and
+                // `configureUrl` (heuristic) on the manifest for the UI to use.
+                let configure = null;
+                if (data && typeof data === 'object') {
+                    const maybe = (val) => (typeof val === 'string' && val.trim()) ? val.trim() : null;
+                    configure = maybe(data.configure) || maybe(data.config) || maybe(data.configure_url) || maybe(data.manifestUrl) || null;
+                    if (configure) {
+                        try { configure = new URL(configure, manifestUrl).toString(); } catch (_) { }
+                    }
+                }
+
+                let configureUrl = null;
+                try {
+                    if (baseUrl) configureUrl = new URL('/configure', baseUrl).toString();
+                } catch (_) { configureUrl = null; }
+
+                const manifest = {
+                    url: manifestUrl,
+                    baseUrl,
+                    name: data.name || 'Unknown Addon',
+                    id: data.id || manifestUrl,
+                    version: data.version || '1.0.0',
+                    description: data.description || '',
+                    logo,
+                    configure,
+                    configureUrl,
+                };
+                manifestCache.set(manifestUrl, { data: manifest, timestamp: Date.now() });
+                return manifest;
+            } catch (err) {
+                console.warn(`[fetchAddonManifest] Promise rejected for ${sanitizeUrlForLogging(manifestUrl)}:`, err.message);
+                return null;
+            }
+        })();
+
+        inflightRequests.set(manifestUrl, manifestPromise);
+        return manifestPromise;
+    } catch (error) {
+        console.warn(`[fetchAddonManifest] Error fetching manifest from ${sanitizeUrlForLogging(manifestUrl)}:`, error.message);
+        return null;
+    }
+};
+
+/**
+ * Query a specific addon for streams.
+ * 
+ * @param {Object} addon The parsed addon object (containing baseUrl and name)
+ * @param {string} type 'movie' or 'series'
+ * @param {string} id IMDb ID (e.g., tt1234567)
+ * @param {number} season (Optional) Season number
+ * @param {number} episode (Optional) Episode number
+ * @param {string} debridProvider (Optional) Used specifically to inject Real-Debrid into default Torrentio paths if standard Torrentio is installed without it.
+ * @param {string} debridApiKey (Optional)
+ * @returns {Array} Array of stream objects tagged with the addon provider
+ */
+export const fetchStreamsFromAddon = async (addon, type, id, season, episode, debridProvider, debridApiKey, signal) => {
+    // Hoist queryId and cacheKey before the try block so the outer catch can
+    // safely call inflightRequests.delete(cacheKey) without a ReferenceError.
+    const queryId = type === 'series' && season && episode
+        ? `${id}:${season}:${episode}`
+        : id;
+    const cacheKey = `${addon.id}:${type}:${queryId}`;
+    try {
+        if (signal?.aborted) return [];
+        let baseUrl = addon.baseUrl;
+        const gatewayHost = normalizeGatewayHost(addon.gatewayIp);
+
+        // Special injection for Torrentio if a user added the raw URL but has Debrid credentials in Settings.
+        // Strem.fun domains usually support this injection format: torrentio.strem.fun/config1|config2/...
+        if (baseUrl.includes('torrentio.strem.fun') && debridProvider && debridApiKey) {
+            if (!baseUrl.includes(debridProvider)) {
+                const match = baseUrl.match(/torrentio\.strem\.fun\/(.+)$/);
+                if (match && match[1]) {
+                    // Append debrid config to existing config using pipe
+                    baseUrl = `https://torrentio.strem.fun/${match[1]}|${debridProvider}=${debridApiKey}`;
+                } else {
+                    baseUrl = `https://torrentio.strem.fun/${debridProvider}=${debridApiKey}`;
+                }
+            }
+        }
+
+        const streamUrl = `${baseUrl}/stream/${type}/${queryId}.json`;
+
+        // â”€â”€ Cache check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        const cachedStreams = getCachedResponse(cacheKey);
+        if (cachedStreams) {
+            if (__DEV__) console.log(`[Addon: ${addon.name}] Cache hit`);
+            return cachedStreams;
+        }
+
+        // â”€â”€ In-flight deduplication â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        // Multiple screens/calls searching the same content at once share one request.
+        if (inflightRequests.has(cacheKey)) {
+            try { return await inflightRequests.get(cacheKey); } catch (_) { return []; }
+        }
+
+        // Validate stream URL before fetching
+        const validation = validateStreamUrl(streamUrl, { allowPrivateIPs: true });
+        if (!validation.valid) {
+            console.warn(`[Addon: ${addon.name}] Invalid stream URL: ${validation.error}`);
+            return [];
+        }
+
+        // â”€â”€ Fetch with in-flight tracking + retry â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        const streamFetchPromise = (async () => {
+            const TIMEOUT_MS = 15000;
+            const fetchOnce = async () => {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+                
+                const onAbort = () => {
+                    controller.abort();
+                };
+                if (signal) {
+                    if (signal.aborted) controller.abort();
+                    addAbortListener(signal, onAbort);
+                }
+
+                try {
+                    const res = await fetch(streamUrl, {
+                        signal: controller.signal,
+                        headers: {
+                            'Accept': 'application/json',
+                            'Accept-Encoding': 'gzip, deflate',
+                        },
+                    });
+                    clearTimeout(timeoutId);
+                    if (signal) {
+                        removeAbortListener(signal, onAbort);
+                    }
+                    return res;
+                } catch (err) {
+                    clearTimeout(timeoutId);
+                    if (signal) {
+                        signal.removeEventListener('abort', onAbort);
+                    }
+                    throw err;
+                }
+            };
+
+            let response;
+            try {
+                response = await fetchOnce();
+            } catch (firstErr) {
+                if (firstErr.name === 'AbortError') {
+                    console.warn(`[Addon: ${addon.name}] Timeout â€” retrying once`);
+                } else {
+                    console.warn(`[Addon: ${addon.name}] Fetch error (retry):`, firstErr.message);
+                }
+                // Single retry after 1 second
+                await new Promise(r => setTimeout(r, 1000));
+                try {
+                    response = await fetchOnce();
+                } catch (retryErr) {
+                    console.warn(`[Addon: ${addon.name}] Retry failed:`, retryErr.message);
+                    return [];
+                }
+            }
+
+            if (!response.ok) {
+                // Retry once for server-side 5xx errors which are often transient
+                if (response.status >= 500) {
+                    await new Promise(r => setTimeout(r, 1500));
+                    try {
+                        response = await fetchOnce();
+                    } catch (_) { return []; }
+                    if (!response.ok) {
+                        console.warn(`[Addon: ${addon.name}] HTTP ${response.status} after retry`);
+                        return [];
+                    }
+                } else {
+                    console.warn(`[Addon: ${addon.name}] HTTP ${response.status}`);
+                    return [];
+                }
+            }
+
+            let data;
+            try {
+                data = await response.json();
+            } catch (parseErr) {
+                console.warn(`[Addon: ${addon.name}] JSON parse error:`, parseErr.message);
+                return [];
+            }
+
+            if (!data || !data.streams) return [];
+
+            const parsedStreams = [];
+            data.streams.forEach(stream => {
+                let url = stream.url;
+                const trackers = extractTrackersFromSources(stream.sources);
+                const isMagnet = typeof url === 'string' && url.toLowerCase().startsWith('magnet:');
+                const infoHash = stream.infoHash || (isMagnet ? (() => {
+                    const match = url.match(/btih:([a-zA-Z0-9]{32,40})/i);
+                    return match ? match[1] : null;
+                })() : null);
+
+                if (infoHash) {
+                    parsedStreams.push({
+                        ...stream,
+                        url: isMagnet ? null : url,
+                        isTorrent: true,
+                        infoHash,
+                        fileIdx: stream.fileIdx,
+                        trackers,
+                    });
+                } else if (url) {
+                    url = rewriteLoopbackStreamUrl(url, gatewayHost);
+                    parsedStreams.push({ ...stream, url, isTorrent: false });
+                }
+            });
+
+            // Tag every playable stream with the addon name so the UI can tab/filter them.
+            const mappedStreams = parsedStreams.map((stream, idx) => ({
+                ...stream,
+                addonName: addon.name,
+                addonId: addon.id,
+                // Preserve the original order this stream appears in the addon's response.
+                addonOrder: idx,
+                title: stream.title || stream.description || 'Unknown Stream',
+                name: stream.name || addon.name,
+                size: (() => {
+                    const bytes = stream.behaviorHints?.videoSize || stream.size || stream.filesize;
+                    if (typeof bytes === 'number' && bytes > 0) {
+                        if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+                        if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+                        return `${(bytes / 1024).toFixed(0)} KB`;
+                    }
+                    if (typeof bytes === 'string' && /^\d+$/.test(bytes)) {
+                        const bytesNum = parseInt(bytes, 10);
+                        if (bytesNum >= 1024 * 1024 * 1024) return `${(bytesNum / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+                        if (bytesNum >= 1024 * 1024) return `${(bytesNum / (1024 * 1024)).toFixed(1)} MB`;
+                        return `${(bytesNum / 1024).toFixed(0)} KB`;
+                    }
+                    return extractSizeFromTitle(stream.title || stream.description || '');
+                })(),
+                quality: extractQuality(stream.name || stream.title || 'Unknown'),
+                languages: extractLanguages(stream.title || stream.name || ''),
+                isCached: !!(stream.behaviorHints?.cached),
+                seeders: extractSeeders(stream.title || stream.description || ''),
+                debridTag: extractDebridProvider(stream.name || ''),
+            }));
+
+            setCachedResponse(cacheKey, mappedStreams);
+            inflightRequests.delete(cacheKey);
+            return mappedStreams;
+        })(); // â”€â”€ close streamFetchPromise IIFE â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+        // Ensure the key is always cleaned up â€” even if an unexpected error escapes the IIFE
+        const trackedPromise = streamFetchPromise.catch(err => {
+            inflightRequests.delete(cacheKey);
+            throw err;
+        });
+        inflightRequests.set(cacheKey, trackedPromise);
+        return trackedPromise;
+    } catch (error) {
+        inflightRequests.delete(cacheKey);
+        console.warn(`[Addon: ${addon.name}] Error fetching streams:`, error.message);
+        return [];
+    }
+};
+
+/**
+ * Perform a parallel search across multiple Stremio addons with bounded timeout.
+ * Results stream back as they arrive via onStreamFound callback.
+ * Global 30-second timeout prevents hanging while still giving slow addons time to respond.
+ */
+export const searchAllAddons = async (addonList, type, id, season, episode, debridProvider, debridApiKey, onStreamFound, signal) => {
+    // Look up the global Gateway IP from settings before fetching streams
+    let gatewayIp = '127.0.0.1';
+    try {
+        const stored = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+        const normalized = normalizeGatewayHost(stored || '');
+        if (normalized) gatewayIp = normalized;
+    } catch (e) {
+        console.warn('[searchAllAddons] Failed to load gateway host from storage:', e.message);
+    }
+
+    // Allow addons enough time to respond â€” many Stremio addon servers need 10-20s
+    const GLOBAL_TIMEOUT_MS = 30000;
+    // Generous cap â€” we want as many quality streams as possible
+    const MAX_STREAMS = 300;
+
+    let totalStreamsFound = 0;
+    let searchComplete = false;
+
+    if (signal?.aborted) return [];
+
+    const promises = addonList.map(async (addon, index) => {
+        // Per-addon timeout â€” slightly under global to allow cleanup
+        const ADDON_TIMEOUT_MS = 20000;
+
+        // Yield slightly so we don't dump all parallel requests onto the event loop at once
+        await new Promise(resolve => {
+            const t = setTimeout(() => {
+                removeAbortListener(signal, onAbort);
+                resolve();
+            }, index * 80);
+            const onAbort = () => clearTimeout(t);
+            if (signal) {
+                addAbortListener(signal, onAbort);
+            }
+        });
+
+        if (signal?.aborted) return [];
+        if (searchComplete || totalStreamsFound >= MAX_STREAMS) {
+            return [];
+        }
+
+        const timeoutPromise = new Promise((_, reject) => {
+            const t = setTimeout(() => {
+                removeAbortListener(signal, onAbort);
+                reject(new Error('Addon timeout'));
+            }, ADDON_TIMEOUT_MS);
+            const onAbort = () => clearTimeout(t);
+            if (signal) {
+                addAbortListener(signal, onAbort);
+            }
+        });
+
+        const addonPromise = (async () => {
+            try {
+                if (signal?.aborted) return [];
+                // Check if we've already found enough streams
+                if (searchComplete || totalStreamsFound >= MAX_STREAMS) {
+                    return [];
+                }
+
+                // If the resolver function is missing (e.g., loaded from AsyncStorage),
+                // look it up in our registry of in-app addons.
+                let activeResolver = addon?.resolver;
+                if (!activeResolver && addon?.id && INBUILT_ADDON_REGISTRY[addon.id]) {
+                    activeResolver = INBUILT_ADDON_REGISTRY[addon.id].resolver;
+                }
+
+                if (typeof activeResolver === 'function') {
+                    const streams = await activeResolver({
+                        type,
+                        id,
+                        season,
+                        episode,
+                        gatewayIp,
+                        debridProvider,
+                        debridApiKey,
+                        onStreamFound,
+                        signal
+                    });
+                    if (signal?.aborted) return [];
+                    if (streams && streams.length > 0 && !searchComplete) {
+                        totalStreamsFound += streams.length;
+                        if (totalStreamsFound >= MAX_STREAMS) {
+                            searchComplete = true;
+                        }
+                    }
+                    return streams || [];
+                }
+
+                const streams = await fetchStreamsFromAddon({ ...addon, gatewayIp }, type, id, season, episode, debridProvider, debridApiKey, signal);
+                if (signal?.aborted) return [];
+                if (streams && streams.length > 0 && onStreamFound && !searchComplete) {
+                    totalStreamsFound += streams.length;
+                    // Yield to UI before flushing streams
+                    await new Promise(resolve => setTimeout(resolve, 16));
+                    if (!signal?.aborted && !searchComplete) {
+                        onStreamFound(streams);
+                    }
+
+                    // Check for early termination
+                    if (totalStreamsFound >= MAX_STREAMS) {
+                        searchComplete = true;
+                    }
+                }
+                return streams || [];
+            } catch (err) {
+                console.warn(`[searchAllAddons] Addon ${addon?.name || addon?.id} error:`, err.message);
+                return [];
+            }
+        })();
+
+        try {
+            return await Promise.race([addonPromise, timeoutPromise]);
+        } catch (e) {
+            // Timeout or error - return empty array
+            return [];
+        }
+    });
+
+    // Global timeout wrapper for all searches
+    const globalTimeoutPromise = new Promise((resolve) => {
+        const t = setTimeout(() => {
+            removeAbortListener(signal, onAbort);
+            searchComplete = true;
+            resolve([]);
+        }, GLOBAL_TIMEOUT_MS);
+        const onAbort = () => clearTimeout(t);
+        if (signal) {
+            addAbortListener(signal, onAbort);
+        }
+    });
+
+    // Aggregate all successful streams into one flat array
+    const allStreams = [];
+
+    try {
+        // Race between all addon searches and global timeout
+        await Promise.race([
+            Promise.all(
+                promises.map(p => p.catch(e => {
+                    // Silent catch - errors already logged
+                    return [];
+                }))
+            ).then(results => {
+                results.forEach(result => {
+                    if (Array.isArray(result) && result.length > 0) {
+                        allStreams.push(...result);
+                    }
+                });
+            }),
+            globalTimeoutPromise
+        ]);
+    } catch (error) {
+        console.error('[searchAllAddons] Fatal error:', error.message);
+    }
+
+    return allStreams;
+};
+
+// Utilities for standardizing Stremio stream titles into clean UI data block
+const extractSizeFromTitle = (title) => {
+    if (!title || typeof title !== 'string') return '';
+    const sizeMatch = title.match(/\b([\d.]+)\s*(GB|MB|GiB|MiB|gib|mib|gb|mb)\b/i);
+    if (sizeMatch) {
+        const val = parseFloat(sizeMatch[1]);
+        const unit = sizeMatch[2].toUpperCase().replace('I', ''); // GIB -> GB, MIB -> MB
+        if (!isNaN(val)) {
+            return `${val} ${unit}`;
+        }
+    }
+    return '';
+};
+
+const extractQuality = (text) => {
+    if (/4k|2160p/i.test(text)) return '4K';
+    if (/1080p/i.test(text)) return '1080p';
+    if (/720p/i.test(text)) return '720p';
+    if (/480p|sd/i.test(text)) return 'SD';
+    return 'Unknown';
+};
+
+const extractLanguages = (text) => {
+    // Array of common languages and their corresponding flags
+    const languageMaps = [
+        { code: 'EN', matches: /english|eng?|🇬🇧|🇺🇸/i, flag: 'EN' },
+        { code: 'ES', matches: /spanish|spa|español|🇪🇸|🇲🇽/i, flag: 'ES' },
+        { code: 'FR', matches: /french|fra|fre|français|🇫🇷/i, flag: 'FR' },
+        { code: 'DE', matches: /german|ger|deu|deutsch|🇩🇪/i, flag: 'DE' },
+        { code: 'IT', matches: /italian|ita|italiano|🇮🇹/i, flag: 'IT' },
+        { code: 'PT', matches: /portuguese|por|português|🇵🇹|🇧🇷/i, flag: 'PT' },
+        { code: 'RU', matches: /russian|rus|русский|🇷🇺/i, flag: 'RU' },
+        { code: 'HI', matches: /hindi|hin|हिन्दी|🇮🇳/i, flag: 'HI' },
+        { code: 'JA', matches: /japanese|jpn|日本語|🇯🇵/i, flag: 'JA' },
+        { code: 'KO', matches: /korean|kor|한국어|🇰🇷/i, flag: 'KO' },
+        { code: 'ZH', matches: /chinese|zho|chi|中文|🇨🇳|🇭🇰|🇹🇼/i, flag: 'ZH' },
+        { code: 'MULTI', matches: /multi|multi-audio|dual-audio/i, flag: 'MULTI' }
+    ];
+
+    const foundLangs = [];
+
+    // Check if the title explicitly contains emoji flags, and map them to their clean letters
+    const emojiMatch = text.match(/[\u{1F1E6}-\u{1F1FF}]{2}/gu);
+    if (emojiMatch) {
+        return [...new Set(emojiMatch)].map(emoji => {
+            const charCode1 = (emoji.codePointAt(0) || 0x1F1E6) - 0x1F1E6 + 65;
+            const charCode2 = (emoji.codePointAt(2) || 0x1F1E6) - 0x1F1E6 + 65;
+            return String.fromCharCode(charCode1, charCode2);
+        });
+    }
+
+    // Otherwise, check for standard keywords
+    languageMaps.forEach(lang => {
+        if (lang.matches.test(text)) {
+            foundLangs.push(lang.flag);
+        }
+    });
+
+    return foundLangs.length > 0 ? foundLangs : [];
+};
+
+/**
+ * Parse the seeder count out of a Torrentio-style stream title.
+ * Torrentio puts seeders in the title as:  👥 14,213  or  👤 14,213
+ */
+const extractSeeders = (title) => {
+    if (!title) return null;
+    // Match emoji followed by a number (possibly with commas/dots)
+    const match = title.match(/[👥👤]\s*([\d,.]+)/u);
+    if (!match) return null;
+    const num = parseInt(match[1].replace(/[,.]/g, ''), 10);
+    return Number.isFinite(num) ? num : null;
+};
+
+/**
+ * Detect the debrid provider tag from a stream's name field.
+ * Torrentio uses names like "Torrentio RD+" / "Torrentio AD+" / "Torrentio PM" etc.
+ * Returns a short label or null.
+ */
+const extractDebridProvider = (name) => {
+    if (!name || typeof name !== 'string') return null;
+    // Real-Debrid
+    if (/\bRD[+]?\b/i.test(name)) return 'RD';
+    // AllDebrid
+    if (/\bAD[+]?\b/i.test(name)) return 'AD';
+    // Premiumize
+    if (/\bPM\b/i.test(name)) return 'PM';
+    // TorBox
+    if (/\bTB\b/i.test(name) || /torbox/i.test(name)) return 'TB';
+    // DebridLink
+    if (/\bDL\b/i.test(name) || /debridlink/i.test(name)) return 'DL';
+    // EasyDebrid
+    if (/\bED\b/i.test(name) || /easydebrid/i.test(name)) return 'ED';
+    return null;
+};
+
+
+// ------------------------- In-app (default) addon -------------------------
+// Central registry for all in-app addons that have local resolver functions.
+// AsyncStorage can't store functions, so we look up resolvers from this registry.
+const INBUILT_ADDON_REGISTRY = {};
+
+// Fetches streams from sources NOT already covered by the default addon list.
+// Gives users extra choices beyond what the standard installed addons provide.
+export const INBUILT_DEFAULT_ADDON = {
+    name: 'Streamer',
+    id: 'inapp.streamer',
+    description: 'Multi-source stream aggregator built into the app. Works best with a Debrid service configured in Settings.',
+    version: '2.0.0',
+    resolver: async ({ type, id, season, episode, gatewayIp, debridProvider, debridApiKey, onStreamFound, signal }) => {
+        const hasDebrid = !!(debridProvider && debridApiKey);
+
+        // Sources that are ADDITIONAL to those already in DEFAULT_ADDONS.
+        // debrid: true  â†’ only queried when a debrid service is configured.
+        // debrid: false â†’ always queried, return HTTP links or infoHash torrent streams.
+        const EXTRA_STREAM_SOURCES = [
+            // â”€â”€ Debrid-required (skipped automatically when no debrid key is set) â”€â”€
+            // These return fast, cached HTTP links via Real-Debrid / AllDebrid / Premiumize.
+            { baseUrl: 'https://jackettio.elfhosted.com', name: 'Jackettio', id: 'inapp.streamer.jackettio', debrid: true },
+            { baseUrl: 'https://annatar.elfhosted.com', name: 'Annatar', id: 'inapp.streamer.annatar', debrid: true },
+            { baseUrl: 'https://zilean.elfhosted.com', name: 'Zilean', id: 'inapp.streamer.zilean', debrid: true },
+
+            // â”€â”€ Always-active sources â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            // Return direct HTTP streams or infoHash/torrent streams (playable via
+            // the built-in NodeJS gateway at 127.0.0.1:3045).
+            { baseUrl: 'https://stremio.vidsrc.to', name: 'VidSrc', id: 'inapp.streamer.vidsrc', debrid: false },
+            // Torrentio sorted by seeders â€” without debrid returns top-seeded infoHash
+            // streams; with debrid returns instant cached HTTP links.
+            { baseUrl: 'https://torrentio.strem.fun/sort=seeders', name: 'Torrentio (Top Seeds)', id: 'inapp.streamer.torrentio_seeds', debrid: false },
+        ];
+
+        // Skip debrid-only sources when no key is configured
+        const activeSources = EXTRA_STREAM_SOURCES.filter(s => !s.debrid || hasDebrid);
+
+        if (activeSources.length === 0) {
+            console.log('[Streamer] No active sources (debrid required for all available extras).');
+            return [];
+        }
+
+        if (signal?.aborted) return [];
+
+        // Fetch all sources in parallel for maximum speed
+        const fetchPromises = activeSources.map(source => {
+            const descriptor = {
+                baseUrl: source.baseUrl,
+                name: source.name,
+                id: source.id,
+                gatewayIp,
+            };
+            return fetchStreamsFromAddon(
+                descriptor,
+                type, id, season, episode,
+                source.debrid ? debridProvider : null,
+                source.debrid ? debridApiKey : null,
+                signal
+            )
+                .then(results => ({ source, results: Array.isArray(results) ? results : [] }))
+                .catch((err) => {
+                    console.warn(`[Streamer] Failed to fetch from ${source.name}:`, err.message);
+                    return { source, results: [] };
+                });
+        });
+
+        const settled = await Promise.all(fetchPromises);
+        if (signal?.aborted) return [];
+
+        const initialStreams = [];
+        settled.forEach(({ source, results }) => {
+            results.forEach(s => {
+                initialStreams.push({
+                    ...s,
+                    addonName: 'Streamer',
+                    addonId: 'inapp.streamer',
+                    sourceLabel: source.name,
+                    // Prefix the source name so users can see where each stream comes from
+                    name: s.name ? `[${source.name}] ${s.name}` : source.name,
+                    title: s.title || s.description || source.name,
+                });
+            });
+        });
+
+        // Deliver initial fast streams immediately
+        if (initialStreams.length > 0 && onStreamFound && !signal?.aborted) {
+            onStreamFound(initialStreams);
+        }
+
+        // Helper to run each movie fallback asynchronously and progressive-stream results
+        const runFallback = async (name, fetchFn) => {
+            if (signal?.aborted) return [];
+            try {
+                const results = [];
+                await timeIt(name, async () => {
+                    await fetchFn(results);
+                });
+                if (results.length > 0 && onStreamFound && !signal?.aborted) {
+                    // Yield to UI before calling onStreamFound
+                    await new Promise(resolve => setTimeout(resolve, 16));
+                    if (!signal?.aborted) {
+                        onStreamFound(results);
+                    }
+                }
+                return results;
+            } catch (err) {
+                console.warn(`[Streamer] ${name} failed:`, err?.message || err);
+                return [];
+            }
+        };
+
+        const fallbackPromises = [];
+        if (type === 'movie') {
+            let query = null;
+            if (id && /^tt\d+/i.test(id)) {
+                query = id; // IMDb id
+            } else {
+                try {
+                    const meta = await fetchMetaDetail('movie', id);
+                    if (meta) query = meta.imdb_id || meta.name || null;
+                } catch (_) { /* ignore */ }
+            }
+
+            if (query && !signal?.aborted) {
+                const q = encodeURIComponent(String(query));
+
+                // 1. YTS Fallback
+                fallbackPromises.push(runFallback('YTS fallback', async (out) => {
+                    const ytsUrl = `https://yts.mx/api/v2/list_movies.json?query_term=${q}&limit=20`;
+                    const ytsRes = await fetch(ytsUrl, { headers: { 'Accept': 'application/json' }, signal });
+                    if (ytsRes && ytsRes.ok) {
+                        const ytsJson = await ytsRes.json();
+                        if (ytsJson && ytsJson.data && Array.isArray(ytsJson.data.movies)) {
+                            ytsJson.data.movies.forEach(movie => {
+                                (movie.torrents || []).forEach(t => {
+                                    out.push({
+                                        addonName: 'Streamer',
+                                        addonId: 'inapp.streamer',
+                                        sourceLabel: 'YTS',
+                                        name: `[YTS] ${t.quality}`,
+                                        title: `${movie.title_long || movie.title} ${t.quality}`,
+                                        isTorrent: true,
+                                        infoHash: t.hash,
+                                        fileIdx: null,
+                                        trackers: [],
+                                        size: t.size || t.filesize || '',
+                                        quality: t.quality || '',
+                                    });
+                                });
+                            });
+                        }
+                    }
+                }));
+
+                // 2. APIBay Fallback
+                fallbackPromises.push(runFallback('APIBay fallback', async (out) => {
+                    const apibayUrl = `https://apibay.org/q.php?q=${q}`;
+                    const apibayRes = await fetch(apibayUrl, { headers: { 'Accept': 'application/json' }, signal });
+                    if (apibayRes && apibayRes.ok) {
+                        const apibayJson = await apibayRes.json();
+                        if (Array.isArray(apibayJson)) {
+                            apibayJson.forEach(item => {
+                                if (!item || !item.info_hash) return;
+                                out.push({
+                                    addonName: 'Streamer',
+                                    addonId: 'inapp.streamer',
+                                    sourceLabel: 'APIBay',
+                                    name: item.name || 'TPB',
+                                    title: item.name || item.title || 'Torrent',
+                                    isTorrent: true,
+                                    infoHash: item.info_hash,
+                                    fileIdx: null,
+                                    trackers: [],
+                                    size: item.size ? `${(Number(item.size) / (1024*1024)).toFixed(2)} MB` : '',
+                                    seeders: item.seeders != null ? Number(item.seeders) : null,
+                                    quality: '',
+                                });
+                            });
+                        }
+                    }
+                }));
+
+                // 3. TorrentAPI Fallback
+                fallbackPromises.push(runFallback('TorrentAPI fallback', async (out) => {
+                    const tokenRes = await fetch('https://torrentapi.org/pubapi_v2.php?get_token=get_token&app_id=adm', { headers: { 'Accept': 'application/json' }, signal });
+                    if (tokenRes && tokenRes.ok) {
+                        const tokenJson = await tokenRes.json();
+                        const token = tokenJson && tokenJson.token ? tokenJson.token : null;
+                        if (token && !signal?.aborted) {
+                            const searchUrl = `https://torrentapi.org/pubapi_v2.php?mode=search&search_string=${q}&token=${encodeURIComponent(token)}&app_id=adm&format=json`;
+                            const searchRes = await fetch(searchUrl, { headers: { 'Accept': 'application/json' }, signal });
+                            if (searchRes && searchRes.ok) {
+                                const searchJson = await searchRes.json();
+                                if (searchJson && Array.isArray(searchJson.torrent_results)) {
+                                    searchJson.torrent_results.forEach(t => {
+                                        if (!t || !t.hash) return;
+                                        out.push({
+                                            addonName: 'Streamer',
+                                            addonId: 'inapp.streamer',
+                                            sourceLabel: 'TorrentAPI',
+                                            name: t.filename || t.title || 'TorrentAPI',
+                                            title: t.filename || t.title || 'Torrent',
+                                            isTorrent: true,
+                                            infoHash: t.hash,
+                                            fileIdx: null,
+                                            trackers: [],
+                                            size: t.size ? `${(Number(t.size) / (1024*1024)).toFixed(2)} MB` : '',
+                                            seeders: t.seeders != null ? Number(t.seeders) : null,
+                                            quality: '',
+                                        });
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }));
+
+                // 4. 1337x Fallback
+                fallbackPromises.push(runFallback('1337x fallback', async (out) => {
+                    const searchPage = `https://1337x.to/search/${encodeURIComponent(query)}/1/`;
+                    const spRes = await fetch(searchPage, { headers: { 'Accept': 'text/html' }, signal });
+                    if (spRes && spRes.ok) {
+                        const html = await spRes.text();
+                        const matches = [...html.matchAll(/<a href="(\/torrent\/\d+\/[^"]+)"/g)];
+                        const seen = new Set();
+                        for (let i = 0; i < Math.min(matches.length, 8); i++) {
+                            if (signal?.aborted) break;
+                            const rel = matches[i][1];
+                            if (seen.has(rel)) continue;
+                            seen.add(rel);
+                            try {
+                                const pageUrl = `https://1337x.to${rel}`;
+                                const pRes = await fetch(pageUrl, { headers: { 'Accept': 'text/html' }, signal });
+                                if (!pRes.ok) continue;
+                                const pHtml = await pRes.text();
+                                const magMatch = pHtml.match(/magnet:\?xt=urn:btih:([A-Fa-f0-9]{40,})/);
+                                const titleMatch = pHtml.match(/<title>([^<]+)<\/title>/);
+                                const seedMatch = pHtml.match(/Seeders<\/li>\s*<li[^>]*>(\d+)/i) || pHtml.match(/Seeders.*?(\d+)/i);
+                                const sizeMatch = pHtml.match(/Size<\/li>\s*<li[^>]*>([^<]+)/i) || pHtml.match(/Size.*?([\d\.]+\s*(GB|MB))/i);
+                                if (magMatch) {
+                                    out.push({
+                                        addonName: 'Streamer', addonId: 'inapp.streamer', sourceLabel: '1337x',
+                                        name: titleMatch ? titleMatch[1].trim() : rel,
+                                        title: titleMatch ? titleMatch[1].trim() : rel,
+                                        isTorrent: true,
+                                        infoHash: magMatch[1],
+                                        fileIdx: null,
+                                        trackers: [],
+                                        size: sizeMatch ? sizeMatch[1] : '',
+                                        seeders: seedMatch ? Number(seedMatch[1]) : null,
+                                    });
+                                }
+                            } catch (inner) { /* ignore individual page errors */ }
+                            // be polite and yield to event loop
+                            await new Promise(r => setTimeout(r, Platform.isTV ? 450 : 350));
+                        }
+                    }
+                }));
+
+                // 5. Nyaa Fallback
+                fallbackPromises.push(runFallback('Nyaa fallback', async (out) => {
+                    const nUrl = `https://nyaa.si/?f=0&c=0_0&q=${encodeURIComponent(query)}&s=seeders&o=desc`;
+                    const nRes = await fetch(nUrl, { headers: { 'Accept': 'text/html' }, signal });
+                    if (nRes && nRes.ok) {
+                        const nHtml = await nRes.text();
+                        const rowMatches = [...nHtml.matchAll(/<a href="(\/view\/\d+)"[^>]*>([\s\S]*?)<\/a>/g)];
+                        const ids = new Set();
+                        for (let i = 0; i < Math.min(rowMatches.length, 10); i++) {
+                            if (signal?.aborted) break;
+                            const rel = rowMatches[i][1];
+                            if (ids.has(rel)) continue;
+                            ids.add(rel);
+                            try {
+                                const pageUrl = `https://nyaa.si${rel}`;
+                                const pRes = await fetch(pageUrl, { headers: { 'Accept': 'text/html' }, signal });
+                                if (!pRes.ok) continue;
+                                const pHtml = await pRes.text();
+                                const magMatch = pHtml.match(/magnet:\?xt=urn:btih:([A-Fa-f0-9]{40,})/);
+                                const titleMatch = pHtml.match(/<h3[^>]*>([^<]+)<\/h3>/i) || pHtml.match(/<title>([^<]+)<\/title>/i);
+                                const seedMatch = pHtml.match(/Seeders:\s*<span[^>]*>(\d+)<\/span>/i) || pHtml.match(/Seeders.*?(\d+)/i);
+                                const sizeMatch = pHtml.match(/Size:\s*<span[^>]*>([^<]+)<\/span>/i) || pHtml.match(/Size.*?([\d\.]+\s*(GB|MB))/i);
+                                if (magMatch) {
+                                    out.push({
+                                        addonName: 'Streamer', addonId: 'inapp.streamer', sourceLabel: 'Nyaa',
+                                        name: titleMatch ? titleMatch[1].trim() : rel,
+                                        title: titleMatch ? titleMatch[1].trim() : rel,
+                                        isTorrent: true,
+                                        infoHash: magMatch[1],
+                                        fileIdx: null,
+                                        trackers: [],
+                                        size: sizeMatch ? sizeMatch[1] : '',
+                                        seeders: seedMatch ? Number(seedMatch[1]) : null,
+                                    });
+                                }
+                            } catch (_) { /* ignore */ }
+                            // be polite and yield to event loop
+                            await new Promise(r => setTimeout(r, Platform.isTV ? 400 : 300));
+                        }
+                    }
+                }));
+            }
+        }
+
+        const fallbackResults = await Promise.all(fallbackPromises);
+        if (signal?.aborted) return [];
+
+        const allFallbackStreams = [];
+        fallbackResults.forEach(r => {
+            if (Array.isArray(r)) allFallbackStreams.push(...r);
+        });
+
+        const combined = [...initialStreams, ...allFallbackStreams];
+
+        // Sort: direct HTTP links first (most likely playable), then infoHash/torrent streams.
+        // Within each group, prefer higher quality.
+        const QUALITY_ORDER = { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
+        combined.sort((a, b) => {
+            const aHttp = (a.url && a.url.startsWith('http')) ? 0 : 1;
+            const bHttp = (b.url && b.url.startsWith('http')) ? 0 : 1;
+            if (aHttp !== bHttp) return aHttp - bHttp;
+            const aQ = QUALITY_ORDER[a.quality] ?? 4;
+            const bQ = QUALITY_ORDER[b.quality] ?? 4;
+            return aQ - bQ;
+        });
+
+        return combined;
+    },
+};
+
+export const getInbuiltAddons = () => {
+    // Dynamically register all in-built addons so their resolvers can be found
+    // after being loaded from AsyncStorage (which strips functions).
+    const addons = [INBUILT_DEFAULT_ADDON];
+    addons.forEach(addon => {
+        if (addon.id && typeof addon.resolver === 'function') {
+            INBUILT_ADDON_REGISTRY[addon.id] = addon;
+        }
+    });
+    return addons;
+};
+
+

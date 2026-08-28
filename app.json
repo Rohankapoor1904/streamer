@@ -1,0 +1,106 @@
+{
+  "expo": {
+    "name": "Streamer",
+    "slug": "react-native-adm-clone",
+    "version": "1.0.11",
+    "orientation": "default",
+    "scheme": "admclone",
+    "updates": {
+      "enabled": false,
+      "checkAutomatically": "NEVER",
+      "fallbackToCacheTimeout": 0
+    },
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#000000"
+    },
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#000000"
+      },
+      "package": "com.rohan.admclone",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ],
+          "data": [
+            {
+              "scheme": "http",
+              "host": "127.0.0.1",
+              "pathPrefix": "/"
+            },
+            {
+              "scheme": "http",
+              "host": "localhost",
+              "pathPrefix": "/"
+            },
+            {
+              "scheme": "https",
+              "host": "127.0.0.1",
+              "pathPrefix": "/"
+            },
+            {
+              "scheme": "https",
+              "host": "localhost",
+              "pathPrefix": "/"
+            }
+          ]
+        },
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ],
+          "data": [
+            {
+              "scheme": "http",
+              "mimeType": "video/*"
+            },
+            {
+              "scheme": "https",
+              "mimeType": "video/*"
+            }
+          ]
+        }
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "68cd56e2-86a7-47e6-b4b6-6d29012c02ce"
+      }
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true,
+            "largeHeap": true,
+            "enableProguardInReleaseBuilds": false,
+            "enableMinifyInReleaseBuilds": false,
+            "enableShrinkResourcesInReleaseBuilds": false,
+            "useLegacyPackaging": true
+          }
+        }
+      ],
+      "expo-font"
+    ],
+    "owner": "hellrider1904"
+  }
+}

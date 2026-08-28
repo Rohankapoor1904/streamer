@@ -1,0 +1,3252 @@
+/**
+ * PlayerScreen - VLC-only Video Player (Robust Edition)
+ *
+ * Full-featured video player built exclusively on react-native-vlc-media-player:
+ * - Playback controls (play/pause, seek +/-10s, speed, quality)
+ * - Gesture controls (swipe for brightness/volume, double-tap seek, tap to toggle controls)
+ * - Audio track selection (embedded + URL-based)
+ * - External player support (VLC, MX Player)
+ * - Screen orientation and brightness management
+ * - Settings modal (speed, content fit, resolution label, audio, captions)
+ * - Screen lock to prevent accidental taps
+ * - Continue-watching position persistence
+ * - Gateway session management for torrent streams
+ *
+ * Bug fixes applied:
+ *  [1] errorDebounceRef now cleared on unmount â€” prevents setState on dead component
+ *  [2] onVlcError uses longer debounce (20s) when stream was already playing â€” stops
+ *      false error cards during normal mid-play rebuffers / HLS segment re-fetches
+ *  [3] onVlcBuffer cancels the error debounce â€” buffering proves VLC is still alive
+ *  [4] retryPlayback fully resets seek/position refs â€” prevents seek desync after retry
+ *  [5] AppState backgrounding clears the error debounce â€” no phantom error on resume
+ *  [6] seekTimeoutRef cleared on unmount â€” plugged last remaining timer leak
+ *  [7] onVlcLoad also cancels any pending error debounce â€” handles fast errorâ†’load sequences
+ *  [8] Stale-error guard: once errorMsg is set, a late progress event now auto-clears it
+ *      so a self-recovering stream dismisses the error card without a manual retry
+ */
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+    ActivityIndicator,
+    Alert,
+    Animated,
+    AppState,
+    Dimensions,
+    Easing,
+    InteractionManager,
+    Linking,
+    Modal,
+    BackHandler,
+    Platform,
+    PanResponder,
+    Pressable,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    TVEventHandler,
+    View,
+    StatusBar,
+    findNodeHandle,
+} from 'react-native';
+import * as NavigationBar from 'expo-navigation-bar';
+import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
+import * as Brightness from 'expo-brightness';
+import * as IntentLauncher from 'expo-intent-launcher';
+import * as Network from 'expo-network';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { Ionicons, MaterialIcons } from '@expo/vector-icons';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import { checkBrightnessPermission, requestBrightnessPermission } from '../utils/permissions';
+import { LinearGradient } from 'expo-linear-gradient';
+import ContinueWatching from '../utils/continueWatching';
+import { useDownloads } from '../context/DownloadContext';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Image } from 'expo-image';
+
+// --- VLC Player ----------------------------------------------------------------
+let VlcPlayer = null;
+try {
+    const vlcMod = require('react-native-vlc-media-player');
+    VlcPlayer = vlcMod.default || vlcMod.VLCPlayer || vlcMod;
+} catch (_) {
+    VlcPlayer = null;
+}
+
+// --- Constants -----------------------------------------------------------------
+const CONTROL_HIDE_MS = 4200;
+const SEEK_STEP_S = 10;
+const DOUBLE_TAP_DELAY_MS = 300;
+const INDICATOR_HIDE_MS = 1100;
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+// On TV the JS thread is slower so we throttle React state updates from VLC
+// progress events to at most once per TV_PROGRESS_THROTTLE_MS.
+const TV_PROGRESS_THROTTLE_MS = 500;
+// Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
+// rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
+const TV_INTERACTION_DEBOUNCE_MS = 300;
+const QUALITY_OPTIONS = ['Auto', '4K', '1080p', '720p', '480p'];
+const CONTENT_FIT_MODES = ['contain', 'cover', 'fill'];
+const CONTENT_FIT_LABELS = { contain: 'Fit', cover: 'Fill', fill: 'Stretch' };
+const EXTERNAL_PLAYER_PACKAGES = [
+    'org.videolan.vlc',
+    'com.mxtech.videoplayer.pro',
+    'com.mxtech.videoplayer.ad',
+];
+
+// How long to wait before surfacing an error to the user.
+// Initial load gets 10 s (gateway / torrent metadata time).
+// Mid-play errors (stream was already running) get 20 s to self-recover.
+const ERROR_DEBOUNCE_INITIAL_MS = 10000;
+const ERROR_DEBOUNCE_MIDPLAY_MS = 20000;
+
+// --- Helpers -------------------------------------------------------------------
+const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+
+const cleanTitle = (rawTitle) => {
+    if (!rawTitle) return '';
+    let t = rawTitle;
+    
+    // Strip file extensions first
+    t = t.replace(/\.[a-z0-9]{2,4}$/i, '');
+    
+    // Find year (19xx or 20xx) or resolution or S01E01 pattern, and cut everything after it
+    const cutPatterns = [
+        /\b(19\d{2}|20\d{2})\b/i,
+        /\b(480p|720p|1080p|2160p|4k|8k)\b/i,
+        /\b(s\d{2}e\d{2}|s\d{1,2}\s*e\d{1,2})\b/i,
+        /\b(h264|x264|h265|x265|hevc)\b/i,
+        /\b(bluray|web-dl|webdl|webrip|hdtv|dvdrip|brrip)\b/i
+    ];
+    
+    for (const pattern of cutPatterns) {
+        const match = t.match(pattern);
+        if (match && match.index > 0) {
+            t = t.substring(0, match.index);
+            break;
+        }
+    }
+    
+    // Replace dots, underscores, hyphens with spaces
+    t = t.replace(/[\._\-]/g, ' ');
+    
+    // Remove extra spaces and trim
+    t = t.replace(/\s+/g, ' ').trim();
+    
+    // Capitalize words
+    t = t.replace(/\b\w/g, c => c.toUpperCase());
+    
+    return t || rawTitle;
+};
+
+
+const formatTime = (seconds) => {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
+    const s = Math.floor(seconds);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    if (h > 0) {
+        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    }
+    return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+};
+
+const formatBytes = (bytes) => {
+    if (bytes == null || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+};
+
+const setFileIdxInUrl = (rawUrl, idx) => {
+    if (!rawUrl) return '';
+    try {
+        const separator = rawUrl.includes('?') ? '&' : '?';
+        if (/fileIdx=\d+/i.test(rawUrl)) {
+            return rawUrl.replace(/fileIdx=\d+/i, `fileIdx=${idx}`);
+        } else {
+            return `${rawUrl}${separator}fileIdx=${idx}`;
+        }
+    } catch (_) {
+        return rawUrl;
+    }
+};
+
+const LOCAL_GATEWAY_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
+// Pattern to quickly detect if a URL points to the local torrent gateway.
+const GATEWAY_URL_PATTERN = /^https?:\/\/(127\.0\.0\.1|localhost|::1)[:/]/i;
+// Safe URL parser: some JS engines (Hermes older versions) may not expose
+// the global `URL` constructor in release builds. Use a guarded approach
+// and fall back to a lightweight regex-based extractor for essential fields.
+const safeParseUrl = (raw) => {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+        if (typeof URL === 'function' || typeof globalThis?.URL === 'function') {
+            const p = new URL(raw);
+            return {
+                href: p.href,
+                origin: p.origin,
+                hostname: p.hostname,
+                protocol: p.protocol,
+                port: p.port,
+                searchParams: p.searchParams,
+            };
+        }
+    } catch (_) {
+        // fall through to regex fallback
+    }
+
+    // Fallback: parse origin and query string using regex (best-effort).
+    try {
+        const m = raw.match(/^(https?:)\/\/([^/\s?#]+)(?:[/?#]|$)/i);
+        const origin = m ? (m[1] + '//' + m[2]) : '';
+        const queryMatch = raw.split('?')[1] || '';
+        const params = new Map();
+        if (queryMatch) {
+            const qs = queryMatch.split('#')[0];
+            qs.split('&').forEach((pair) => {
+                const [k, v] = pair.split('=');
+                if (k) params.set(decodeURIComponent(k), decodeURIComponent(v || ''));
+            });
+        }
+        return { href: raw, origin, hostname: (m && m[2]) || '', protocol: (m && m[1]) || '', port: '', searchParams: params };
+    } catch (_) {
+        return null;
+    }
+};
+
+const getGatewaySessionFromUrl = (rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+        const parsed = safeParseUrl(rawUrl);
+        if (!parsed) return null;
+        // searchParams may be a URLSearchParams instance or our Map fallback
+        let infoHash = null;
+        if (parsed.searchParams) {
+            if (typeof parsed.searchParams.get === 'function') {
+                infoHash = parsed.searchParams.get('infoHash');
+            } else if (parsed.searchParams instanceof Map) {
+                infoHash = parsed.searchParams.get('infoHash');
+            }
+        }
+        if (!infoHash) return null;
+        const isGateway = LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname) || rawUrl.includes('/api/stream');
+        if (!isGateway) return null;
+        const origin = parsed.origin && parsed.origin !== 'null'
+            ? parsed.origin
+            : (parsed.protocol + '//' + parsed.hostname + (parsed.port ? (':' + parsed.port) : ''));
+        return { infoHash, origin: String(origin).replace(/\/$/, '') };
+    } catch (_) {
+        return null;
+    }
+};
+
+const destroyGatewaySession = (rawUrl) => {
+    const session = getGatewaySessionFromUrl(rawUrl);
+    if (!session) return;
+    fetch(session.origin + '/api/destroy?infoHash=' + encodeURIComponent(session.infoHash)).catch(() => { });
+};
+
+const isLocalGatewayStreamUrl = (rawUrl) => Boolean(getGatewaySessionFromUrl(rawUrl));
+
+// --- Sub-components -----------------------------------------------------------
+const ChipButton = React.memo(({ icon, label, onPress, accent = false, family = 'ionicons' }) => (
+    <TouchableOpacity
+        style={[styles.chipButton, accent && styles.chipButtonAccent]}
+        onPress={onPress}
+        activeOpacity={0.82}
+        hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
+        accessibilityRole="button"
+    >
+        {family === 'material'
+            ? <MaterialIcons name={icon} size={16} color={accent ? '#001019' : '#fff'} />
+            : <Ionicons name={icon} size={16} color={accent ? '#001019' : '#fff'} />}
+        <Text style={[styles.chipLabel, accent && styles.chipLabelAccent]}>{label}</Text>
+    </TouchableOpacity>
+));
+
+const OptionRow = React.memo(({ title, subtitle, children }) => (
+    <View style={styles.optionRow}>
+        <View style={styles.optionHeader}>
+            <Text style={styles.optionTitle}>{title}</Text>
+            {subtitle ? <Text style={styles.optionSubtitle}>{subtitle}</Text> : null}
+        </View>
+        <View style={styles.optionActions}>{children}</View>
+    </View>
+));
+
+// BottomMenuRow is extracted as a React.memo component so it never re-renders
+// on every VLC progress tick (currentTime changes). On Android TV the JS thread
+// is slower; without memoization the ScrollView inside re-measured and re-laid
+// out every ~250ms which was one of the main causes of player unresponsiveness.
+const BottomMenuRow = React.memo(({
+    torrentFilesCount, selectedTextTrack, availableTextTracks, qualityIndex, speedIndex,
+    contentFit, muted, isExternalLoading, currentFileIdx,
+    onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
+    onCycleContentFit, onToggleMute, onExternalPlay,
+    audioLabel, activeQualityLabel,
+}) => {
+    const subtitleLabel = selectedTextTrack === -1
+        ? 'Subtitles'
+        : (() => {
+            const found = availableTextTracks.find(t => t.id === selectedTextTrack);
+            const name = found?.name;
+            return name ? `Sub: ${name}` : `Sub: Track ${selectedTextTrack}`;
+        })();
+
+    return (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.bottomMenuRow}>
+            {torrentFilesCount > 1 && (
+                <TouchableOpacity
+                    style={[styles.menuButton, { borderColor: '#A78BFA', borderWidth: 1 }]}
+                    onPress={onFilesOpen}
+                >
+                    <Ionicons name="list-outline" size={16} color="#A78BFA" />
+                    <Text style={[styles.menuButtonText, { color: '#A78BFA' }]}>
+                        {`Files (${torrentFilesCount})`}
+                    </Text>
+                </TouchableOpacity>
+            )}
+            <TouchableOpacity style={styles.menuButton} onPress={onSubtitleOpen}>
+                <Ionicons name="chatbubble-ellipses-outline" size={16} color={selectedTextTrack !== -1 ? '#A78BFA' : '#fff'} />
+                <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: '#A78BFA' }]}>
+                    {subtitleLabel}
+                </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.menuButton} onPress={onAudioOpen}>
+                <Ionicons name="musical-notes-outline" size={16} color="#fff" />
+                <Text style={styles.menuButtonText}>{audioLabel}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.menuButton} onPress={onQualityOpen}>
+                <Ionicons name="stats-chart-outline" size={16} color="#fff" />
+                <Text style={[styles.menuButtonText, QUALITY_OPTIONS[qualityIndex] !== 'Auto' && { color: '#A78BFA' }]}>
+                    {activeQualityLabel}
+                </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.menuButton} onPress={onSpeedOpen}>
+                <Ionicons name="speedometer-outline" size={16} color="#fff" />
+                <Text style={[styles.menuButtonText, SPEED_OPTIONS[speedIndex] !== 1 && { color: '#A78BFA' }]}>
+                    {SPEED_OPTIONS[speedIndex] + 'x'}
+                </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.menuButton} onPress={onCycleContentFit}>
+                <Ionicons name="expand-outline" size={16} color="#fff" />
+                <Text style={styles.menuButtonText}>{CONTENT_FIT_LABELS[contentFit]}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.menuButton} onPress={onToggleMute}>
+                <Ionicons name={muted ? 'volume-mute-outline' : 'volume-high-outline'} size={16} color={muted ? '#ff6b6b' : '#fff'} />
+                <Text style={[styles.menuButtonText, muted && { color: '#ff6b6b' }]}>
+                    {muted ? 'Unmute' : 'Mute'}
+                </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.menuButton} onPress={onExternalPlay} disabled={isExternalLoading}>
+                {isExternalLoading
+                    ? <ActivityIndicator size="small" color="#A9DFFF" />
+                    : <Ionicons name="open-outline" size={16} color="#A9DFFF" />}
+                <Text style={[styles.menuButtonText, { color: '#A9DFFF' }]}>External</Text>
+            </TouchableOpacity>
+        </ScrollView>
+    );
+});
+
+// --- Main PlayerScreen --------------------------------------------------------
+export default function PlayerScreen() {
+    const navigation = useNavigation();
+    const route = useRoute();
+    const insets = useSafeAreaInsets();
+    const { setIsPlayerActive, settings } = useDownloads();
+    const {
+        url,
+        title,
+        poster,
+        background,
+        startTime,
+        id,
+        languages,
+        languageUrls,
+        mediaTitle,
+        season,
+        episode,
+        mediaType,
+        meta,
+    } = route.params || {};
+
+    const prevEpisode = useMemo(() => {
+        if (mediaType !== 'series' || !meta || !meta.videos || season === undefined || episode === undefined) {
+            return null;
+        }
+        const sortedVideos = [...meta.videos]
+            .filter(v => v.season >= 0)
+            .sort((a, b) => {
+                if (a.season !== b.season) return a.season - b.season;
+                return a.episode - b.episode;
+            });
+        const currentIndex = sortedVideos.findIndex(v => v.season === season && v.episode === episode);
+        if (currentIndex > 0) {
+            return sortedVideos[currentIndex - 1];
+        }
+        return null;
+    }, [mediaType, meta, season, episode]);
+
+    const nextEpisode = useMemo(() => {
+        if (mediaType !== 'series' || !meta || !meta.videos || season === undefined || episode === undefined) {
+            return null;
+        }
+        const sortedVideos = [...meta.videos]
+            .filter(v => v.season >= 0)
+            .sort((a, b) => {
+                if (a.season !== b.season) return a.season - b.season;
+                return a.episode - b.episode;
+            });
+        const currentIndex = sortedVideos.findIndex(v => v.season === season && v.episode === episode);
+        if (currentIndex !== -1 && currentIndex < sortedVideos.length - 1) {
+            return sortedVideos[currentIndex + 1];
+        }
+        return null;
+    }, [mediaType, meta, season, episode]);
+
+    const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+    const landscapeWidth = Math.max(screenWidth, screenHeight);
+    const containerWidth = landscapeWidth * 0.85;
+
+    const safeUrl = url || '';
+    const routeId = id || (safeUrl + '::' + (title || ''));
+
+    const [logoError, setLogoError] = useState(false);
+
+    const imdbId = useMemo(() => {
+        if (!id) return null;
+        return String(id).split(':')[0];
+    }, [id]);
+
+    const logoUrl = useMemo(() => {
+        if (imdbId && /^tt\d+/.test(imdbId)) {
+            return `https://images.metahub.space/logo/medium/${imdbId}/img`;
+        }
+        return null;
+    }, [imdbId]);
+
+    const finalBackground = useMemo(() => {
+        if (background && background.trim() !== '') {
+            return background;
+        }
+        if (imdbId && /^tt\d+/.test(imdbId)) {
+            return `https://images.metahub.space/background/medium/${imdbId}/img`;
+        }
+        return poster || '';
+    }, [background, poster, imdbId]);
+
+    const currentFileIdx = useMemo(() => {
+        const match = safeUrl.match(/[?&]fileIdx=(\d+)/i);
+        return match ? parseInt(match[1], 10) : 0;
+    }, [safeUrl]);
+
+    // Playback state
+    const [isPlaying, setIsPlaying] = useState(true);
+    const [isBuffering, setIsBuffering] = useState(true);
+    const [loadProgress, setLoadProgress] = useState(0);
+    const [torrentStats, setTorrentStats] = useState(null);
+    const [errorMsg, setErrorMsg] = useState('');
+    const [duration, setDuration] = useState(0);
+    const [currentTime, setCurrentTime] = useState(0);
+    const [vlcSeek, setVlcSeek] = useState(undefined);
+    const [savedPosition, setSavedPosition] = useState(0);
+    const [savedDuration, setSavedDuration] = useState(0);
+    const initialSeekDoneRef = useRef(false);
+    const [isMutedSeeking, setIsMutedSeeking] = useState(false);
+    const [showNextEpOverlay, setShowNextEpOverlay] = useState(false);
+    const [activeVideoHeight, setActiveVideoHeight] = useState(0);
+    const [muted, setMutedState] = useState(false);
+    const [volume, setVolumeState] = useState(1);
+
+    // UI state
+    const [isControlsVisible, setIsControlsVisible] = useState(true);
+    const [isLocked, setIsLocked] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+    const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+    const [captionsEnabled, setCaptionsEnabled] = useState(false);
+    const [qualityIndex, setQualityIndex] = useState(0);
+    const [speedIndex, setSpeedIndex] = useState(2);
+    const [contentFit, setContentFit] = useState('cover');
+    const [progressWidth, setProgressWidth] = useState(0);
+    const [isExternalLoading, setIsExternalLoading] = useState(false);
+    // True when the error was a gateway connection failure (not a codec/stream error).
+    // Used to show a 'Go to Settings' button and a more specific error message.
+    const [isGatewayError, setIsGatewayError] = useState(false);
+    const [isProgressBarFocused, setIsProgressBarFocused] = useState(false);
+    const [lastInteraction, setLastInteraction] = useState(0);
+
+    // Torrent Files list (Deep Scan)
+    const [torrentFiles, setTorrentFiles] = useState([]);
+    const [filesModalOpen, setFilesModalOpen] = useState(false);
+
+    // Subtitles track selection
+    const [selectedTextTrack, setSelectedTextTrack] = useState(-1);
+    const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false);
+    const [availableTextTracks, setAvailableTextTracks] = useState([]);
+
+    // Embedded Audio track selection
+    const [selectedVlcAudioTrack, setSelectedVlcAudioTrack] = useState(-1);
+    const [availableAudioTracks, setAvailableAudioTracks] = useState([]);
+
+    // Audio tracks
+    const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
+    const audioLanguages = useMemo(
+        () => languages || (languageUrls ? Object.keys(languageUrls) : ['Original']),
+        [languages, languageUrls],
+    );
+
+    // Auto-select preferred language for multi-URL / multi-language stream definitions on load
+    useEffect(() => {
+        if (!settings?.audioLanguage || settings.audioLanguage === 'None') {
+            setSelectedAudioIndex(0);
+            return;
+        }
+        const preferredLang = settings.audioLanguage.toLowerCase();
+        const matchIdx = audioLanguages.findIndex(lang => {
+            const l = String(lang).toLowerCase();
+            if (l.includes(preferredLang)) return true;
+            if (preferredLang === 'english' && (l.includes('eng') || l.includes('en'))) return true;
+            if (preferredLang === 'spanish' && (l.includes('spa') || l.includes('es') || l.includes('esp'))) return true;
+            if (preferredLang === 'french' && (l.includes('fre') || l.includes('fra') || l.includes('fr'))) return true;
+            if (preferredLang === 'german' && (l.includes('ger') || l.includes('deu') || l.includes('de'))) return true;
+            if (preferredLang === 'hindi' && (l.includes('hin') || l.includes('hi'))) return true;
+            if (preferredLang === 'italian' && (l.includes('ita') || l.includes('it'))) return true;
+            if (preferredLang === 'portuguese' && (l.includes('por') || l.includes('pt'))) return true;
+            if (preferredLang === 'russian' && (l.includes('rus') || l.includes('ru'))) return true;
+            if (preferredLang === 'japanese' && (l.includes('jpn') || l.includes('ja'))) return true;
+            if (preferredLang === 'korean' && (l.includes('kor') || l.includes('ko'))) return true;
+            if (preferredLang === 'chinese' && (l.includes('chi') || l.includes('zho') || l.includes('zh'))) return true;
+            return false;
+        });
+
+        if (matchIdx !== -1) {
+            setSelectedAudioIndex(matchIdx);
+        } else {
+            setSelectedAudioIndex(0);
+        }
+    }, [audioLanguages, settings?.audioLanguage]);
+
+    // Gesture / indicator state
+    const [indicator, setIndicator] = useState(null);
+    const [brightnessPermissionGranted, setBrightnessPermissionGranted] = useState(false);
+    const [brightnessPermissionAsked, setBrightnessPermissionAsked] = useState(false);
+
+    // Double-tap seek animations
+    const doubleTapLeftAnim = useRef(new Animated.Value(0)).current;
+    const doubleTapRightAnim = useRef(new Animated.Value(0)).current;
+    const lastTapRef = useRef({ side: null, time: 0 });
+
+    // Refs
+    const isMountedRef = useRef(true);   // FIX[1]: guard setState after unmount
+    const appStateRef = useRef(AppState.currentState);
+    const lastSavedRef = useRef(0);
+    const vlcDurationRef = useRef(0);
+    // Tracks live playback position synchronously so seekBy() always compounds
+    // correctly even when React state hasn't re-rendered yet (stale closure fix).
+    const seekPositionRef = useRef(0);
+    // Incremented on every seek so VLC always sees a changed prop value
+    // (VLC ignores seek if the ratio value is exactly the same as before).
+    const seekSeqRef = useRef(0);
+    const currentVolumeRef = useRef(1);
+    const currentBrightnessRef = useRef(0.5);
+    const isDraggingRef = useRef(false);
+    const dragStartValueRef = useRef(0);
+    const activeControlRef = useRef(null);
+    const indicatorTimerRef = useRef(null);
+    const inactivityTimerRef = useRef(null);
+    const controlHideTimerRef = useRef(null);
+    // When true, onVlcProgress ignores stale VLC positions until VLC catches up
+    // to seekTargetRef â€” prevents the "seek then snap back" visual glitch.
+    const isSeekingRef = useRef(false);
+    const seekTargetRef = useRef(0);
+    const seekTimeoutRef = useRef(null);
+    // Stores the measured pixel width of the progress bar so the timeline
+    // PanResponder callbacks always read a fresh value (avoids stale closure).
+    const progressWidthRef = useRef(0);
+    // Stores the locationX where the timeline scrub started so that
+    // gestureState.dx can be added to get current bar-relative position.
+    const dragStartBarXRef = useRef(0);
+    // Ref to the progressHitArea View â€” kept for potential future use.
+    const progressBarRef = useRef(null);
+    // Stores the pageX (absolute screen X) at the moment the timeline touch
+    // started â€” used to compute delta in onResponderMove so that we never rely
+    // on gestureState.dx or locationX, both of which can be wrong on Android.
+    const touchStartPageXRef = useRef(0);
+    // Bar-relative X where the touch started (clamped to bar width).
+    const touchStartBarXRef = useRef(0);
+    // FIX[2]: track whether stream already started for adaptive error debounce
+    const hasReceivedProgressRef = useRef(false);
+    const progressTicksRef = useRef(0);
+    // Once the initial overlay has been dismissed, prevent onVlcBuffer from
+    // ever restoring isBuffering=true (which re-shows the overlay when audio
+    // is already playing). Set permanently on first overlay dismiss.
+    const overlayDismissedRef = useRef(false);
+    // Wall-clock fallback: if VLC keeps reporting ct=0 for more than 2.5s but
+    // progress callbacks ARE firing (audio is playing), force-dismiss the overlay.
+    const overlayFallbackTimerRef = useRef(null);
+    const [showInitialLoad, setShowInitialLoad] = useState(true);
+    const overlayOpacity = useRef(new Animated.Value(1)).current;
+    const [isExiting, setIsExiting] = useState(false);
+    const exitOpacity = useRef(new Animated.Value(0)).current;
+    // Scrubber drag state â€” when true, onVlcProgress must NOT overwrite currentTime
+    // (it would snap the dot back to the real position mid-drag). The ref is read
+    // synchronously inside callbacks; the state drives the drag tooltip rendering.
+    const isDraggingTimelineRef = useRef(false);
+    const dragPreviewPositionRef = useRef(0);
+    const wasPlayingBeforeDragRef = useRef(false);
+    const pausedSeekBufferTimeoutRef = useRef(null);
+    const [isDraggingTimeline, setIsDraggingTimeline] = useState(false);
+    const [dragPreviewTime, setDragPreviewTime] = useState(0);
+
+
+    const resetInitialLoadState = useCallback(() => {
+        hasReceivedProgressRef.current = false;
+        progressTicksRef.current = 0;
+        overlayDismissedRef.current = false;
+        if (overlayFallbackTimerRef.current) {
+            clearTimeout(overlayFallbackTimerRef.current);
+            overlayFallbackTimerRef.current = null;
+        }
+        setShowInitialLoad(true);
+        overlayOpacity.setValue(1);
+        setLoadProgress(0);
+        setTorrentStats(null);
+    }, [overlayOpacity]);
+
+    const lastProgressTimeRef = useRef(0);
+    // TV: throttle React state updates from VLC progress events to at most once per
+    // TV_PROGRESS_THROTTLE_MS so the slower TV JS thread is never flooded.
+    const lastProgressUpdateMsRef = useRef(0);
+    // TV: debounce setLastInteraction to prevent cascade control-hide timer re-fires
+    // from rapid D-pad key repeats.
+    const lastInteractionUpdateMsRef = useRef(0);
+    // Debounce VLC error events â€” cleared whenever VLC proves it's still alive
+    const errorDebounceRef = useRef(null);
+    // Counts how many times onVlcError has auto-retried the connection for the
+    // current gateway stream (reset when URL changes or user manually retries).
+    const autoRetryCountRef = useRef(0);
+    // Holds the latest handleClose so the BackHandler effect can use a stable
+    // ref (avoids removing/re-adding the listener on every currentTime tick).
+    const handleCloseRef = useRef(null);
+    // Prevents duplicate goBack calls when users tap back repeatedly.
+    const isClosingRef = useRef(false);
+
+    // Loading animation
+    const loadingRotateAnim = useRef(new Animated.Value(0)).current;
+    const loadingPulseAnim = useRef(new Animated.Value(0)).current;
+    const loadingRingRotate = loadingRotateAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+    const loadingPulseScale = loadingPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1.26] });
+    const loadingPulseOpacity = loadingPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.38, 0] });
+    const progressAnim = useRef(new Animated.Value(0)).current;
+    const stremioPulseAnim = useRef(new Animated.Value(0)).current;
+    const controlsOpacity = useRef(new Animated.Value(1)).current;
+
+    // Incremented on retry to force VLC remount
+    const [retryKey, setRetryKey] = useState(0);
+    const [isReadyToPlay, setIsReadyToPlay] = useState(false);
+
+    const progressRatio = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
+
+    // Helper: cancel the error debounce timer safely
+    const cancelErrorDebounce = useCallback(() => {
+        if (errorDebounceRef.current) {
+            clearTimeout(errorDebounceRef.current);
+            errorDebounceRef.current = null;
+        }
+    }, []);
+
+    // Watchdog timer started during seeks or buffering. If playback doesn't start
+    // or finish buffering within 20s, it escalates to an error card.
+    const startErrorDebounce = useCallback((customMs = null) => {
+        const isGatewayUrl = GATEWAY_URL_PATTERN.test(safeUrl);
+        const debounceMs = customMs !== null
+            ? customMs
+            : hasReceivedProgressRef.current
+                ? ERROR_DEBOUNCE_MIDPLAY_MS
+                : isGatewayUrl ? 5000 : ERROR_DEBOUNCE_INITIAL_MS;
+
+        cancelErrorDebounce();
+        errorDebounceRef.current = setTimeout(async () => {
+            errorDebounceRef.current = null;
+            if (!isMountedRef.current) return;
+
+            let actualGatewayOffline = isGatewayUrl;
+            if (isGatewayUrl) {
+                const session = getGatewaySessionFromUrl(safeUrl);
+                if (session && session.origin) {
+                    try {
+                        const ctrl = new AbortController();
+                        const tmo = setTimeout(() => ctrl.abort(), 2000);
+                        const resp = await fetch(session.origin + '/api/health', { signal: ctrl.signal });
+                        clearTimeout(tmo);
+                        if (resp.ok) {
+                            actualGatewayOffline = false;
+                        }
+                    } catch (_) {
+                        actualGatewayOffline = true;
+                    }
+                }
+            }
+
+            const errMessage = actualGatewayOffline
+                ? 'The local torrent gateway is not running.\n\nTo stream torrents, configure a Debrid service (e.g. Real-Debrid) in Settings. With a Debrid key, Torrentio returns instant direct links instead of torrent hashes.'
+                : isGatewayUrl
+                    ? 'VLC could not play this torrent stream. The torrent may have no seeders or the connection timed out. Try retrying or opening in an external player.'
+                    : 'VLC could not play this stream. Try opening in an external player.';
+
+            if (!isMountedRef.current) return;
+            setIsGatewayError(actualGatewayOffline);
+            setErrorMsg(errMessage);
+            setIsBuffering(false);
+        }, debounceMs);
+    }, [safeUrl, cancelErrorDebounce]);
+
+    // Lock to landscape after a short delay and defer player loading until transition complete
+    useEffect(() => {
+        let active = true;
+        setIsPlayerActive(true);
+        
+        const lockLandscape = async () => {
+            try {
+                if (!Platform.isTV) {
+                    await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+                }
+            } catch (_) {}
+            
+            InteractionManager.runAfterInteractions(() => {
+                if (active && isMountedRef.current) {
+                    setIsReadyToPlay(true);
+                }
+            });
+        };
+
+        const timer = setTimeout(lockLandscape, 60);
+
+        return () => {
+            active = false;
+            setIsPlayerActive(false);
+            clearTimeout(timer);
+        };
+    }, [setIsPlayerActive]);
+
+    // Mark unmounted + global cleanup & Immersive Fullscreen config
+    useEffect(() => {
+        isMountedRef.current = true;
+
+        if (Platform.OS === 'android') {
+            NavigationBar.setVisibilityAsync('hidden').catch(() => {});
+            NavigationBar.setBehaviorAsync('overlay-swipe').catch(() => {});
+            StatusBar.setHidden(true, 'slide');
+        }
+
+        return () => {
+            isMountedRef.current = false;
+            
+            if (Platform.OS === 'android') {
+                NavigationBar.setVisibilityAsync('visible').catch(() => {});
+                StatusBar.setHidden(false, 'slide');
+            }
+        };
+    }, []);
+
+    // Load watch progress on mount
+    useEffect(() => {
+        const loadProgress = async () => {
+            try {
+                const list = await ContinueWatching.getContinueList();
+                const matched = list.find(x => x.id === routeId);
+                if (matched) {
+                    const pos = Number(matched.position) || 0;
+                    const dur = Number(matched.duration) || 0;
+                    // Seek only if progress is > 10s and not completed (< dur - 15)
+                    if (pos > 10 && (dur <= 0 || pos < dur - 15)) {
+                        setSavedPosition(pos);
+                        setSavedDuration(dur);
+                        console.log(`[PlayerScreen] Loaded saved progress for ${routeId}: ${pos}s / ${dur}s`);
+                    }
+                }
+            } catch (e) {
+                console.error('[PlayerScreen] Failed to load saved watch progress:', e);
+            }
+        };
+        void loadProgress();
+    }, [routeId]);
+
+    // Audio mode + brightness permission setup
+    useEffect(() => {
+        (async () => {
+            try {
+                await Audio.setAudioModeAsync({
+                    allowsRecordingIOS: false,
+                    interruptionModeIOS: InterruptionModeIOS.DoNotMix,
+                    playsInSilentModeIOS: true,
+                    staysActiveInBackground: false,
+                    interruptionModeAndroid: InterruptionModeAndroid.DoNotMix,
+                    shouldDuckAndroid: true,
+                    playThroughEarpieceAndroid: false,
+                });
+            } catch (_) { }
+            
+            // Skip brightness setup on TV as it is not supported
+            if (!Platform.isTV) {
+                try {
+                    const perm = await checkBrightnessPermission();
+                    setBrightnessPermissionGranted(perm.granted);
+                    if (perm.granted) {
+                        currentBrightnessRef.current = await Brightness.getBrightnessAsync();
+                    }
+                } catch (_) {
+                    currentBrightnessRef.current = 0.5;
+                }
+            } else {
+                currentBrightnessRef.current = 0.5;
+            }
+        })();
+
+        const appSub = AppState.addEventListener('change', (nextState) => {
+            if (appStateRef.current === 'active' && nextState !== 'active') {
+                setIsPlaying(false);
+                destroyGatewaySession(safeUrl);
+                // FIX[5]: clear the error debounce when app backgrounds so it
+                // never fires on resume and shows a false error card.
+                cancelErrorDebounce();
+            }
+            appStateRef.current = nextState;
+        });
+
+        return () => {
+            appSub?.remove?.();
+            destroyGatewaySession(safeUrl);
+            // FIX[1]: clear ALL timers on unmount â€” including errorDebounceRef
+            // which was previously the only one not cleaned up.
+            cancelErrorDebounce();
+            if (indicatorTimerRef.current) clearTimeout(indicatorTimerRef.current);
+            if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+            if (controlHideTimerRef.current) clearTimeout(controlHideTimerRef.current);
+            // FIX[6]: seekTimeoutRef was also never cleaned up
+            if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+            // Clean up the overlay fallback dismiss timer
+            if (overlayFallbackTimerRef.current) { clearTimeout(overlayFallbackTimerRef.current); overlayFallbackTimerRef.current = null; }
+            // Clean up single-tap timer from handleVideoTap
+            if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+            // Clean up paused seek buffer timeout
+            if (pausedSeekBufferTimeoutRef.current) { clearTimeout(pausedSeekBufferTimeoutRef.current); pausedSeekBufferTimeoutRef.current = null; }
+            // Safety-net save on unmount: catches hardware-back / swipe-dismiss
+            // cases where handleClose was never called. Uses refs so there is
+            // no stale-closure issue with currentTime / duration.
+            const pos = seekPositionRef.current;
+            const dur = vlcDurationRef.current;
+            if (routeId && safeUrl && pos > 5 && (dur <= 0 || pos < dur - 8)) {
+                void ContinueWatching.saveContinuePosition({
+                    id: routeId, url: safeUrl, title: mediaTitle || cleanTitle(title) || title || 'Video', poster: poster || '', background: finalBackground || '',
+                    position: Math.floor(pos), duration: Math.floor(dur),
+                });
+            }
+        };
+    }, [safeUrl]); // eslint-disable-line react-hooks/exhaustive-deps -- routeId/safeUrl/title/poster are static route params
+
+    // Inactivity gateway cleanup
+    useEffect(() => {
+        if (!isLocalGatewayStreamUrl(url)) return undefined;
+        if (!isPlaying && !isBuffering) {
+            if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+            inactivityTimerRef.current = setTimeout(() => destroyGatewaySession(safeUrl), 12000);
+        } else if (inactivityTimerRef.current) {
+            clearTimeout(inactivityTimerRef.current);
+            inactivityTimerRef.current = null;
+        }
+        return () => {
+            if (inactivityTimerRef.current) { clearTimeout(inactivityTimerRef.current); inactivityTimerRef.current = null; }
+        };
+    }, [isPlaying, isBuffering, url]);
+
+    // Deep Scan effect to query files within torrent gateway
+    useEffect(() => {
+        const session = getGatewaySessionFromUrl(safeUrl);
+        if (!session) {
+            setTorrentFiles([]);
+            return;
+        }
+        let active = true;
+        let pollTimer = null;
+
+        const fetchStatus = async () => {
+            try {
+                const res = await fetch(`${session.origin}/api/status?infoHash=${encodeURIComponent(session.infoHash)}`);
+                if (!active) return;
+                const data = await res.json();
+                if (data && data.status === 'ok' && data.files && data.files.length > 0) {
+                    setTorrentFiles(data.files);
+                    if (data.ready) {
+                        return; // stop polling
+                    }
+                }
+            } catch (err) {
+                console.warn('[PlayerScreen] Deep Scan fetch failed:', err);
+            }
+            if (active) {
+                pollTimer = setTimeout(fetchStatus, 3000);
+            }
+        };
+
+        fetchStatus();
+
+        return () => {
+            active = false;
+            if (pollTimer) clearTimeout(pollTimer);
+        };
+    }, [safeUrl]);
+
+    const selectFile = useCallback((index) => {
+        const newUrl = setFileIdxInUrl(safeUrl, index);
+        setFilesModalOpen(false);
+        
+        navigation.setParams({ url: newUrl });
+        
+        // Reset playback state
+        resetInitialLoadState();
+        lastProgressTimeRef.current = 0;
+        seekPositionRef.current = 0;
+        seekTargetRef.current = 0;
+        isSeekingRef.current = false;
+        setVlcSeek(undefined);
+        if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
+        setIsGatewayError(false);
+        setErrorMsg('');
+        setIsBuffering(true);
+        setIsPlaying(true);
+        setRetryKey((k) => k + 1);
+    }, [safeUrl, navigation]);
+
+
+    // Hardware back button â€” save progress before navigating away.
+    // Uses handleCloseRef so this effect registers exactly once (stable []
+    // deps) and never has a stale closure, regardless of how often handleClose
+    // itself changes (it captures currentTime which ticks every ~250 ms).
+    useEffect(() => {
+        const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+            handleCloseRef.current?.();
+            return true;
+        });
+        return () => sub.remove();
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Auto-hide controls
+    useEffect(() => {
+        if (controlHideTimerRef.current) clearTimeout(controlHideTimerRef.current);
+        // Do NOT auto-hide while buffering â€” the loading spinner lives inside
+        // the controls overlay; hiding controls would hide the spinner too.
+        if (!isControlsVisible || !isPlaying || settingsOpen || audioMenuOpen || qualityMenuOpen || subtitleMenuOpen || filesModalOpen || isBuffering) return undefined;
+        controlHideTimerRef.current = setTimeout(() => setIsControlsVisible(false), CONTROL_HIDE_MS);
+    }, [isControlsVisible, isPlaying, settingsOpen, audioMenuOpen, qualityMenuOpen, subtitleMenuOpen, filesModalOpen, isBuffering, lastInteraction]);
+
+    // Reset subtitles and audio when stream changes
+    useEffect(() => {
+        setAvailableTextTracks([]);
+        setAvailableAudioTracks([]);
+        setSelectedVlcAudioTrack(-1);
+    }, [safeUrl, selectedAudioIndex]);
+
+    // Android TV remote control event handler
+    useEffect(() => {
+        if (!Platform.isTV) return undefined;
+
+        const tvHandler = new TVEventHandler();
+        tvHandler.enable(null, (cmp, evt) => {
+            if (!evt) return;
+            const { eventType, eventKeyAction } = evt;
+            if (eventKeyAction === 1) return; // ignore key up events, act on key down
+
+            // Debounce setLastInteraction to prevent cascade control-hide timer
+            // re-fires from rapid D-pad key repeats on TV. Only update if the
+            // last update was more than TV_INTERACTION_DEBOUNCE_MS ago.
+            const nowMs = Date.now();
+            if (nowMs - lastInteractionUpdateMsRef.current >= TV_INTERACTION_DEBOUNCE_MS) {
+                lastInteractionUpdateMsRef.current = nowMs;
+                setLastInteraction(nowMs);
+            }
+
+            if (!isControlsVisible) {
+                // If controls are hidden, any button except back will show them
+                if (eventType !== 'back') {
+                    setIsControlsVisible(true);
+                } else {
+                    // Back button when controls are hidden exits the player
+                    handleCloseRef.current?.();
+                }
+                return;
+            }
+
+            // If controls are visible:
+            switch (eventType) {
+                case 'left':
+                    if (isProgressBarFocused) {
+                        seekBy(-SEEK_STEP_S);
+                        // Trigger ripple animation
+                        doubleTapLeftAnim.setValue(0);
+                        Animated.sequence([
+                            Animated.timing(doubleTapLeftAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
+                            Animated.timing(doubleTapRightAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
+                        ]).start();
+                    }
+                    break;
+                case 'right':
+                    if (isProgressBarFocused) {
+                        seekBy(SEEK_STEP_S);
+                        // Trigger ripple animation
+                        doubleTapRightAnim.setValue(0);
+                        Animated.sequence([
+                            Animated.timing(doubleTapRightAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
+                            Animated.timing(doubleTapRightAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
+                        ]).start();
+                    }
+                    break;
+                case 'playPause':
+                    togglePlayPause();
+                    break;
+                case 'back':
+                    // Back button when controls are visible hides them
+                    setIsControlsVisible(false);
+                    break;
+                default:
+                    break;
+            }
+        });
+
+        return () => {
+            tvHandler.disable();
+        };
+    }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim]);
+
+    // Automatically focus the timeline progress bar when player controls are shown on TV
+    useEffect(() => {
+        if (Platform.isTV && isControlsVisible && progressBarRef.current) {
+            const timer = setTimeout(() => {
+                progressBarRef.current?.focus();
+            }, 150);
+            return () => clearTimeout(timer);
+        }
+        return undefined;
+    }, [isControlsVisible]);
+
+    // Loading animation
+    useEffect(() => {
+        if (!isBuffering || errorMsg) {
+            loadingRotateAnim.stopAnimation();
+            loadingPulseAnim.stopAnimation();
+            return undefined;
+        }
+        // reset values so subsequent buffering sessions animate correctly
+        loadingRotateAnim.setValue(0);
+        loadingPulseAnim.setValue(0);
+        const rotateLoop = Animated.loop(
+            Animated.timing(loadingRotateAnim, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true }),
+        );
+        const pulseLoop = Animated.loop(
+            Animated.sequence([
+                Animated.timing(loadingPulseAnim, { toValue: 1, duration: 760, useNativeDriver: true }),
+                Animated.timing(loadingPulseAnim, { toValue: 0, duration: 760, useNativeDriver: true }),
+            ]),
+        );
+        rotateLoop.start();
+        pulseLoop.start();
+        return () => { rotateLoop.stop(); pulseLoop.stop(); };
+    }, [isBuffering, errorMsg, loadingRotateAnim, loadingPulseAnim]);
+
+    // Smoothly animate the title progress fill to match actual download progress
+    useEffect(() => {
+        if (!isLoadingActive) {
+            progressAnim.setValue(0);
+            return;
+        }
+
+        let targetProgress = 0;
+        if (torrentStats) {
+            // Torrent stream:
+            if (loadProgress > 0) {
+                // Phase 2: VLC has started buffering. Map 0-100% of bufferRate to 15-100% of progress
+                targetProgress = 0.15 + (loadProgress / 100) * 0.85;
+            } else {
+                // Phase 1: Torrent is warming up (connecting to peers, fetching metadata).
+                // Use peer count to show some early activity progress up to 15%
+                const peers = torrentStats.numPeers || 0;
+                if (peers > 0) {
+                    targetProgress = clamp(0.05 + (peers * 0.02), 0.05, 0.15);
+                } else {
+                    targetProgress = 0.02;
+                }
+            }
+            Animated.timing(progressAnim, {
+                toValue: targetProgress,
+                duration: 350,
+                useNativeDriver: true,
+            }).start();
+        } else {
+            // Standard HTTP/HLS stream:
+            if (loadProgress > 0) {
+                targetProgress = clamp(loadProgress / 100, 0, 1);
+                Animated.timing(progressAnim, {
+                    toValue: targetProgress,
+                    duration: 350,
+                    useNativeDriver: true,
+                }).start();
+            } else if (showInitialLoad) {
+                // Smoothly animate progressAnim from 0 to 0.85 over 6 seconds for realistic visual progression on mobile
+                Animated.timing(progressAnim, {
+                    toValue: 0.85,
+                    duration: 6000,
+                    easing: Easing.out(Easing.ease),
+                    useNativeDriver: true,
+                }).start();
+            }
+        }
+    }, [loadProgress, torrentStats, isLoadingActive, progressAnim, showInitialLoad]);
+
+    // Smoothly throb the loading text scale and opacity continuously
+    useEffect(() => {
+        if (!isBuffering && !showInitialLoad) {
+            stremioPulseAnim.setValue(0);
+            return undefined;
+        }
+        const pulse = Animated.loop(
+            Animated.sequence([
+                Animated.timing(stremioPulseAnim, {
+                    toValue: 1,
+                    duration: 1200,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+                Animated.timing(stremioPulseAnim, {
+                    toValue: 0,
+                    duration: 1200,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+            ])
+        );
+        pulse.start();
+        return () => pulse.stop();
+    }, [isBuffering, showInitialLoad, stremioPulseAnim]);
+
+    // Animate controls overlay opacity natively
+    useEffect(() => {
+        Animated.timing(controlsOpacity, {
+            toValue: isControlsVisible && !isLocked ? 1 : 0,
+            duration: 250,
+            useNativeDriver: true,
+        }).start();
+    }, [isControlsVisible, isLocked, controlsOpacity]);
+
+    // Active status/progress polling for local torrent gateway stream
+    useEffect(() => {
+        const session = getGatewaySessionFromUrl(safeUrl);
+        if (!session || (!showInitialLoad && !isBuffering)) {
+            setTorrentStats(null);
+            return undefined;
+        }
+
+        let active = true;
+        let timer = null;
+
+        const pollStatus = async () => {
+            try {
+                const res = await fetch(`${session.origin}/api/status?infoHash=${encodeURIComponent(session.infoHash)}`);
+                if (!active) return;
+                const data = await res.json();
+                if (data && data.status === 'ok') {
+                    setTorrentStats({
+                        progress: data.progress || 0,
+                        downloadSpeed: data.downloadSpeed || 0,
+                        numPeers: data.numPeers || 0,
+                    });
+                    setLoadProgress(Math.round((data.progress || 0) * 100));
+                }
+            } catch (_) {}
+            
+            if (active) {
+                timer = setTimeout(pollStatus, 1500);
+            }
+        };
+
+        pollStatus();
+
+        return () => {
+            active = false;
+            if (timer) clearTimeout(timer);
+        };
+    }, [safeUrl, showInitialLoad, isBuffering]);
+
+    // Shared helper: trigger the initial overlay dismiss animation.
+    // Called from onVlcProgress, onVlcBuffer (rate=100), onVlcLoad, or the
+    // wall-clock fallback timer. Idempotent â€” safe to call multiple times.
+    const dismissInitialOverlay = useCallback(() => {
+        if (overlayDismissedRef.current) return; // already dismissed â€” no-op
+        overlayDismissedRef.current = true;
+        hasReceivedProgressRef.current = true;
+        if (overlayFallbackTimerRef.current) {
+            clearTimeout(overlayFallbackTimerRef.current);
+            overlayFallbackTimerRef.current = null;
+        }
+        // Immediately clear both state flags so that `isLoadingActive` becomes
+        // false RIGHT NOW. Previously showInitialLoad stayed true during a
+        // 650ms animation, which let any interleaved VLC event (onLoad,
+        // onBuffer) keep the overlay visible while audio was already playing.
+        setIsBuffering(false);
+        setShowInitialLoad(false);
+        progressAnim.stopAnimation();
+        overlayOpacity.setValue(0);
+    }, [progressAnim, overlayOpacity]);
+
+    const onVlcLoad = useCallback((meta) => {
+        // FIX[7]: a fast errorâ†’load sequence (e.g. VLC re-probing) must cancel
+        // any pending error debounce so the error card never flashes briefly.
+        cancelErrorDebounce();
+        const durMs = meta?.duration || 0;
+        const dur = durMs / 1000; // VLC always reports duration in milliseconds
+        setDuration(dur);
+        vlcDurationRef.current = dur;
+        const height = meta?.videoHeight || 0;
+        if (height > 0) {
+            setActiveVideoHeight(height);
+            console.log(`[PlayerScreen] Detected video resolution height: ${height}p`);
+        }
+        // Only keep initial loading visible if the overlay hasn't already been
+        // dismissed. Without this guard, a late onLoad (fired after the first
+        // progress tick) would re-enable the spinner while audio is already playing.
+        if (!overlayDismissedRef.current) {
+            setIsBuffering(true);
+            // Start a wall-clock fallback from the moment metadata loads.
+            // VLC's audio decoder often starts outputting frames before the first
+            // onProgress fires. This ensures the overlay clears within 2s of
+            // metadata arrival even if onProgress is delayed.
+            if (!overlayFallbackTimerRef.current) {
+                // TV hardware decoders and slower networks need more time.
+                const loadFallbackMs = Platform.isTV ? 8000 : 2000;
+                overlayFallbackTimerRef.current = setTimeout(() => {
+                    dismissInitialOverlay();
+                }, loadFallbackMs);
+            }
+        }
+        if (startTime && Number.isFinite(Number(startTime)) && Number(startTime) > 0 && dur > 0) {
+            // VLC's seek prop uses a position RATIO (0.0â€“1.0), not milliseconds.
+            setVlcSeek(clamp(Number(startTime) / dur, 0, 1));
+            initialSeekDoneRef.current = true;
+        } else if (savedPosition > 10 && dur > 0) {
+            if (savedPosition < dur - 15) {
+                setVlcSeek(clamp(savedPosition / dur, 0, 1));
+                initialSeekDoneRef.current = true;
+                setCurrentTime(savedPosition);
+                seekPositionRef.current = savedPosition;
+                console.log(`[PlayerScreen] onVlcLoad: Seeked to saved progress ${savedPosition}s`);
+            }
+        }
+        if (meta?.textTracks && Array.isArray(meta.textTracks)) {
+            // Filter out the special -1 "disabled" pseudo-track VLC includes
+            const realTracks = meta.textTracks.filter(t => t && t.id !== -1 && t.id !== undefined);
+            setAvailableTextTracks(realTracks);
+        }
+        if (meta?.audioTracks && Array.isArray(meta.audioTracks)) {
+            const realTracks = meta.audioTracks.filter(t => t && t.id !== undefined);
+            setAvailableAudioTracks(realTracks);
+            setSelectedVlcAudioTrack((current) => {
+                // Keep current if already user-selected manually (not -1)
+                if (current !== -1) return current;
+
+                // Try to auto-select matching track based on preferred settings audioLanguage
+                const preferredLang = settings?.audioLanguage;
+                if (preferredLang && preferredLang !== 'None') {
+                    const targetLang = preferredLang.toLowerCase();
+                    const matched = realTracks.find(t => {
+                        const name = (t.name || '').toLowerCase();
+                        if (name.includes(targetLang)) return true;
+                        if (targetLang === 'english' && (name.includes('eng') || name.includes('en'))) return true;
+                        if (targetLang === 'spanish' && (name.includes('spa') || name.includes('es') || name.includes('esp'))) return true;
+                        if (targetLang === 'french' && (name.includes('fre') || name.includes('fra') || name.includes('fr'))) return true;
+                        if (targetLang === 'german' && (name.includes('ger') || name.includes('deu') || name.includes('de'))) return true;
+                        if (targetLang === 'hindi' && (name.includes('hin') || name.includes('hi'))) return true;
+                        if (targetLang === 'italian' && (name.includes('ita') || name.includes('it'))) return true;
+                        if (targetLang === 'portuguese' && (name.includes('por') || name.includes('pt'))) return true;
+                        if (targetLang === 'russian' && (name.includes('rus') || name.includes('ru'))) return true;
+                        if (targetLang === 'japanese' && (name.includes('jpn') || name.includes('ja'))) return true;
+                        if (targetLang === 'korean' && (name.includes('kor') || name.includes('ko'))) return true;
+                        if (targetLang === 'chinese' && (name.includes('chi') || name.includes('zho') || name.includes('zh'))) return true;
+                        return false;
+                    });
+                    if (matched) return matched.id;
+                }
+
+                // Default/original audio: do not force first track (which disables native auto-play)
+                return -1;
+            });
+        }
+    }, [startTime, cancelErrorDebounce, dismissInitialOverlay, settings]);
+
+
+    const onVlcProgress = useCallback((data) => {
+        // Stream is delivering data â€” cancel any pending error debounce.
+        cancelErrorDebounce();
+        progressTicksRef.current += 1;
+
+        const ctMs = data?.currentTime || 0;
+        const durMs = data?.duration || (vlcDurationRef.current * 1000);
+        // VLC native layer always emits currentTime and duration in milliseconds.
+        const ct = ctMs / 1000;
+        const dur = durMs / 1000;
+
+        if (!initialSeekDoneRef.current && dur > 0) {
+            initialSeekDoneRef.current = true;
+            const initialPosition = startTime && Number(startTime) > 0 ? Number(startTime) : savedPosition;
+            if (initialPosition > 10 && (dur <= 0 || initialPosition < dur - 15)) {
+                const ratio = clamp(initialPosition / dur, 0, 1);
+                setVlcSeek(ratio);
+                setCurrentTime(initialPosition);
+                seekPositionRef.current = initialPosition;
+                console.log(`[PlayerScreen] onVlcProgress: Seeked to saved progress ${initialPosition}s`);
+            }
+        }
+
+        if (isSeekingRef.current) {
+            // VLC is still catching up — once it arrives within 1.5 s of the
+            // target we accept updates again. Also clear on a safety timeout.
+            if (Math.abs(ct - seekTargetRef.current) <= 1.5) {
+                isSeekingRef.current = false;
+                setIsMutedSeeking(false);
+                if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
+            } else {
+                // Stale pre-seek position — discard to keep UI at optimistic value
+                if (dur > 0) { setDuration(dur); vlcDurationRef.current = dur; }
+                return;
+            }
+        }
+
+        if (!overlayDismissedRef.current) {
+            // VLC is delivering data â€” start a wall-clock fallback on the very
+            // first tick so the overlay can't stay stuck if ct never leaves 0.
+            if (progressTicksRef.current === 1 && !overlayFallbackTimerRef.current) {
+                // TV needs more time for the first decoded frame after data arrives.
+                const progressFallbackMs = Platform.isTV ? 10000 : 2500;
+                overlayFallbackTimerRef.current = setTimeout(() => {
+                    dismissInitialOverlay();
+                }, progressFallbackMs);
+            }
+            // Dismiss immediately when ct has advanced OR on first progress tick
+            // (tick >= 1 means VLC's decoder is actively running).
+            if (ct > 0 || progressTicksRef.current >= 1) {
+                dismissInitialOverlay();
+            }
+        } else if (ct > lastProgressTimeRef.current + 0.05) {
+            // Some VLC builds occasionally miss onBuffer(false). If time is
+            // advancing, playback is active, so clear stale buffering UI.
+            setIsBuffering(false);
+            if (pausedSeekBufferTimeoutRef.current) {
+                clearTimeout(pausedSeekBufferTimeoutRef.current);
+                pausedSeekBufferTimeoutRef.current = null;
+            }
+        }
+
+        // Always keep the position ref in sync (used for seeking, saving, etc.)
+        // This must happen every tick regardless of the throttle below.
+        lastProgressTimeRef.current = ct;
+        seekPositionRef.current = ct;
+        if (dur > 0) {
+            vlcDurationRef.current = dur;
+            const isSeries = mediaType === 'series';
+            const hasNextEp = !!nextEpisode;
+            const progressPercent = (ct / dur) * 100;
+            const remainingTime = dur - ct;
+            const shouldShow = isSeries && hasNextEp && (progressPercent >= 95 || remainingTime <= 30);
+            setShowNextEpOverlay(shouldShow);
+        }
+
+        // FIX[8]: if a previous error card was shown but the stream self-recovered
+        // (e.g. HLS reconnected), automatically clear the error so playback
+        // continues without requiring a manual Retry tap.
+        setErrorMsg((prev) => prev ? '' : prev);
+
+        // TV FIX: throttle React state updates to at most once per TV_PROGRESS_THROTTLE_MS.
+        // On TV the JS thread is slower and React reconcile + layout on every VLC progress
+        // tick (4â€“8Ã—/sec) causes the UI to become unresponsive during long playback sessions.
+        // Mobile always updates every tick for a smooth scrubber.
+        //
+        // DRAG FIX: if the user is actively dragging the timeline, do NOT overwrite
+        // currentTime with VLC's reported position â€” this causes the scrubber dot to
+        // snap back to the real playback position mid-drag.
+        const nowMs = Date.now();
+        if (!isDraggingTimelineRef.current) {
+            const shouldUpdate = !Platform.isTV || (nowMs - lastProgressUpdateMsRef.current >= TV_PROGRESS_THROTTLE_MS);
+            if (shouldUpdate) {
+                lastProgressUpdateMsRef.current = nowMs;
+                setCurrentTime(ct);
+                if (dur > 0) { setDuration(dur); }
+            }
+        }
+
+        // Persist continue-watching position. Use setTimeout(0) to yield the JS
+        // event loop so AsyncStorage I/O never blocks the progress callback, which
+        // is critical on TV where memory pressure can make storage writes slow.
+        if (routeId && ct > 5 && (dur <= 0 || ct < dur - 8) && nowMs - lastSavedRef.current > 5000) {
+            lastSavedRef.current = nowMs;
+            setTimeout(() => {
+                void ContinueWatching.saveContinuePosition({
+                    id: routeId, url: safeUrl, title: mediaTitle || cleanTitle(title) || title || 'Video', poster: poster || '', background: finalBackground || '',
+                    position: Math.floor(ct), duration: Math.floor(dur),
+                });
+            }, 0);
+        }
+    }, [routeId, safeUrl, title, poster, cancelErrorDebounce, dismissInitialOverlay]);
+
+    const onVlcBuffer = useCallback((data) => {
+        // VLC sends { bufferRate: float(0-100) } â€” NOT an isBuffering bool.
+        // bufferRate < 100 means still filling the buffer; 100 means ready.
+        const bufferRate = data?.bufferRate ?? 100;
+        const buffering = bufferRate < 100;
+        setLoadProgress(bufferRate);
+
+        // Cancel error watchdog if buffering is complete, OR if we are in the initial loading phase
+        // (to allow slower initial streams to warm up without triggering premature errors).
+        if (!buffering || !hasReceivedProgressRef.current) {
+            cancelErrorDebounce();
+        }
+
+        if (!buffering && pausedSeekBufferTimeoutRef.current) {
+            clearTimeout(pausedSeekBufferTimeoutRef.current);
+            pausedSeekBufferTimeoutRef.current = null;
+        }
+
+        // Once the overlay is dismissed, just relay the real buffering state
+        // for mid-play rebuffer spinners (semi-transparent, not full overlay).
+        if (overlayDismissedRef.current) {
+            setIsBuffering(buffering);
+            return;
+        }
+
+        // Buffer full (rate >= 100): VLC's decoder is about to start (or has
+        // already started) outputting audio/video frames. Dismiss the overlay
+        // NOW â€” waiting for onProgress creates a gap where audio plays but the
+        // loading screen is still visible.
+        if (!buffering) {
+            dismissInitialOverlay();
+            return;
+        }
+
+        // Still in initial load phase with buffer not full â€” keep spinner.
+        setIsBuffering(true);
+    }, [cancelErrorDebounce, dismissInitialOverlay]);
+
+    const onVlcError = useCallback(() => {
+        // Detect if this is a local gateway URL (127.0.0.1:3045).
+        const isGatewayUrl = GATEWAY_URL_PATTERN.test(safeUrl);
+
+        // For gateway streams that haven't delivered any data yet, silently
+        // retry the VLC connection up to 5 times before showing an error card.
+        // This mirrors Stremio's approach: the torrent may still be warming up
+        // (DHT peer discovery, metadata download) â€” a single connection error
+        // immediately after navigation is almost always transient, not fatal.
+        const MAX_AUTO_RETRIES = isGatewayUrl ? 5 : 2;
+        if (isGatewayUrl && !hasReceivedProgressRef.current && autoRetryCountRef.current < MAX_AUTO_RETRIES) {
+            cancelErrorDebounce();
+            
+            // Proactively verify/restart gateway if it went down
+            try {
+                const { verifyAndRestartPolling } = require('../utils/GatewayReady');
+                verifyAndRestartPolling().catch(() => {});
+            } catch (_) {}
+
+            errorDebounceRef.current = setTimeout(() => {
+                errorDebounceRef.current = null;
+                if (!isMountedRef.current) return;
+                autoRetryCountRef.current += 1;
+                console.log(`[PlayerScreen] Auto-retrying VLC stream connection (attempt ${autoRetryCountRef.current}/${MAX_AUTO_RETRIES})`);
+                // Full VLC remount â€” identical to what retryPlayback() does.
+                resetInitialLoadState();
+                lastProgressTimeRef.current = 0;
+                seekPositionRef.current = 0;
+                seekTargetRef.current = 0;
+                isSeekingRef.current = false;
+                setVlcSeek(undefined);
+                if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
+                setIsGatewayError(false);
+                setErrorMsg('');
+                setIsBuffering(true);
+                setIsPlaying(true);
+                setRetryKey((k) => k + 1);
+            }, 5000); // 5 s gives the torrent time to warm up between retries
+            return;
+        }
+
+        // Mid-play/initial errors get scheduled through the watchdog helper
+        startErrorDebounce();
+    }, [safeUrl, cancelErrorDebounce, startErrorDebounce]);
+
+    // FIX[4]: retryPlayback now fully resets all seek/position refs so that
+    // seekBy() always compounds from 0 after a retry, not from the old position.
+    const retryPlayback = useCallback(() => {
+        cancelErrorDebounce();
+        autoRetryCountRef.current = 0; // manual retry resets auto-retry budget
+
+        // Proactively verify/restart gateway if it's down
+        try {
+            const { verifyAndRestartPolling } = require('../utils/GatewayReady');
+            verifyAndRestartPolling().catch(() => {});
+        } catch (_) {}
+
+        resetInitialLoadState();
+        initialSeekDoneRef.current = false;
+        lastProgressTimeRef.current = 0;
+        seekPositionRef.current = 0;
+        seekTargetRef.current = 0;
+        isSeekingRef.current = false;
+        setVlcSeek(undefined); // reset any stale seek ratio from previous session
+        if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
+        setIsGatewayError(false);
+        setErrorMsg('');
+        setIsBuffering(true);
+        setIsPlaying(true);
+        setRetryKey((k) => k + 1);
+    }, [cancelErrorDebounce]);
+
+    useEffect(() => {
+        // Reset initial-frame loading gate when source/track changes.
+        resetInitialLoadState();
+        initialSeekDoneRef.current = false;
+        lastProgressTimeRef.current = 0;
+        seekPositionRef.current = 0;
+        seekTargetRef.current = 0;
+        isSeekingRef.current = false;
+        autoRetryCountRef.current = 0; // new source = fresh auto-retry budget
+        setErrorMsg('');
+        setIsBuffering(true);
+        cancelErrorDebounce();
+    }, [safeUrl, selectedAudioIndex, cancelErrorDebounce]);
+
+    // --- Playback controls -----------------------------------------------------
+
+    const togglePlayPause = useCallback(() => {
+        setIsPlaying((s) => {
+            const next = !s;
+            if (!next) {
+                const pos = seekPositionRef.current;
+                const dur = vlcDurationRef.current;
+                if (routeId && pos > 5) {
+                    if (dur > 0 && pos >= dur * 0.95) {
+                        void ContinueWatching.removeContinueItem(routeId);
+                    } else {
+                        void ContinueWatching.saveContinuePosition({
+                            id: routeId, url: safeUrl, title: mediaTitle || cleanTitle(title) || title || 'Video', poster: poster || '', background: finalBackground || '',
+                            position: Math.floor(pos), duration: Math.floor(dur),
+                        });
+                    }
+                }
+            }
+            return next;
+        });
+        setIsControlsVisible(true);
+    }, [routeId, safeUrl, title, poster, finalBackground, mediaTitle]);
+
+    const seekBy = useCallback((deltaSec) => {
+        const base = seekPositionRef.current;
+        const dur = vlcDurationRef.current;
+        // Only clamp to duration when it is known; otherwise allow uncapped seeking.
+        const target = dur > 0
+            ? clamp(base + deltaSec, 0, Math.max(0, dur - 0.25))
+            : Math.max(0, base + deltaSec);
+        seekPositionRef.current = target;
+        isSeekingRef.current = true;
+        seekTargetRef.current = target;
+        setIsMutedSeeking(true);
+        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+        seekTimeoutRef.current = setTimeout(() => {
+            isSeekingRef.current = false;
+            setIsMutedSeeking(false);
+        }, 2000);
+        seekSeqRef.current += 1;
+
+        // Immediately show buffering UI and start error watchdog
+        setIsBuffering(true);
+        startErrorDebounce();
+
+        // If player is paused, set a safety timeout to clear buffering spinner
+        if (pausedSeekBufferTimeoutRef.current) {
+            clearTimeout(pausedSeekBufferTimeoutRef.current);
+        }
+        if (!isPlaying) {
+            pausedSeekBufferTimeoutRef.current = setTimeout(() => {
+                setIsBuffering(false);
+            }, 3000);
+        }
+
+        // VLC's seek prop requires a RATIO (0.0â€“1.0), not milliseconds.
+        setVlcSeek(dur > 0 ? clamp(target / dur + seekSeqRef.current * 1e-8, 0, 1) : 0);
+        setCurrentTime(target);
+        setIsControlsVisible(true);
+    }, [isPlaying, startErrorDebounce]);
+
+    const seekTo = useCallback((seconds) => {
+        const dur = vlcDurationRef.current;
+        if (dur <= 0) return;
+        const target = clamp(seconds, 0, Math.max(0, dur - 0.25));
+        seekPositionRef.current = target;
+        isSeekingRef.current = true;
+        seekTargetRef.current = target;
+        setIsMutedSeeking(true);
+        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+        seekTimeoutRef.current = setTimeout(() => {
+            isSeekingRef.current = false;
+            setIsMutedSeeking(false);
+        }, 2000);
+        seekSeqRef.current += 1;
+
+        // Immediately show buffering UI and start error watchdog
+        setIsBuffering(true);
+        startErrorDebounce();
+
+        // If player is paused, set a safety timeout to clear buffering spinner
+        if (pausedSeekBufferTimeoutRef.current) {
+            clearTimeout(pausedSeekBufferTimeoutRef.current);
+        }
+        if (!isPlaying) {
+            pausedSeekBufferTimeoutRef.current = setTimeout(() => {
+                setIsBuffering(false);
+            }, 3000);
+        }
+
+        // VLC's seek prop requires a RATIO (0.0â€“1.0), not milliseconds.
+        setVlcSeek(dur > 0 ? clamp(target / dur + seekSeqRef.current * 1e-8, 0, 1) : 0);
+        setCurrentTime(target);
+    }, [isPlaying, startErrorDebounce]);
+
+    const cycleContentFit = useCallback(() => {
+        const next = (CONTENT_FIT_MODES.indexOf(contentFit) + 1) % CONTENT_FIT_MODES.length;
+        setContentFit(CONTENT_FIT_MODES[next]);
+    }, [contentFit]);
+
+    // Double-tap seek
+    // Ref to track the pending single-tap timeout so it can be cancelled
+    // when a second tap arrives (double-tap) â€” prevents the controls from
+    // toggling in the middle of a double-tap seek gesture.
+    const singleTapTimerRef = useRef(null);
+    const handleVideoTap = useCallback((side) => {
+        const now = Date.now();
+        const last = lastTapRef.current;
+        if (last.side === side && (now - last.time) < DOUBLE_TAP_DELAY_MS) {
+            // Cancel pending single-tap toggle â€” this is a double-tap.
+            if (singleTapTimerRef.current) {
+                clearTimeout(singleTapTimerRef.current);
+                singleTapTimerRef.current = null;
+            }
+            const delta = side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S;
+            seekBy(delta);
+            const anim = side === 'left' ? doubleTapLeftAnim : doubleTapRightAnim;
+            anim.setValue(0);
+            Animated.sequence([
+                Animated.timing(anim, { toValue: 1, duration: 180, useNativeDriver: true }),
+                Animated.timing(anim, { toValue: 0, duration: 300, useNativeDriver: true }),
+            ]).start();
+            lastTapRef.current = { side: null, time: 0 };
+        } else {
+            lastTapRef.current = { side, time: now };
+            // Cancel any previously pending single-tap timer before starting a new one.
+            if (singleTapTimerRef.current) {
+                clearTimeout(singleTapTimerRef.current);
+            }
+            singleTapTimerRef.current = setTimeout(() => {
+                singleTapTimerRef.current = null;
+                if (lastTapRef.current.time === now) {
+                    setIsControlsVisible((v) => !v);
+                }
+            }, DOUBLE_TAP_DELAY_MS + 50);
+        }
+    }, [seekBy, doubleTapLeftAnim, doubleTapRightAnim]);
+
+    // Close / back
+    const handleClose = useCallback(() => {
+        if (isClosingRef.current) return;
+        isClosingRef.current = true;
+
+        const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
+        const exitDuration = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+
+        setIsPlaying(false);
+        cancelErrorDebounce();
+        destroyGatewaySession(safeUrl);
+
+        // Animate exit to black, lock back to portrait, and go back
+        setIsExiting(true);
+        Animated.timing(exitOpacity, {
+            toValue: 1,
+            duration: 250,
+            useNativeDriver: true,
+        }).start(async () => {
+            try {
+                if (!Platform.isTV) {
+                    await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+                }
+            } catch (_) {}
+            
+            setTimeout(() => {
+                navigation.goBack();
+            }, 100);
+        });
+
+        // Persist continue-watching state in background so back transition never waits on storage I/O.
+        void (async () => {
+            try {
+                if (exitDuration > 0 && exitPosition >= exitDuration * 0.95) {
+                    await ContinueWatching.removeContinueItem(routeId);
+                } else if (exitPosition > 5) {
+                    await ContinueWatching.saveContinuePosition({
+                        id: routeId, url: safeUrl, title: mediaTitle || cleanTitle(title) || title || 'Video', poster: poster || '', background: finalBackground || '',
+                        position: Math.floor(exitPosition), duration: Math.floor(exitDuration),
+                    });
+                }
+            } catch (_) { }
+        })();
+    }, [safeUrl, routeId, title, poster, currentTime, duration, cancelErrorDebounce, navigation, exitOpacity, finalBackground, mediaTitle]);
+    // Keep ref current so BackHandler always calls the latest version.
+    handleCloseRef.current = handleClose;
+
+    const cleanupAndNavigateToEpisode = useCallback((targetEp) => {
+        if (!targetEp || isClosingRef.current) return;
+        isClosingRef.current = true;
+
+        const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
+        const exitDuration = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+
+        setIsPlaying(false);
+        cancelErrorDebounce();
+        destroyGatewaySession(safeUrl);
+
+        // Animate exit to black, lock back to portrait, and navigate
+        setIsExiting(true);
+        Animated.timing(exitOpacity, {
+            toValue: 1,
+            duration: 250,
+            useNativeDriver: true,
+        }).start(async () => {
+            try {
+                if (!Platform.isTV) {
+                    await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+                }
+            } catch (_) {}
+            
+            setTimeout(() => {
+                navigation.navigate('MainTabs', {
+                    screen: 'Discover',
+                    params: {
+                        screen: 'StreamList',
+                        params: {
+                            meta: meta,
+                            streamType: 'series',
+                            id: meta.id,
+                            season: targetEp.season,
+                            episode: targetEp.episode
+                        }
+                    }
+                });
+            }, 100);
+        });
+
+        // Persist continue-watching state in background so transition never waits on storage I/O.
+        void (async () => {
+            try {
+                if (exitDuration > 0 && exitPosition >= exitDuration * 0.95) {
+                    await ContinueWatching.removeContinueItem(routeId);
+                } else if (exitPosition > 5) {
+                    await ContinueWatching.saveContinuePosition({
+                        id: routeId, url: safeUrl, title: mediaTitle || cleanTitle(title) || title || 'Video', poster: poster || '', background: finalBackground || '',
+                        position: Math.floor(exitPosition), duration: Math.floor(exitDuration),
+                    });
+                }
+            } catch (_) { }
+        })();
+    }, [safeUrl, routeId, title, poster, currentTime, duration, cancelErrorDebounce, navigation, exitOpacity, finalBackground, mediaTitle, meta]);
+
+    const handlePlayNextEpisode = useCallback(() => {
+        cleanupAndNavigateToEpisode(nextEpisode);
+    }, [nextEpisode, cleanupAndNavigateToEpisode]);
+
+    const handlePlayPrevEpisode = useCallback(() => {
+        cleanupAndNavigateToEpisode(prevEpisode);
+    }, [prevEpisode, cleanupAndNavigateToEpisode]);
+
+    // External player
+    const handleExternalPlay = useCallback(async () => {
+        if (!safeUrl) return;
+        setIsExternalLoading(true);
+        setIsPlaying(false);
+        cancelErrorDebounce();
+        destroyGatewaySession(safeUrl);
+        try {
+            let playUrl = safeUrl;
+            try {
+                const parsed = new URL(playUrl);
+                if (LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname)) {
+                    const ip = await Network.getIpAddressAsync();
+                    if (ip && ip !== '0.0.0.0' && ip !== '127.0.0.1') {
+                        parsed.hostname = ip;
+                        playUrl = parsed.toString();
+                    }
+                }
+            } catch (_) { }
+
+            if (Platform.OS === 'android') {
+                let launched = false;
+                try {
+                    await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
+                        data: playUrl, type: 'video/*', flags: 0x10000001,
+                    });
+                    launched = true;
+                } catch (_) { }
+                if (!launched) {
+                    for (const pkg of EXTERNAL_PLAYER_PACKAGES) {
+                        try {
+                            await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
+                                data: playUrl, type: 'video/*', flags: 0x10000001, packageName: pkg,
+                            });
+                            launched = true;
+                            break;
+                        } catch (_) { }
+                    }
+                }
+                if (!launched) {
+                    try { await Linking.openURL(playUrl); launched = true; } catch (_) { }
+                }
+                if (!launched) {
+                    Alert.alert('No Video Player Found', 'Install VLC or MX Player to play this stream.');
+                    return;
+                }
+            } else {
+                const vlcUrl = playUrl.replace(/^https?:/, 'vlc:');
+                try {
+                    const canOpen = await Linking.canOpenURL(vlcUrl);
+                    await Linking.openURL(canOpen ? vlcUrl : playUrl);
+                } catch (_) {
+                    await Linking.openURL(playUrl);
+                }
+            }
+            try {
+                if (!Platform.isTV) {
+                    await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+                }
+            } catch (_) {}
+            navigation.goBack();
+        } catch (err) {
+            Alert.alert('External Player Error', err?.message || 'Could not open in external player.');
+        } finally {
+            setIsExternalLoading(false);
+        }
+    }, [safeUrl, cancelErrorDebounce, navigation]);
+
+    // Audio track selection
+    const selectAudioLang = useCallback((idx) => {
+        setSelectedAudioIndex(idx);
+    }, []);
+
+    // Indicator helper
+    const clearIndicatorLater = useCallback(() => {
+        if (indicatorTimerRef.current) clearTimeout(indicatorTimerRef.current);
+        indicatorTimerRef.current = setTimeout(() => setIndicator(null), INDICATOR_HIDE_MS);
+    }, []);
+
+    // Gesture PanResponder
+    const panResponder = useMemo(() => PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 14 && Math.abs(g.dx) < 20,
+        onPanResponderGrant: (evt) => {
+            isDraggingRef.current = false;
+            const threshold = Dimensions.get('window').width / 2;
+            // Skip brightness controls on Android TV and fall back to volume adjusting on the left side too
+            if (evt.nativeEvent.pageX < threshold && !Platform.isTV) {
+                activeControlRef.current = 'brightness';
+                dragStartValueRef.current = currentBrightnessRef.current;
+            } else {
+                activeControlRef.current = 'volume';
+                dragStartValueRef.current = currentVolumeRef.current;
+            }
+        },
+        onPanResponderMove: (_, g) => {
+            if (Math.abs(g.dy) <= 8) return;
+            isDraggingRef.current = true;
+            const newValue = clamp(dragStartValueRef.current + (-g.dy / 340), 0, 1);
+            if (activeControlRef.current === 'brightness') {
+                if (!brightnessPermissionGranted && !brightnessPermissionAsked) {
+                    setBrightnessPermissionAsked(true);
+                    requestBrightnessPermission().then((r) => {
+                        setBrightnessPermissionGranted(r.granted);
+                        if (!r.granted) { setIndicator({ type: 'brightness-denied', value: 0 }); clearIndicatorLater(); }
+                    }).catch(() => { setIndicator({ type: 'brightness-denied', value: 0 }); clearIndicatorLater(); });
+                } else if (brightnessPermissionGranted) {
+                    currentBrightnessRef.current = newValue;
+                    Brightness.setBrightnessAsync(newValue).catch(() => {});
+                    setIndicator({ type: 'brightness', value: newValue });
+                } else {
+                    setIndicator({ type: 'brightness-denied', value: 0 });
+                }
+            } else {
+                currentVolumeRef.current = newValue;
+                setVolumeState(newValue);
+                setIndicator({ type: 'volume', value: newValue });
+            }
+        },
+        onPanResponderRelease: () => { if (isDraggingRef.current) clearIndicatorLater(); },
+        onPanResponderTerminate: () => { clearIndicatorLater(); },
+    }), [brightnessPermissionGranted, brightnessPermissionAsked, clearIndicatorLater]);
+
+    // --- Timeline touch handlers (raw responder, no PanResponder) ---------------
+    // Using the raw responder system (not PanResponder) avoids the nested-
+    // PanResponder conflict on Android where the parent brightness/volume
+    // PanResponder can steal the gesture from a child PanResponder even when
+    // onPanResponderTerminationRequest returns false.
+    //
+    // All position maths use pageX delta (absolute screen X) rather than
+    // locationX or gestureState.dx â€” both of which report 0 or stale values
+    // on certain Android builds when a parent also has a PanResponder.
+
+    const onTimelineResponderGrant = useCallback((evt) => {
+        setIsControlsVisible(true);
+        const pageX = evt.nativeEvent.pageX;
+        const locX = evt.nativeEvent.locationX;
+        // locationX is reliable in grant (touch-down moment, no movement yet).
+        const startX = clamp(locX, 0, progressWidthRef.current);
+        touchStartPageXRef.current = pageX;
+        touchStartBarXRef.current = startX;
+        dragStartBarXRef.current = startX; // legacy compat
+
+        // Pause playback during drag to prevent stuttering/network strain and desync
+        wasPlayingBeforeDragRef.current = isPlaying;
+        if (isPlaying) {
+            setIsPlaying(false);
+        }
+
+        if (vlcDurationRef.current > 0 && progressWidthRef.current > 0) {
+            const ratio = startX / progressWidthRef.current;
+            const targetSec = vlcDurationRef.current * ratio;
+
+            // Immediately enter drag mode: blocks onVlcProgress from overwriting
+            // currentTime and shows the drag preview tooltip.
+            isDraggingTimelineRef.current = true;
+            dragPreviewPositionRef.current = targetSec;
+            setIsDraggingTimeline(true);
+            setDragPreviewTime(targetSec);
+            setIsMutedSeeking(true);
+
+            // Set isSeekingRef so that even the seek-recovery branch in onVlcProgress
+            // does not restore the old position while the user is dragging.
+            isSeekingRef.current = true;
+            seekTargetRef.current = targetSec;
+            seekPositionRef.current = targetSec;
+            setCurrentTime(targetSec);
+        }
+    }, [isPlaying]);
+
+    const onTimelineResponderMove = useCallback((evt) => {
+        // Compute current bar position from pageX delta â€” always correct.
+        const dx = evt.nativeEvent.pageX - touchStartPageXRef.current;
+        const x = clamp(touchStartBarXRef.current + dx, 0, progressWidthRef.current);
+        if (vlcDurationRef.current > 0 && progressWidthRef.current > 0) {
+            const ratio = x / progressWidthRef.current;
+            const targetSec = vlcDurationRef.current * ratio;
+            seekPositionRef.current = targetSec;
+            dragPreviewPositionRef.current = targetSec;
+            // setCurrentTime is safe because isDraggingTimelineRef.current === true
+            // makes onVlcProgress skip its own setCurrentTime â€” no positional conflict.
+            setCurrentTime(targetSec);
+            setDragPreviewTime(targetSec);
+        }
+    }, []);
+
+    const onTimelineResponderRelease = useCallback((evt) => {
+        const dx = evt.nativeEvent.pageX - touchStartPageXRef.current;
+        const x = clamp(touchStartBarXRef.current + dx, 0, progressWidthRef.current);
+        const w = progressWidthRef.current;
+        const dur = vlcDurationRef.current;
+
+        // Exit drag mode FIRST so the next onVlcProgress tick cannot snap
+        // the scrubber back before seekTo's optimistic setCurrentTime takes effect.
+        isDraggingTimelineRef.current = false;
+        setIsDraggingTimeline(false);
+
+        if (dur > 0 && w > 0) {
+            const targetSec = dur * (x / w);
+            seekTo(targetSec);
+            // Restore playback state if it was playing before drag
+            if (wasPlayingBeforeDragRef.current) {
+                setIsPlaying(true);
+            }
+        } else {
+            // Duration not yet known (very early tap before VLC delivers duration).
+            // Clear seeking guard gracefully so normal progress resumes.
+            isSeekingRef.current = false;
+        }
+        setIsControlsVisible(true);
+    }, [seekTo]);
+
+
+    const currentAudioLabel = availableAudioTracks.length > 0
+        ? (selectedVlcAudioTrack === -1
+            ? 'Default / Original'
+            : (availableAudioTracks.find(t => t.id === selectedVlcAudioTrack)?.name || `Track ${selectedVlcAudioTrack}`))
+        : (audioLanguages[selectedAudioIndex] || 'Default');
+
+    const formatAudioShortcode = (label) => {
+        if (!label) return 'AUD';
+        const lower = label.toLowerCase();
+        if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'HI';
+        if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'ENG';
+        if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'ESP';
+        if (lower.includes('french') || lower === 'fr' || lower === 'fra' || lower === 'fre') return 'FRA';
+        if (lower.includes('german') || lower === 'de' || lower === 'deu' || lower === 'ger') return 'GER';
+        if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'TAM';
+        if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'TEL';
+        if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'KOR';
+        if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'JPN';
+        if (lower.includes('russian') || lower === 'ru' || lower === 'rus') return 'RUS';
+        const cleaned = label.replace(/[^a-zA-Z]/g, '');
+        if (cleaned.length > 0) return cleaned.slice(0, 3).toUpperCase();
+        return 'AUD';
+    };
+
+    const audioLabel = useMemo(() => {
+        return `Audio: ${formatAudioShortcode(currentAudioLabel)}`;
+    }, [currentAudioLabel]);
+
+    const activeQualityLabel = useMemo(() => {
+        const selected = QUALITY_OPTIONS[qualityIndex];
+        if (selected !== 'Auto') return selected;
+        if (activeVideoHeight >= 1080) return '1080p';
+        if (activeVideoHeight >= 720) return '720p';
+        if (activeVideoHeight >= 480) return '480p';
+        if (activeVideoHeight > 0) return `${activeVideoHeight}p`;
+        return 'Auto';
+    }, [qualityIndex, activeVideoHeight]);
+
+    const displayTitle = mediaTitle || cleanTitle(title) || 'Streaming Video';
+    const isLoadingActive = (showInitialLoad || (isBuffering && hasReceivedProgressRef.current) || isSeekingRef.current) && !errorMsg;
+    const isInitialLoading = showInitialLoad && !hasReceivedProgressRef.current;
+
+    // Stable callbacks for BottomMenuRow props so React.memo can actually bail out
+    // on re-renders triggered by currentTime / duration progress ticks.
+    const onFilesOpenCb    = useCallback(() => { setIsControlsVisible(false); setFilesModalOpen(true); }, []);
+    const onSubtitleOpenCb = useCallback(() => { setIsControlsVisible(false); setSubtitleMenuOpen(true); }, []);
+    const onAudioOpenCb    = useCallback(() => { setIsControlsVisible(false); setAudioMenuOpen(true); }, []);
+    const onQualityOpenCb  = useCallback(() => { setIsControlsVisible(false); setQualityMenuOpen(true); }, []);
+    const onSpeedOpenCb    = useCallback(() => { setIsControlsVisible(false); setSettingsOpen(true); }, []);
+    const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
+
+    const subtitleText = (() => {
+        if (torrentStats) {
+            const speed = formatBytes(torrentStats.downloadSpeed) + '/s';
+            const peers = torrentStats.numPeers;
+            return `Buffering... (${speed}, ${peers} peer${peers !== 1 ? 's' : ''})`;
+        }
+        if (loadProgress > 0) {
+            return 'Buffering...';
+        }
+        return '';
+    })();
+
+
+    // No URL guard
+    if (!url) {
+        return (
+            <View style={styles.container}>
+                <View style={styles.loadingOverlay}>
+                    <View style={styles.errorCard}>
+                        <Ionicons name="warning-outline" size={42} color="#ff6b6b" />
+                        <Text style={styles.errorTitle}>No stream URL</Text>
+                        <Text style={styles.errorText}>The stream source did not provide a valid URL.</Text>
+                        <TouchableOpacity style={styles.retryButton} onPress={handleClose}>
+                            <Ionicons name="arrow-back" size={16} color="#001019" />
+                            <Text style={styles.retryLabel}>Go Back</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </View>
+        );
+    }
+
+    // VLC not installed guard
+    if (!VlcPlayer) {
+        return (
+            <View style={styles.container}>
+                <View style={styles.loadingOverlay}>
+                    <View style={styles.errorCard}>
+                        <Ionicons name="warning-outline" size={42} color="#ff6b6b" />
+                        <Text style={styles.errorTitle}>Player unavailable</Text>
+                        <Text style={styles.errorText}>react-native-vlc-media-player is not installed.</Text>
+                        <TouchableOpacity style={styles.retryButton} onPress={handleClose}>
+                            <Ionicons name="arrow-back" size={16} color="#001019" />
+                            <Text style={styles.retryLabel}>Go Back</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </View>
+        );
+    }
+
+    // Resolve audio URL for selected track
+    const audioUrl = (() => {
+        if (!languageUrls) return safeUrl;
+        if (Array.isArray(languageUrls)) return languageUrls[selectedAudioIndex] || safeUrl;
+        return languageUrls[audioLanguages[selectedAudioIndex]] || safeUrl;
+    })();
+
+    return (
+        <View style={styles.container}>
+            {/* Video surface â€” style changes based on contentFit */}
+            <View style={[
+                styles.videoWrap,
+                contentFit === 'cover' && styles.videoWrapCover,
+                contentFit === 'fill' && styles.videoWrapFill,
+            ]} pointerEvents="none">
+                {isReadyToPlay && (
+                    <VlcPlayer
+                        key={audioUrl + '::' + retryKey}
+                        source={{
+                            uri: audioUrl,
+                            // isNetwork:true â†’ LibVLC uses Uri constructor (required for HTTP streams).
+                            // Without this the native layer falls back to the file-path Media constructor
+                            // which silently fails on all http/https URLs.
+                            isNetwork: true,
+                            initType: 2,
+                            initOptions: Platform.isTV ? [
+                                // TV: skip the NDK mediacodec path â€” it is often blocklisted on
+                                // Android TV devices and causes VLC to stall silently in decoder
+                                // init, never firing onProgress. Use the JNI path + avcodec SW
+                                // fallback which is universally available on TV SoCs.
+                                '--codec=mediacodec_jni,avcodec,all',
+                                // Lower caching on TV so the first progress/buffer events fire
+                                // within 1.5 s even on slow TV network stacks. The platform has
+                                // less RAM than mobile so we also keep file/live caching leaner.
+                                '--network-caching=1500',
+                                '--live-caching=1500',
+                                '--file-caching=1000',
+                                '--http-reconnect',
+                                '--clock-jitter=0',
+                                '--drop-late-frames',
+                                '--skip-frames',
+                                '--http-user-agent=Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+                                // VLC off-by-one guard: real last option is always dropped.
+                                '--verbose=-1',
+                            ] : [
+                                '--codec=mediacodec_ndk,mediacodec_jni,all',
+                                '--network-caching=3000',
+                                '--live-caching=3000',
+                                '--file-caching=2000',
+                                '--http-reconnect',
+                                '--clock-jitter=0',
+                                '--drop-late-frames',
+                                '--skip-frames',
+                                '--http-user-agent=Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+                                // Extra trailing item intentionally kept: the VLC library has an
+                                // off-by-one bug (loops size-1 times) so the real last option
+                                // is always dropped.  This placeholder ensures all real options
+                                // are applied without modifying the library source.
+                                '--verbose=-1',
+                            ],
+                        }}
+                        style={styles.video}
+                        paused={!isPlaying}
+                        volume={Math.round(clamp(volume, 0, 1) * 200)}
+                        muted={muted || isMutedSeeking}
+                        seek={vlcSeek}
+                        rate={SPEED_OPTIONS[speedIndex]}
+                        textTrack={selectedTextTrack}
+                        audioTrack={availableAudioTracks.length > 0 && selectedVlcAudioTrack !== -1 ? selectedVlcAudioTrack : undefined}
+                        autoplay
+                        resizeMode={contentFit === 'fill' ? 'fill' : contentFit}
+                        onLoad={onVlcLoad}
+                        onProgress={onVlcProgress}
+                        onBuffering={onVlcBuffer}
+                        onEnd={() => { setIsPlaying(false); setIsControlsVisible(true); }}
+                        onError={onVlcError}
+                    />
+                )}
+            </View>
+
+            {/* Full-screen interactive overlay */}
+            <View
+                style={[StyleSheet.absoluteFill, styles.controlsOverlay]}
+                collapsable={false}
+                {...panResponder.panHandlers}
+            >
+                {/* Tap zones â€” ALWAYS active (pointerEvents='auto') so single-tap
+                    can both show AND hide controls.  Rendered FIRST = lowest z-order
+                    so control buttons (play, timeline, top bar) render on top and
+                    naturally intercept their own taps. Taps on empty/scrim area
+                    fall through to these zones. */}
+                <View
+                    style={[StyleSheet.absoluteFill, { flexDirection: 'row' }]}
+                    pointerEvents={isLocked ? 'none' : 'auto'}
+                >
+                    <Pressable style={{ flex: 1 }} onPress={() => handleVideoTap('left')} />
+                    <Pressable style={{ flex: 1 }} onPress={() => handleVideoTap('right')} />
+                </View>
+
+                {/* Double-tap ripple left */}
+                <Animated.View 
+                    pointerEvents="none"
+                    style={[styles.doubleTapRipple, styles.doubleTapLeft, {
+                        opacity: doubleTapLeftAnim,
+                        transform: [{ scale: doubleTapLeftAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1.3] }) }],
+                    }]}
+                >
+                    <Ionicons name="play-back" size={32} color="#fff" />
+                    <Text style={styles.doubleTapLabel}>-10s</Text>
+                </Animated.View>
+
+                {/* Double-tap ripple right */}
+                <Animated.View 
+                    pointerEvents="none"
+                    style={[styles.doubleTapRipple, styles.doubleTapRight, {
+                        opacity: doubleTapRightAnim,
+                        transform: [{ scale: doubleTapRightAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1.3] }) }],
+                    }]}
+                >
+                    <Ionicons name="play-forward" size={32} color="#fff" />
+                    <Text style={styles.doubleTapLabel}>+10s</Text>
+                </Animated.View>
+
+                {/* Brightness/volume indicator */}
+                {indicator && (
+                    <View style={styles.indicatorContainer} pointerEvents="none">
+                        {indicator.type === 'brightness-denied' ? (
+                            <>
+                                <Ionicons name="lock-closed" size={24} color="#ff6b6b" />
+                                <Text style={styles.indicatorText}>Brightness permission required</Text>
+                            </>
+                        ) : (
+                            <>
+                                <Ionicons name={indicator.type === 'brightness' ? 'sunny' : 'volume-high'} size={24} color="#fff" />
+                                <View style={styles.indicatorBar}>
+                                    <View style={[styles.indicatorFill, { width: (indicator.value * 100) + '%' }]} />
+                                </View>
+                            </>
+                        )}
+                    </View>
+                )}
+
+                {/* Lock overlay */}
+                {isLocked && (
+                    <TouchableOpacity style={styles.lockOverlay} onPress={() => setIsLocked(false)} activeOpacity={0.85}>
+                        <View style={styles.lockBadge}>
+                            <Ionicons name="lock-closed" size={20} color="#A78BFA" />
+                            <Text style={styles.lockBadgeText}>Tap to unlock</Text>
+                        </View>
+                    </TouchableOpacity>
+                )}
+
+                {/* Controls */}
+                <Animated.View
+                    pointerEvents={(!isInitialLoading && isControlsVisible && !isLocked) ? 'box-none' : 'none'}
+                    style={[
+                        StyleSheet.absoluteFillObject,
+                        {
+                            opacity: isInitialLoading ? 0 : controlsOpacity,
+                            zIndex: 10
+                        }
+                    ]}
+                >
+                        {/* Scrim */}
+                        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(0,0,0,0.25)' }]} pointerEvents="none" />
+
+                        {/* Top bar (Immersive full-bleed gradient) */}
+                        <LinearGradient
+                            colors={['rgba(0,0,0,0.85)', 'rgba(0,0,0,0.3)', 'transparent']}
+                            pointerEvents="box-none"
+                            style={[styles.topBar, {
+                                paddingTop: Math.max(16, insets.top),
+                                paddingLeft: Math.max(24, insets.left),
+                                paddingRight: Math.max(24, insets.right),
+                            }]}
+                        >
+                            <View style={styles.topLeft}>
+                                <TouchableOpacity
+                                    style={styles.headerBtn}
+                                    onPress={handleClose}
+                                    hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                >
+                                    <Ionicons name="chevron-back" size={28} color="#fff" />
+                                </TouchableOpacity>
+                                <View style={styles.titleWrap}>
+                                    <Text style={styles.title} numberOfLines={1}>{displayTitle}</Text>
+                                    <Text style={styles.titleMeta} numberOfLines={1}>
+                                        {activeQualityLabel + ' | ' + SPEED_OPTIONS[speedIndex] + 'x | ' + currentAudioLabel}
+                                    </Text>
+                                </View>
+                            </View>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                <TouchableOpacity
+                                    style={styles.headerBtn}
+                                    onPress={() => { setIsLocked(true); setIsControlsVisible(false); }}
+                                    hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                >
+                                    <Ionicons name="lock-open-outline" size={20} color="#fff" />
+                                </TouchableOpacity>
+                                {!Platform.isTV && (
+                                    <TouchableOpacity
+                                        style={styles.headerBtn}
+                                        onPress={() => ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE)}
+                                        hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                    >
+                                        <Ionicons name="sync-outline" size={20} color="#fff" />
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        </LinearGradient>
+
+                        {/* Center play/pause button â€” hidden while buffering so
+                            the loading spinner is unobstructed */}
+                        {!isBuffering && (
+                            <View style={styles.centerControls} pointerEvents="box-none">
+                                {prevEpisode && (
+                                    <TouchableOpacity
+                                        style={styles.centerBtnSecondary}
+                                        onPress={handlePlayPrevEpisode}
+                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <Ionicons name="play-skip-back" size={28} color="#fff" style={{ marginRight: 2 }} />
+                                    </TouchableOpacity>
+                                )}
+
+                                <TouchableOpacity
+                                    style={styles.centerBtnPrimary}
+                                    onPress={togglePlayPause}
+                                    hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                    activeOpacity={0.7}
+                                >
+                                    <Ionicons name={isPlaying ? 'pause' : 'play'} size={58} color="#fff" style={isPlaying ? undefined : { marginLeft: 6 }} />
+                                </TouchableOpacity>
+
+                                {nextEpisode && (
+                                    <TouchableOpacity
+                                        style={styles.centerBtnSecondary}
+                                        onPress={handlePlayNextEpisode}
+                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <Ionicons name="play-skip-forward" size={28} color="#fff" style={{ marginLeft: 2 }} />
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        )}
+
+                        {/* Bottom dock (Immersive full-bleed gradient) */}
+                        <LinearGradient
+                            colors={['transparent', 'rgba(0,0,0,0.4)', 'rgba(0,0,0,0.85)']}
+                            pointerEvents="box-none"
+                            style={[styles.bottomDock, {
+                                paddingBottom: Math.max(16, insets.bottom),
+                                paddingLeft: Math.max(24, insets.left),
+                                paddingRight: Math.max(24, insets.right),
+                            }]}
+                        >
+                            <View style={styles.trackRow}>
+                                {/* Left time display â€” shows drag preview time while scrubbing */}
+                                <Text style={[styles.timeText, isDraggingTimeline && styles.timeTextDragging]}>
+                                    {formatTime(isDraggingTimeline ? dragPreviewTime : currentTime)}
+                                </Text>
+                                <View style={styles.trackCenter}>
+                                    {/* Large 44px touch area â€” handles both tap-to-seek and
+                                        drag-to-scrub via a dedicated raw responder that refuses
+                                        termination so the parent brightness/volume gesture
+                                        cannot steal a horizontal scrub. */}
+                                    <View
+                                        focusable={Platform.isTV}
+                                        ref={(r) => {
+                                            progressBarRef.current = r;
+                                            if (r) {
+                                                const handle = findNodeHandle(r);
+                                                if (handle) {
+                                                    r.setNativeProps({
+                                                        nextFocusLeft: handle,
+                                                        nextFocusRight: handle,
+                                                    });
+                                                }
+                                            }
+                                        }}
+                                        hasTVPreferredFocus={Platform.isTV && isControlsVisible}
+                                        onFocus={() => setIsProgressBarFocused(true)}
+                                        onBlur={() => setIsProgressBarFocused(false)}
+                                        style={[styles.progressHitArea, isDraggingTimeline && styles.progressHitAreaDragging]}
+                                        onLayout={(e) => {
+                                            progressWidthRef.current = e.nativeEvent.layout.width;
+                                            setProgressWidth(e.nativeEvent.layout.width);
+                                        }}
+                                        // Raw responder system â€” no nested PanResponder conflict.
+                                        // Capture phase claim ensures we beat the parent PanResponder.
+                                        onStartShouldSetResponder={() => true}
+                                        onStartShouldSetResponderCapture={() => true}
+                                        onMoveShouldSetResponder={() => true}
+                                        onMoveShouldSetResponderCapture={() => true}
+                                        onResponderTerminationRequest={() => false}
+                                        onResponderGrant={onTimelineResponderGrant}
+                                        onResponderMove={onTimelineResponderMove}
+                                        onResponderRelease={onTimelineResponderRelease}
+                                        onResponderTerminate={onTimelineResponderRelease}
+                                    >
+                                        {/* pointerEvents="none" on the track means all touches
+                                            fall through to progressHitArea, keeping locationX
+                                            always relative to the hit area (never to a child). */}
+                                        <View
+                                            style={[
+                                                styles.progressTrack,
+                                                isProgressBarFocused && styles.progressTrackFocused,
+                                                isDraggingTimeline && styles.progressTrackDragging,
+                                            ]}
+                                            pointerEvents="none"
+                                        >
+                                            <View style={[styles.progressFill, { width: (progressRatio * 100) + '%' }]} />
+                                        </View>
+                                        {/* Dot rendered as sibling of the track so Android
+                                            never clips it inside the track bounds. */}
+                                        <View
+                                            style={[
+                                                styles.progressDot,
+                                                isProgressBarFocused && styles.progressDotFocused,
+                                                isDraggingTimeline && styles.progressDotDragging,
+                                                {
+                                                    left: progressWidth > 0
+                                                        ? clamp(
+                                                            progressWidth * progressRatio - (isDraggingTimeline ? 14 : isProgressBarFocused ? 12 : 8),
+                                                            0,
+                                                            progressWidth - (isDraggingTimeline ? 28 : isProgressBarFocused ? 24 : 16)
+                                                        )
+                                                        : 0,
+                                                }
+                                            ]}
+                                            pointerEvents="none"
+                                        >
+                                            {/* Floating time bubble above the scrubber dot â€” visible during drag */}
+                                            {isDraggingTimeline && (
+                                                <View style={styles.scrubTimeBubble} pointerEvents="none">
+                                                    <Text style={styles.scrubTimeBubbleText}>{formatTime(dragPreviewTime)}</Text>
+                                                </View>
+                                            )}
+                                        </View>
+                                    </View>
+                                </View>
+                                <Text style={styles.timeText}>{formatTime(duration)}</Text>
+                            </View>
+
+
+                            <BottomMenuRow
+                                torrentFilesCount={torrentFiles.length}
+                                selectedTextTrack={selectedTextTrack}
+                                availableTextTracks={availableTextTracks}
+                                qualityIndex={qualityIndex}
+                                speedIndex={speedIndex}
+                                contentFit={contentFit}
+                                muted={muted}
+                                isExternalLoading={isExternalLoading}
+                                currentFileIdx={currentFileIdx}
+                                onFilesOpen={onFilesOpenCb}
+                                onSubtitleOpen={onSubtitleOpenCb}
+                                onAudioOpen={onAudioOpenCb}
+                                onQualityOpen={onQualityOpenCb}
+                                onSpeedOpen={onSpeedOpenCb}
+                                onCycleContentFit={cycleContentFit}
+                                onToggleMute={onToggleMuteCb}
+                                onExternalPlay={handleExternalPlay}
+                                audioLabel={audioLabel}
+                                activeQualityLabel={activeQualityLabel}
+                            />
+                        </LinearGradient>
+                </Animated.View>
+
+                {/* Stremio-style Loading/Buffering Screen */}
+                {isLoadingActive && (
+                    <Animated.View 
+                        style={[
+                            styles.stremioLoaderContainer, 
+                            showInitialLoad ? { backgroundColor: '#0c0c12' } : { backgroundColor: 'rgba(12, 12, 18, 0.9)' },
+                            showInitialLoad ? { opacity: overlayOpacity } : { opacity: 1 }
+                        ]} 
+                        pointerEvents={isInitialLoading ? 'auto' : 'none'}
+                    >
+                        {/* Full-screen Background Banner */}
+                        {finalBackground ? (
+                            <>
+                                <Image
+                                    source={{ uri: finalBackground }}
+                                    style={StyleSheet.absoluteFillObject}
+                                    contentFit="cover"
+                                />
+                                <View style={[
+                                    StyleSheet.absoluteFillObject,
+                                    { backgroundColor: 'rgba(0, 0, 0, 0.72)' }
+                                ]} />
+                            </>
+                        ) : null}
+
+                        {/* Dedicated Top-Left Back Button for Loading Screen */}
+                        {isInitialLoading && (
+                            <TouchableOpacity
+                                style={[
+                                    styles.loadingBackButton,
+                                    {
+                                        top: Math.max(16, insets.top),
+                                        left: Math.max(24, insets.left),
+                                    }
+                                ]}
+                                onPress={handleClose}
+                                activeOpacity={0.7}
+                                hitSlop={{ top: 15, left: 15, right: 15, bottom: 15 }}
+                            >
+                                <Ionicons name="chevron-back" size={28} color="#fff" />
+                            </TouchableOpacity>
+                        )}
+
+                        <Animated.View style={[
+                            { alignItems: 'center', justifyContent: 'center' },
+                            {
+                                transform: [{
+                                    scale: stremioPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.98, 1.02] })
+                                }],
+                                opacity: stremioPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1.0] })
+                            }
+                        ]}>
+                            {/* Movie/Series Fancy Title Logo or Text Progress Fallback */}
+                            {logoUrl && !logoError ? (
+                                <View style={{ position: 'relative', width: Math.min(300, containerWidth * 0.8), height: 80, alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
+                                    {/* Muted background logo */}
+                                    <Image
+                                        source={{ uri: logoUrl }}
+                                        style={{ width: '100%', height: '100%', opacity: 0.22, tintColor: 'rgba(255,255,255,0.7)' }}
+                                        contentFit="contain"
+                                        onError={() => setLogoError(true)}
+                                    />
+                                    {/* Filled progress logo: masked with translateX clipping */}
+                                    <Animated.View style={{
+                                        position: 'absolute',
+                                        left: 0,
+                                        top: 0,
+                                        width: Math.min(300, containerWidth * 0.8),
+                                        height: 80,
+                                        overflow: 'hidden',
+                                        transform: [{
+                                            translateX: progressAnim.interpolate({
+                                                inputRange: [0, 1],
+                                                outputRange: [-Math.min(300, containerWidth * 0.8), 0],
+                                            })
+                                        }]
+                                    }}>
+                                        <Animated.View style={{
+                                            width: Math.min(300, containerWidth * 0.8),
+                                            height: 80,
+                                            transform: [{
+                                                translateX: progressAnim.interpolate({
+                                                    inputRange: [0, 1],
+                                                    outputRange: [Math.min(300, containerWidth * 0.8), 0],
+                                                })
+                                            }]
+                                        }}>
+                                            <Image
+                                                source={{ uri: logoUrl }}
+                                                style={{ width: '100%', height: '100%', tintColor: '#A78BFA' }}
+                                                contentFit="contain"
+                                            />
+                                        </Animated.View>
+                                    </Animated.View>
+                                </View>
+                            ) : (
+                                <View style={[styles.stremioTextProgressContainer, { width: containerWidth }]}>
+                                    {/* Muted background text */}
+                                    <Text style={styles.stremioLoadTitleBase} numberOfLines={1}>
+                                        {displayTitle}
+                                    </Text>
+                                    {/* Filled foreground text */}
+                                    <Animated.View style={[
+                                        styles.stremioLoadTitleFillContainer,
+                                        {
+                                            width: containerWidth,
+                                            transform: [{
+                                                translateX: progressAnim.interpolate({
+                                                    inputRange: [0, 1],
+                                                    outputRange: [-containerWidth, 0],
+                                                })
+                                            }]
+                                        }
+                                    ]}>
+                                        <Animated.Text style={[
+                                            styles.stremioLoadTitleFill,
+                                            {
+                                                width: containerWidth,
+                                                transform: [{
+                                                    translateX: progressAnim.interpolate({
+                                                        inputRange: [0, 1],
+                                                        outputRange: [containerWidth, 0],
+                                                    })
+                                                }]
+                                            }
+                                        ]} numberOfLines={1}>
+                                            {displayTitle}
+                                        </Animated.Text>
+                                    </Animated.View>
+                                </View>
+                            )}
+
+                            {/* Buffering Status/Details */}
+                            <View style={styles.stremioStatusContainer}>
+                                <Text style={styles.stremioStatusText}>
+                                    {subtitleText}
+                                </Text>
+                            </View>
+                        </Animated.View>
+                    </Animated.View>
+                )}
+
+                {/* Next Episode Overlay Button */}
+                {showNextEpOverlay && !isLocked && (
+                    <TouchableOpacity
+                        style={[styles.nextEpisodeOverlayBtn, { bottom: isControlsVisible ? 90 : 30 }]}
+                        activeOpacity={0.8}
+                        onPress={handlePlayNextEpisode}
+                    >
+                        <Text style={styles.nextEpisodeOverlayText}>Next Episode</Text>
+                        <Ionicons name="play-skip-forward-circle" size={20} color="#fff" />
+                    </TouchableOpacity>
+                )}
+
+                {/* Error card */}
+                {!!errorMsg && (
+                    <View style={[styles.loadingOverlay, { elevation: 20 }]} pointerEvents="box-none">
+                        <View style={styles.errorCard}>
+                            <Ionicons name={isGatewayError ? 'server-outline' : 'warning-outline'} size={42} color="#ff6b6b" />
+                            <Text style={styles.errorTitle}>{isGatewayError ? 'Gateway Unavailable' : 'Playback Error'}</Text>
+                            <Text style={styles.errorText}>{errorMsg}</Text>
+                            {isGatewayError ? (
+                                // Gateway error â€” show Settings shortcut, skip external player button
+                                <TouchableOpacity
+                                    style={[styles.retryButton, { backgroundColor: '#A78BFA', marginTop: 12 }]}
+                                    onPress={() => {
+                                        handleClose();
+                                        setTimeout(() => navigation.navigate('Settings'), 80);
+                                    }}
+                                >
+                                    <Ionicons name="settings-outline" size={16} color="#001019" />
+                                    <Text style={styles.retryLabel}>Configure Debrid in Settings</Text>
+                                </TouchableOpacity>
+                            ) : (
+                                <TouchableOpacity
+                                    style={[styles.retryButton, { backgroundColor: '#A78BFA', marginTop: 12 }]}
+                                    onPress={handleExternalPlay}
+                                    disabled={isExternalLoading}
+                                >
+                                    {isExternalLoading
+                                        ? <><ActivityIndicator size="small" color="#001019" /><Text style={styles.retryLabel}>Opening...</Text></>
+                                        : <><Ionicons name="open-outline" size={16} color="#001019" /><Text style={styles.retryLabel}>Open in External Player</Text></>
+                                    }
+                                </TouchableOpacity>
+                            )}
+                            <TouchableOpacity style={[styles.retryButton, { marginTop: 10 }]} onPress={retryPlayback}>
+                                <Ionicons name="refresh" size={16} color="#001019" />
+                                <Text style={styles.retryLabel}>Retry</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={[styles.retryButton, { marginTop: 10 }]} onPress={handleClose}>
+                                <Ionicons name="arrow-back" size={16} color="#001019" />
+                                <Text style={styles.retryLabel}>Go Back</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                )}
+            </View>
+
+            {/* Quality Modal */}
+            <Modal visible={qualityMenuOpen} transparent animationType="fade" onRequestClose={() => setQualityMenuOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setQualityMenuOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Select Quality</Text>
+                        <Text style={styles.modalDescription}>
+                            Select a video streaming quality. Higher options require more network bandwidth.
+                        </Text>
+                        <ScrollView style={{ maxHeight: 300, marginTop: 12 }} keyboardShouldPersistTaps="handled">
+                            {QUALITY_OPTIONS.map((q, idx) => {
+                                const isActive = idx === qualityIndex;
+                                return (
+                                    <TouchableOpacity
+                                        key={q}
+                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                        onPress={() => { setQualityIndex(idx); setQualityMenuOpen(false); }}
+                                    >
+                                        <Ionicons
+                                            name="stats-chart-outline"
+                                            size={18}
+                                            color={isActive ? '#A78BFA' : '#fff'}
+                                        />
+                                        <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]}>
+                                            {q}
+                                        </Text>
+                                        {isActive && (
+                                            <Ionicons name="checkmark-circle" size={18} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                        )}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Playback Speed Modal */}
+            <Modal visible={settingsOpen} transparent animationType="fade" onRequestClose={() => setSettingsOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setSettingsOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Playback Speed</Text>
+                        <Text style={styles.modalDescription}>
+                            Adjust the playback speed of the video.
+                        </Text>
+                        <ScrollView style={{ maxHeight: 300, marginTop: 12 }} keyboardShouldPersistTaps="handled">
+                            {SPEED_OPTIONS.map((speed, idx) => {
+                                const isActive = idx === speedIndex;
+                                return (
+                                    <TouchableOpacity
+                                        key={String(speed)}
+                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                        onPress={() => { setSpeedIndex(idx); setSettingsOpen(false); }}
+                                    >
+                                        <Ionicons
+                                            name="speedometer-outline"
+                                            size={18}
+                                            color={isActive ? '#A78BFA' : '#fff'}
+                                        />
+                                        <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]}>
+                                            {speed + 'x'}
+                                        </Text>
+                                        {isActive && (
+                                            <Ionicons name="checkmark-circle" size={18} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                        )}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Audio Tracks Modal */}
+            <Modal visible={audioMenuOpen} transparent animationType="fade" onRequestClose={() => setAudioMenuOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setAudioMenuOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Audio Tracks</Text>
+                        <Text style={styles.modalDescription}>
+                            {availableAudioTracks.length > 0
+                                ? 'Select an embedded audio track from the video stream.'
+                                : 'Select a different audio language or dubbed track.'}
+                        </Text>
+                        <ScrollView style={{ maxHeight: 300, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                            {availableAudioTracks.length > 0 ? (
+                                <>
+                                    <TouchableOpacity
+                                        key="vlc-audio-track-default"
+                                        style={[styles.trackButton, selectedVlcAudioTrack === -1 && styles.trackButtonActive]}
+                                        onPress={() => { setSelectedVlcAudioTrack(-1); setAudioMenuOpen(false); }}
+                                    >
+                                        <Ionicons
+                                            name={selectedVlcAudioTrack === -1 ? 'musical-notes' : 'volume-medium-outline'}
+                                            size={20}
+                                            color={selectedVlcAudioTrack === -1 ? '#A78BFA' : '#fff'}
+                                        />
+                                        <Text style={[styles.trackButtonText, selectedVlcAudioTrack === -1 && styles.trackButtonTextActive]}>
+                                            Default / Original Audio
+                                        </Text>
+                                        {selectedVlcAudioTrack === -1 && (
+                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                        )}
+                                    </TouchableOpacity>
+                                    {availableAudioTracks.map((track) => {
+                                        const isActive = track.id === selectedVlcAudioTrack;
+                                        return (
+                                            <TouchableOpacity
+                                                key={'vlc-audio-track-' + track.id}
+                                                style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                                onPress={() => { setSelectedVlcAudioTrack(track.id); setAudioMenuOpen(false); }}
+                                            >
+                                                <Ionicons
+                                                    name={isActive ? 'musical-notes' : 'volume-medium-outline'}
+                                                    size={20}
+                                                    color={isActive ? '#A78BFA' : '#fff'}
+                                                />
+                                                <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]}>
+                                                    {track.name || `Audio Track ${track.id}`}
+                                                </Text>
+                                                {isActive && (
+                                                    <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                                )}
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </>
+                            ) : (
+                                audioLanguages.map((lang, idx) => (
+                                    <TouchableOpacity
+                                        key={'lang-' + lang + '-' + idx}
+                                        style={[styles.trackButton, idx === selectedAudioIndex && styles.trackButtonActive]}
+                                        onPress={() => { selectAudioLang(idx); setAudioMenuOpen(false); }}
+                                    >
+                                        <Ionicons
+                                            name={idx === selectedAudioIndex ? 'musical-notes' : 'volume-medium-outline'}
+                                            size={20}
+                                            color={idx === selectedAudioIndex ? '#A78BFA' : '#fff'}
+                                        />
+                                        <Text style={[styles.trackButtonText, idx === selectedAudioIndex && styles.trackButtonTextActive]}>
+                                            {lang}
+                                        </Text>
+                                        {idx === selectedAudioIndex && (
+                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                        )}
+                                    </TouchableOpacity>
+                                ))
+                            )}
+                        </ScrollView>
+                        <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setAudioMenuOpen(false)}>
+                            <Text style={styles.closeSettingsText}>Done</Text>
+                        </TouchableOpacity>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Files Modal */}
+            <Modal visible={filesModalOpen} transparent animationType="fade" onRequestClose={() => setFilesModalOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setFilesModalOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Torrent Files ({torrentFiles.length})</Text>
+                        <ScrollView style={{ maxHeight: 300, marginTop: 10 }} keyboardShouldPersistTaps="handled">
+                            {torrentFiles.map((file, idx) => {
+                                const isActive = idx === currentFileIdx;
+                                return (
+                                    <TouchableOpacity
+                                        key={'file-' + idx}
+                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                        onPress={() => selectFile(idx)}
+                                    >
+                                        <Ionicons
+                                            name={isActive ? 'play-circle' : 'document-outline'}
+                                            size={20}
+                                            color={isActive ? '#A78BFA' : '#fff'}
+                                        />
+                                        <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
+                                            <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]} numberOfLines={2}>
+                                                {file.name}
+                                            </Text>
+                                            <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]}>
+                                                {formatBytes(file.length)}
+                                            </Text>
+                                        </View>
+                                        {isActive && (
+                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                        )}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                        <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setFilesModalOpen(false)}>
+                            <Text style={styles.closeSettingsText}>Close</Text>
+                        </TouchableOpacity>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Subtitles Modal */}
+            <Modal visible={subtitleMenuOpen} transparent animationType="fade" onRequestClose={() => setSubtitleMenuOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setSubtitleMenuOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Embedded Subtitles</Text>
+                        <Text style={styles.modalDescription}>
+                            Select an embedded subtitle track from the video file.
+                        </Text>
+                        <ScrollView style={{ maxHeight: 300, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                            <TouchableOpacity
+                                style={[styles.trackButton, selectedTextTrack === -1 && styles.trackButtonActive]}
+                                onPress={() => { setSelectedTextTrack(-1); setSubtitleMenuOpen(false); }}
+                            >
+                                <Ionicons
+                                    name={selectedTextTrack === -1 ? 'chatbubble' : 'chatbubble-outline'}
+                                    size={20}
+                                    color={selectedTextTrack === -1 ? '#A78BFA' : '#fff'}
+                                />
+                                <Text style={[styles.trackButtonText, selectedTextTrack === -1 && styles.trackButtonTextActive]}>
+                                    Disable Subtitles
+                                </Text>
+                                {selectedTextTrack === -1 && (
+                                    <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                )}
+                            </TouchableOpacity>
+
+                            {availableTextTracks.length === 0 ? (
+                                <Text style={styles.noTracksText}>No embedded subtitles detected.</Text>
+                            ) : (
+                                availableTextTracks.map((track) => {
+                                    if (track.id === -1) return null;
+                                    const trackId = typeof track.id === 'number' ? track.id : 1;
+                                    return (
+                                        <TouchableOpacity
+                                            key={'sub-track-' + trackId}
+                                            style={[styles.trackButton, selectedTextTrack === trackId && styles.trackButtonActive]}
+                                            onPress={() => { setSelectedTextTrack(trackId); setSubtitleMenuOpen(false); }}
+                                        >
+                                            <Ionicons
+                                                name={selectedTextTrack === trackId ? 'chatbox' : 'chatbox-outline'}
+                                                size={20}
+                                                color={selectedTextTrack === trackId ? '#A78BFA' : '#fff'}
+                                            />
+                                            <Text style={[styles.trackButtonText, selectedTextTrack === trackId && styles.trackButtonTextActive]}>
+                                                {track.name || `Subtitle Track ${trackId}`}
+                                            </Text>
+                                            {selectedTextTrack === trackId && (
+                                                <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                            )}
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </ScrollView>
+                        <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setSubtitleMenuOpen(false)}>
+                            <Text style={styles.closeSettingsText}>Done</Text>
+                        </TouchableOpacity>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+            {isExiting && (
+                <Animated.View
+                    style={[
+                        StyleSheet.absoluteFillObject,
+                        { backgroundColor: '#0c0c12', opacity: exitOpacity, zIndex: 99999 }
+                    ]}
+                    pointerEvents="auto"
+                />
+            )}
+        </View>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: { flex: 1, backgroundColor: '#000000' },
+    controlsOverlay: { zIndex: 10, elevation: 10 },
+    videoWrap: { flex: 1 },
+    videoWrapCover: { transform: [{ scale: 1.35 }] },
+    videoWrapFill: { transform: [{ scaleX: 1.6 }, { scaleY: 1.15 }] },
+    video: { width: '100%', height: '100%' },
+    lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },
+    lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 12, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(32,185,255,0.35)' },
+    lockBadgeText: { color: '#A78BFA', fontSize: 13, fontWeight: '700' },
+    doubleTapRipple: { position: 'absolute', top: '35%', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.38)', borderRadius: 72, width: 100, height: 100, gap: 4 },
+    doubleTapLeft: { left: 24 },
+    doubleTapRight: { right: 24 },
+    doubleTapLabel: { color: '#fff', fontSize: 12, fontWeight: '800' },
+    topBar: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        paddingHorizontal: 24,
+        paddingTop: Platform.OS === 'ios' ? 44 : 24,
+        paddingBottom: 24,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+    },
+    topLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 },
+    headerBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.05)',
+    },
+    titleWrap: { flex: 1, minWidth: 0 },
+    title: { color: '#fff', fontSize: 16, fontWeight: '700' },
+    titleMeta: { color: '#A9DFFF', fontSize: 11, fontWeight: '600', marginTop: 2 },
+    centerControls: { position: 'absolute', top: '41%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+    centerBtnPrimary: {
+        width: 76,
+        height: 76,
+        borderRadius: 38,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(0, 0, 0, 0.5)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.15)',
+    },
+    centerBtnSecondary: {
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(0, 0, 0, 0.40)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.10)',
+        marginHorizontal: 24,
+    },
+    bottomDock: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        paddingHorizontal: 24,
+        paddingTop: 32,
+        paddingBottom: Platform.OS === 'ios' ? 24 : 12,
+    },
+    trackRow: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 6, gap: 14 },
+    trackCenter: { flex: 1, justifyContent: 'center', paddingVertical: 10 },
+    timeText: { color: '#fff', fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'] },
+    // During scrub the left time label turns cyan to signal drag mode
+    timeTextDragging: { color: '#A78BFA', fontWeight: '700', fontSize: 14 },
+    progressHitArea: { height: 44, justifyContent: 'center', width: '100%', overflow: 'visible' },
+    // Taller hit area during drag so fast finger movements still register
+    progressHitAreaDragging: { height: 56 },
+    progressTrack: { height: 8, borderRadius: 4, backgroundColor: 'rgba(164,206,239,0.3)', overflow: 'hidden', width: '100%' },
+    progressTrackFocused: { height: 12, borderRadius: 6, backgroundColor: 'rgba(164,206,239,0.5)' },
+    // Track becomes brighter and taller during scrub for visual affordance
+    progressTrackDragging: { height: 12, borderRadius: 6, backgroundColor: 'rgba(164,206,239,0.45)' },
+    progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#A78BFA' },
+    progressDot: { position: 'absolute', top: 13, width: 18, height: 18, borderRadius: 9, backgroundColor: '#A78BFA', elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.35, shadowRadius: 3 },
+    progressDotFocused: { top: 10, width: 24, height: 24, borderRadius: 12, backgroundColor: '#fff', borderWidth: 2.5, borderColor: '#A78BFA', shadowColor: '#A78BFA', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.8, shadowRadius: 6, elevation: 6 },
+    // Dot grows and glows white during scrub (same as TV-focus style for consistency)
+    progressDotDragging: { top: 9, width: 28, height: 28, borderRadius: 14, backgroundColor: '#fff', borderWidth: 3, borderColor: '#A78BFA', shadowColor: '#A78BFA', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.9, shadowRadius: 8, elevation: 8 },
+    // Floating bubble that shows the seek preview time above the dot during drag
+    scrubTimeBubble: {
+        position: 'absolute',
+        bottom: 36,
+        left: '50%',
+        transform: [{ translateX: -28 }],
+        backgroundColor: 'rgba(32, 185, 255, 0.92)',
+        borderRadius: 8,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        minWidth: 56,
+        alignItems: 'center',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.5,
+        shadowRadius: 4,
+        elevation: 6,
+    },
+    scrubTimeBubbleText: {
+        color: '#fff',
+        fontSize: 12,
+        fontWeight: '800',
+        fontVariant: ['tabular-nums'],
+        letterSpacing: 0.3,
+    },
+    bottomMenuRow: { gap: 12, alignItems: 'center', paddingHorizontal: 16, paddingBottom: 6 },
+
+    menuButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingVertical: 6,
+        paddingHorizontal: 12,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.1)',
+    },
+    menuButtonText: { color: '#fff', fontSize: 12.5, fontWeight: '500' },
+    stremioLoaderContainer: {
+        ...StyleSheet.absoluteFillObject,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 5,
+    },
+    stremioLoaderPoster: {
+        width: 140,
+        height: 210,
+        borderRadius: 12,
+        marginBottom: 20,
+        borderWidth: 2,
+        borderColor: 'rgba(0, 229, 255, 0.45)',
+        backgroundColor: '#151520',
+        shadowColor: '#00E5FF',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+    },
+    stremioLoaderPosterFallback: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderStyle: 'dashed',
+    },
+    stremioStatusContainer: {
+        alignItems: 'center',
+        marginTop: 10,
+        paddingHorizontal: 20,
+    },
+    stremioStatusText: {
+        color: 'rgba(255, 255, 255, 0.72)',
+        fontSize: 13,
+        fontWeight: '600',
+        letterSpacing: 0.5,
+        textAlign: 'center',
+    },
+    stremioSpinnerWrapper: {
+        width: 100,
+        height: 100,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    stremioOuterRing: {
+        position: 'absolute',
+        width: 80,
+        height: 80,
+        borderRadius: 40,
+        borderWidth: 4,
+        borderColor: 'rgba(138, 86, 172, 0.15)',
+        borderTopColor: '#8A56AC',
+        borderLeftColor: '#8A56AC',
+    },
+    stremioCenterCircle: {
+        position: 'absolute',
+        width: 52,
+        height: 52,
+        borderRadius: 26,
+        backgroundColor: '#8A56AC',
+        alignItems: 'center',
+        justifyContent: 'center',
+        shadowColor: '#8A56AC',
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.6,
+        shadowRadius: 10,
+        elevation: 8,
+    },
+    loadingBackButton: {
+        position: 'absolute',
+        width: 48,
+        height: 48,
+        borderRadius: 24,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(0, 0, 0, 0.45)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.15)',
+        zIndex: 15,
+    },
+    stremioTextProgressContainer: {
+        position: 'relative',
+        height: 60,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginBottom: 8,
+    },
+    stremioLoadTitleBase: {
+        color: 'rgba(255, 255, 255, 0.45)', // Lighter color as base
+        fontSize: 34,
+        fontWeight: '900',
+        textTransform: 'uppercase',
+        letterSpacing: 2,
+        textAlign: 'center',
+        width: '100%',
+    },
+    stremioLoadTitleFillContainer: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        height: '100%',
+        overflow: 'hidden',
+        alignItems: 'flex-start',
+    },
+    stremioLoadTitleFill: {
+        color: '#A78BFA', // Filled with darker primary theme color
+        fontSize: 34,
+        fontWeight: '900',
+        textTransform: 'uppercase',
+        letterSpacing: 2,
+        textAlign: 'center',
+        textShadowColor: 'rgba(32, 185, 255, 0.5)',
+        textShadowOffset: { width: 0, height: 0 },
+        textShadowRadius: 8,
+    },
+    errorCard: { width: '88%', borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 16, paddingVertical: 18, alignItems: 'center' },
+    errorTitle: { color: '#fff', fontSize: 18, fontWeight: '800', marginTop: 8 },
+    errorText: { color: '#FFD6D6', textAlign: 'center', marginTop: 10, fontSize: 12, lineHeight: 18 },
+    retryButton: { marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, backgroundColor: '#A78BFA', paddingHorizontal: 14, paddingVertical: 8 },
+    retryLabel: { color: '#001019', fontSize: 12, fontWeight: '800' },
+    indicatorContainer: { position: 'absolute', top: '10%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999 },
+    indicatorBar: { width: 90, height: 6, marginLeft: 10, borderRadius: 3, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.22)' },
+    indicatorFill: { height: '100%', backgroundColor: '#A78BFA' },
+    indicatorText: { color: '#fff', fontSize: 12, marginLeft: 8, fontWeight: '600' },
+    modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 12 },
+    modalCard: {
+        width: '100%',
+        maxWidth: 680,
+        borderRadius: 24,
+        backgroundColor: 'rgba(18, 18, 18, 0.9)',
+        paddingHorizontal: 20,
+        paddingVertical: 20,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.1)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 12 },
+        shadowOpacity: 0.6,
+        shadowRadius: 24,
+        elevation: 10,
+    },
+    modalTitle: { color: '#fff', fontSize: 20, fontWeight: '800', marginBottom: 10 },
+    optionRow: { marginBottom: 14, paddingBottom: 12 },
+    optionHeader: { marginBottom: 8 },
+    optionTitle: { color: '#fff', fontSize: 14, fontWeight: '700' },
+    optionSubtitle: { color: '#9DB6CC', fontSize: 11, marginTop: 2 },
+    optionActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    chipButton: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 8 },
+    chipButtonAccent: { backgroundColor: '#A78BFA' },
+    chipLabel: { color: '#fff', fontSize: 12, fontWeight: '700' },
+    chipLabelAccent: { color: '#001019' },
+    closeSettingsBtn: { alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, backgroundColor: '#A78BFA' },
+    closeSettingsText: { color: '#001019', fontSize: 14, fontWeight: '800' },
+    trackButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+        paddingHorizontal: 16,
+        borderRadius: 16,
+        marginBottom: 8,
+        backgroundColor: 'rgba(255, 255, 255, 0.04)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.04)',
+    },
+    trackButtonActive: {
+        backgroundColor: 'rgba(32, 185, 255, 0.2)',
+        borderWidth: 1,
+        borderColor: '#A78BFA',
+    },
+    trackButtonText: { color: '#fff', fontSize: 15, fontWeight: '600', marginLeft: 12 },
+    trackButtonTextActive: { color: '#A78BFA', fontWeight: '800' },
+    fileSizeText: { color: '#9DB6CC', fontSize: 12, marginTop: 2 },
+    fileSizeTextActive: { color: 'rgba(32, 185, 255, 0.8)' },
+    modalDescription: { color: '#9DB6CC', fontSize: 13, lineHeight: 18, marginBottom: 12 },
+    noTracksText: { color: '#9DB6CC', fontSize: 13, textAlign: 'center', marginVertical: 24, fontWeight: '500' },
+    nextEpisodeOverlayBtn: {
+        position: 'absolute',
+        bottom: 90,
+        right: 32,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: 'rgba(167, 139, 250, 0.95)', // Theme violet
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.2)',
+        elevation: 6,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 3 },
+        shadowOpacity: 0.35,
+        shadowRadius: 5,
+        zIndex: 50,
+    },
+    nextEpisodeOverlayText: {
+        color: '#fff',
+        fontSize: 14,
+        fontWeight: '700',
+    },
+});

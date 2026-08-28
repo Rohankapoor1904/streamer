@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Default configuration for all connections -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <!-- Trust system certificate authorities -->
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    
+    <!-- Allow cleartext traffic only for localhost (development/embedded gateway) -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">::1</domain>
+    </domain-config>
+    
+    <!-- Certificate pinning for critical API endpoints -->
+    <!-- 
+    IMPORTANT: Certificate pinning enhances security by validating server certificates
+    against known good certificates. This prevents Man-in-the-Middle (MITM) attacks.
+    
+    HOW TO ADD CERTIFICATE PINS:
+    
+    1. Get the certificate hash for your domain:
+       
+       Method A - Using OpenSSL (recommended):
+       $ openssl s_client -servername DOMAIN -connect DOMAIN:443 < /dev/null 2>/dev/null | \
+         openssl x509 -pubkey -noout | \
+         openssl pkey -pubin -outform der | \
+         openssl dgst -sha256 -binary | \
+         openssl enc -base64
+       
+       Method B - Using Chrome DevTools:
+       - Open Chrome DevTools (F12)
+       - Go to Security tab
+       - Click "View certificate"
+       - Export certificate as .cer file
+       - Run: openssl x509 -in cert.cer -pubkey -noout | \
+              openssl pkey -pubin -outform der | \
+              openssl dgst -sha256 -binary | \
+              openssl enc -base64
+    
+    2. ALWAYS include backup pins (at least 2 pins per domain):
+       - Primary: Current certificate pin
+       - Backup: Next certificate pin or CA certificate pin
+       - This prevents app breakage when certificates are rotated
+    
+    3. Set expiration date to certificate expiry date or earlier
+    
+    4. Test thoroughly before production release
+    
+    EXAMPLE CONFIGURATION:
+    
+    <domain-config>
+        <domain includeSubdomains="true">api.example.com</domain>
+        <pin-set expiration="2025-12-31">
+            <!- Primary certificate pin ->
+            <pin digest="SHA-256">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin>
+            <!- Backup certificate pin (next cert or CA cert) ->
+            <pin digest="SHA-256">BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=</pin>
+        </pin-set>
+    </domain-config>
+    
+    RECOMMENDED DOMAINS TO PIN (add your actual pins):
+    - Debrid services: real-debrid.com, alldebrid.com, premiumize.me
+    - Critical Stremio addons: v3-cinemeta.strem.io, torrentio.strem.fun
+    - Your backend API (if applicable)
+    
+    TESTING:
+    - Test with valid certificates (should work)
+    - Test with invalid/expired certificates (should fail)
+    - Test certificate rotation scenario
+    
+    WARNING: Incorrect pinning can break your app! Always include backup pins.
+    -->
+    
+    <!-- Template for Real-Debrid (REPLACE WITH ACTUAL PINS) -->
+    <!--
+    <domain-config>
+        <domain includeSubdomains="true">real-debrid.com</domain>
+        <pin-set expiration="2025-12-31">
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_REAL_DEBRID_PIN_1=</pin>
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_REAL_DEBRID_PIN_2=</pin>
+        </pin-set>
+    </domain-config>
+    -->
+    
+    <!-- Template for AllDebrid (REPLACE WITH ACTUAL PINS) -->
+    <!--
+    <domain-config>
+        <domain includeSubdomains="true">alldebrid.com</domain>
+        <pin-set expiration="2025-12-31">
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_ALLDEBRID_PIN_1=</pin>
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_ALLDEBRID_PIN_2=</pin>
+        </pin-set>
+    </domain-config>
+    -->
+    
+    <!-- Template for Premiumize (REPLACE WITH ACTUAL PINS) -->
+    <!--
+    <domain-config>
+        <domain includeSubdomains="true">premiumize.me</domain>
+        <pin-set expiration="2025-12-31">
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_PREMIUMIZE_PIN_1=</pin>
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_PREMIUMIZE_PIN_2=</pin>
+        </pin-set>
+    </domain-config>
+    -->
+    
+    <!-- Template for Stremio Cinemeta (REPLACE WITH ACTUAL PINS) -->
+    <!--
+    <domain-config>
+        <domain includeSubdomains="true">strem.io</domain>
+        <pin-set expiration="2025-12-31">
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_STREMIO_PIN_1=</pin>
+            <pin digest="SHA-256">REPLACE_WITH_ACTUAL_STREMIO_PIN_2=</pin>
+        </pin-set>
+    </domain-config>
+    -->
+</network-security-config>

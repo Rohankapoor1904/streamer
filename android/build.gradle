@@ -1,0 +1,57 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+  repositories {
+    google()
+    mavenCentral()
+  }
+  dependencies {
+    classpath('com.android.tools.build:gradle')
+    classpath('com.facebook.react:react-native-gradle-plugin')
+    classpath('org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21')
+  }
+}
+
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url 'https://www.jitpack.io' }
+  }
+  // Pin Kotlin RUNTIME libraries to 2.0.21 so the reflection internals used by
+  // expo-modules-core 3.x AARs stay ABI-compatible at *runtime*.
+  // NOTE: Only stdlib/reflect are pinned here — build-time tools
+  // (kotlin-build-tools-impl, kotlin-gradle-plugin-api, etc.) deliberately keep
+  // their version from KGP so that Gradle's build-tools alignment constraint is
+  // satisfied.  Pinning those would cause the build to fail.
+  configurations.all {
+    resolutionStrategy.eachDependency { DependencyResolveDetails details ->
+      def name = details.requested.name
+      if (details.requested.group == 'org.jetbrains.kotlin' &&
+          (name == 'kotlin-stdlib' ||
+           name == 'kotlin-stdlib-jdk7' ||
+           name == 'kotlin-stdlib-jdk8' ||
+           name == 'kotlin-stdlib-common' ||
+           name == 'kotlin-reflect')) {
+        details.useVersion '2.0.21'
+        details.because 'expo-modules-core 3.x AARs use kotlin.reflect.jvm.internal APIs that changed ABI in 2.1.x'
+      }
+    }
+  }
+}
+
+ext {
+  compileSdkVersion = 36
+  minSdkVersion = 24
+  targetSdkVersion = 36
+  buildToolsVersion = "35.0.0"
+  ndkVersion = "27.1.12297006"
+  // Pin Kotlin to 2.0.21 — expo-modules-core 55.x precompiled AARs use internal
+  // kotlin-reflect APIs from 2.0.x that changed ABI in 2.1.x.
+  // Without this, Gradle upgrades kotlin-reflect to 2.1.20+ causing
+  // KotlinReflectionInternalError: Unresolved class java.lang.String at launch.
+  kotlinVersion = "2.0.21"
+}
+
+apply plugin: "expo-root-project"
+apply plugin: "com.facebook.react.rootproject"

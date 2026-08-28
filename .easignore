@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# Expo/Metro caches and local artifacts
+.expo/
+dist/
+web-build/
+.metro-health-check*
+
+# Local machine folders accidentally inside project
+AppData/
+
+# debug logs
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# native build outputs
+android/
+ios/
+

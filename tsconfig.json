@@ -1,0 +1,78 @@
+{
+  "compilerOptions": {
+    /* Language and Environment */
+    "target": "esnext",                          /* Set the JavaScript language version for emitted JavaScript */
+    "lib": ["esnext"],                           /* Specify a set of bundled library declaration files */
+    "jsx": "react-native",                       /* Specify what JSX code is generated */
+    
+    /* Modules */
+    "module": "esnext",                          /* Specify what module code is generated */
+    "moduleResolution": "bundler",               /* Specify how TypeScript looks up a file from a given module specifier (bundler for React Native/Expo) */
+    "resolveJsonModule": true,                   /* Enable importing .json files */
+    "allowSyntheticDefaultImports": true,        /* Allow 'import x from y' when a module doesn't have a default export */
+    "esModuleInterop": true,                     /* Emit additional JavaScript to ease support for importing CommonJS modules */
+    
+    /* Type Checking */
+    "strict": false,                             /* Enable all strict type-checking options (set to false for gradual migration) */
+    "noImplicitAny": false,                      /* Enable error reporting for expressions and declarations with an implied 'any' type */
+    "strictNullChecks": false,                   /* When type checking, take into account 'null' and 'undefined' */
+    "strictFunctionTypes": false,                /* When assigning functions, check to ensure parameters and the return values are subtype-compatible */
+    "strictBindCallApply": false,                /* Check that the arguments for 'bind', 'call', and 'apply' methods match the original function */
+    "strictPropertyInitialization": false,       /* Check for class properties that are declared but not set in the constructor */
+    "noImplicitThis": false,                     /* Enable error reporting when 'this' is given the type 'any' */
+    "alwaysStrict": false,                       /* Ensure 'use strict' is always emitted */
+    "noUnusedLocals": false,                     /* Enable error reporting when local variables aren't read */
+    "noUnusedParameters": false,                 /* Raise an error when a function parameter isn't read */
+    "noImplicitReturns": false,                  /* Enable error reporting for codepaths that do not explicitly return in a function */
+    "noFallthroughCasesInSwitch": false,         /* Enable error reporting for fallthrough cases in switch statements */
+    
+    /* Emit */
+    "noEmit": true,                              /* Disable emitting files from a compilation (React Native handles this) */
+    "isolatedModules": true,                     /* Ensure that each file can be safely transpiled without relying on other imports */
+    
+    /* Interop Constraints */
+    "forceConsistentCasingInFileNames": true,    /* Ensure that casing is correct in imports */
+    
+    /* Skip Lib Check */
+    "skipLibCheck": true,                        /* Skip type checking all .d.ts files */
+
+    /* Type Resolution */
+    "typeRoots": ["./node_modules/@types"],
+    "types": ["react"]
+    
+    /* Path Mapping (optional - uncomment if you want path aliases) */
+    // "baseUrl": ".",
+    // "paths": {
+    //   "@components/*": ["src/components/*"],
+    //   "@screens/*": ["src/screens/*"],
+    //   "@utils/*": ["src/utils/*"],
+    //   "@context/*": ["src/context/*"],
+    //   "@assets/*": ["assets/*"]
+    // }
+  },
+  
+  /* Include/Exclude */
+  "include": [
+    "src/**/*",
+    "App.js",
+    "index.js",
+    "*.ts",
+    "*.tsx"
+  ],
+  "exclude": [
+    "node_modules",
+    "babel.config.js",
+    "metro.config.js",
+    "jest.config.js",
+    "android",
+    "ios",
+    "nodejs-assets",
+    "**/*.spec.ts",
+    "**/*.test.ts",
+    "**/*.spec.tsx",
+    "**/*.test.tsx"
+  ],
+  
+  /* React Native Specific */
+  "extends": "expo/tsconfig.base"
+}

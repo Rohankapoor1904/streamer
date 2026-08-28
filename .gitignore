@@ -1,0 +1,62 @@
+# Dependencies
+node_modules/
+nodejs-assets/nodejs-project/node_modules/
+.pnp
+.pnp.js
+
+# Expo
+.expo/
+**/.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Android build outputs & caches
+.gradle/
+**/.gradle/
+build/
+**/build/
+android/build/
+android/app/build/
+android/.gradle/
+android/app/.gradle/
+android/.cxx/
+android/app/.cxx/
+android/.idea/
+android/local.properties
+android/*.iml
+android/app/*.iml
+*.apk
+*.aab
+
+# iOS
+ios/Pods/
+ios/build/
+ios/DerivedData/
+ios/*.xcworkspace/xcuserdata/
+ios/*.xcodeproj/xcuserdata/
+
+# Keystores & Signing (keep templates, ignore actual release keys if sensitive)
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Logs and runtime caches
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.metro-health-check*
+*.tsbuildinfo
+
+# OS files
+.DS_Store
+Thumbs.db
+*.pem
+
+# Environment variables
+.env*.local
+.env

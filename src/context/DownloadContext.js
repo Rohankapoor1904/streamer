@@ -1,0 +1,1948 @@
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import * as FileSystem from 'expo-file-system';
+import { Platform } from 'react-native';
+import * as MediaLibrary from 'expo-media-library';
+import * as Network from 'expo-network';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Alert, Linking as RNLinking, AppState } from 'react-native';
+import { getFilenameFromUrl } from '../utils/formatters';
+import { DEFAULT_ADDONS, fetchAddonManifest, getInbuiltAddons } from '../utils/addons';
+import { validateStreamUrl } from '../utils/urlValidator';
+import { logError, logWarning } from '../utils/logger';
+import { extensionManager } from '../utils/ExtensionManager';
+
+const DownloadContext = createContext();
+
+export const useDownloads = () => useContext(DownloadContext);
+
+const STORAGE_KEY = '@adm_downloads_v1';
+const SETTINGS_KEY = '@adm_settings_v1';
+const DISCOVERED_STREMIO_HOST_KEY = '@adm_stremio_host_v1';
+const ADDONS_KEY = '@adm_addons_v1';
+let cachedInferredHost = undefined;
+const HTTP_URL_PATTERN = /^https?:\/\//i;
+const MAGNET_URL_PATTERN = /^magnet:\?/i;
+const INFO_HASH_PATTERN = /^[a-zA-Z0-9]{32,40}$/;
+const SCAN_BATCH_SIZE = 15;
+const SCAN_PROBE_TIMEOUT_MS = 2500;
+const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
+const DEFAULT_GATEWAY_PORT = '3045';
+const TORRENT_START_TIMEOUT_MS = 12000;
+const TORRENT_START_MAX_RETRIES = 3;
+const TORRENT_STATUS_TIMEOUT_MS = 9000;
+const TORRENT_MAX_CONSECUTIVE_ERRORS = 8;
+const TORRENT_MAX_STALLED_POLLS = 40;
+
+/**
+ * Check if a URL has a scheme (protocol)
+ * @param {string} value - URL to check
+ * @returns {boolean} True if URL has a scheme (e.g., http://, https://)
+ */
+const hasScheme = (value) => /^[a-z][a-z0-9+.-]*:\/\//i.test(value || '');
+
+/**
+ * Check if hostname is a loopback address (localhost, 127.0.0.1, ::1)
+ * @param {string} value - Hostname to check
+ * @returns {boolean} True if hostname is loopback
+ */
+const isLoopbackHost = (value) => /^(127\.0\.0\.1|localhost|::1)$/i.test(value || '');
+
+/**
+ * Check if hostname is a private IPv4 address
+ * Checks for: 10.x.x.x, 192.168.x.x, 172.16-31.x.x, 169.254.x.x
+ * @param {string} value - Hostname to check
+ * @returns {boolean} True if hostname is private IPv4
+ */
+const isPrivateIpv4Host = (value) => (
+  /^10\./.test(value || '')
+  || /^192\.168\./.test(value || '')
+  || /^172\.(1[6-9]|2\d|3[0-1])\./.test(value || '')
+  || /^169\.254\./.test(value || '')
+);
+
+/**
+ * Check if value is an IPv4 address
+ * @param {string} value - Value to check
+ * @returns {boolean} True if value is IPv4 address format
+ */
+const isIpv4Address = (value) => /^(\d{1,3}\.){3}\d{1,3}$/.test(value || '');
+
+/**
+ * Normalize server input by trimming whitespace
+ * @param {string} value - Server input to normalize
+ * @returns {string} Normalized server input
+ */
+const normalizeServerInput = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  return value.trim();
+};
+
+/**
+ * Parse server target from user input
+ * Adds http:// scheme if missing and extracts hostname
+ * @param {string} value - Server target (e.g., "192.168.1.1:3045" or "http://example.com")
+ * @returns {Object|null} Parsed server with hostname, or null if invalid
+ */
+const parseServerTarget = (value) => {
+  const normalized = normalizeServerInput(value);
+  if (!normalized) return null;
+
+  try {
+    const withScheme = hasScheme(normalized) ? normalized : `http://${normalized}`;
+    const parsed = new URL(withScheme);
+    if (!parsed.hostname) return null;
+    return {
+      hostname: parsed.hostname.toLowerCase(),
+    };
+  } catch (_) {
+    return null;
+  }
+};
+
+/**
+ * Parse HTTP/HTTPS URL
+ * @param {string} value - URL to parse
+ * @returns {URL|null} Parsed URL object or null if invalid/non-HTTP
+ */
+const parseHttpUrl = (value) => {
+  if (!value || typeof value !== 'string') return null;
+  try {
+    const parsed = new URL(value);
+    if (!/^https?:$/i.test(parsed.protocol)) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+};
+
+/**
+ * Decode URL-encoded string, fallback to original if decoding fails
+ * @param {string} value - Potentially encoded string
+ * @returns {string} Decoded string or original value
+ */
+const decodeMaybeEncodedUrl = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  try {
+    return decodeURIComponent(value);
+  } catch (_) {
+    return value;
+  }
+};
+
+/**
+ * Sanitize Stremio download URL
+ * Validates and normalizes HTTP URLs for download
+ * @param {string} value - URL to sanitize
+ * @returns {string} Sanitized URL
+ */
+const sanitizeStremioDownloadUrl = (value) => {
+  const parsed = parseHttpUrl(value);
+  if (!parsed) return value;
+
+  // Returning the URL as-is; we rely on native redirect handling for 307s.
+  return parsed.toString();
+};
+
+/**
+ * Decode Content-Disposition header part
+ * Handles UTF-8 encoding and quoted strings
+ * @param {string} value - Header part to decode
+ * @returns {string} Decoded value
+ */
+const decodeDispositionPart = (value) => {
+  if (!value) return '';
+  try {
+    return decodeURIComponent(value.replace(/^UTF-8''/i, '').replace(/^"(.*)"$/, '$1'));
+  } catch (_) {
+    return value.replace(/^"(.*)"$/, '$1');
+  }
+};
+
+const filenameFromContentDisposition = (headerValue) => {
+  if (!headerValue || typeof headerValue !== 'string') return '';
+  const utf8Match = headerValue.match(/filename\*\s*=\s*([^;]+)/i);
+  if (utf8Match?.[1]) {
+    const decoded = decodeDispositionPart(utf8Match[1].trim());
+    if (decoded) return decoded;
+  }
+
+  const plainMatch = headerValue.match(/filename\s*=\s*([^;]+)/i);
+  if (plainMatch?.[1]) {
+    const decoded = decodeDispositionPart(plainMatch[1].trim());
+    if (decoded) return decoded;
+  }
+
+  return '';
+};
+
+const getLanIpFromStremioRocksHost = (hostname) => {
+  if (!hostname || typeof hostname !== 'string') return '';
+  const lower = hostname.toLowerCase();
+  if (!lower.endsWith('.stremio.rocks')) return '';
+
+  const withoutSuffix = lower.replace(/\.stremio\.rocks$/, '');
+  const firstLabel = withoutSuffix.split('.')[0];
+  if (!/^\d{1,3}(?:-\d{1,3}){3}$/.test(firstLabel)) return '';
+
+  const octets = firstLabel.split('-').map((value) => Number(value));
+  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+    return '';
+  }
+
+  return octets.join('.');
+};
+
+const dedupeUrls = (items) => {
+  const seen = new Set();
+  return items.filter((value) => {
+    if (!value || seen.has(value)) return false;
+    seen.add(value);
+    return true;
+  });
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const normalizeInfoHash = (rawValue) => {
+  if (!rawValue || typeof rawValue !== 'string') return '';
+  const clean = rawValue
+    .trim()
+    .replace(/^magnet:\?xt=urn:btih:/i, '')
+    .replace(/^urn:btih:/i, '')
+    .split(/[/?#&]/)[0]
+    .trim();
+  if (!INFO_HASH_PATTERN.test(clean)) return '';
+  return clean.length === 40 ? clean.toLowerCase() : clean.toUpperCase();
+};
+
+const parseMagnetInput = (value) => {
+  if (!value || typeof value !== 'string') return null;
+  const trimmed = value.trim();
+
+  if (!MAGNET_URL_PATTERN.test(trimmed)) {
+    const normalized = normalizeInfoHash(trimmed);
+    if (!normalized) return null;
+    return { infoHash: normalized, trackers: [] };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const xtValues = parsed.searchParams.getAll('xt');
+    let infoHash = '';
+    for (const xt of xtValues) {
+      const match = String(xt || '').match(/urn:btih:([a-zA-Z0-9]{32,40})/i);
+      if (match?.[1]) {
+        infoHash = normalizeInfoHash(match[1]);
+        if (infoHash) break;
+      }
+    }
+    if (!infoHash) {
+      const fallbackMatch = trimmed.match(/xt=urn:btih:([a-zA-Z0-9]{32,40})/i);
+      if (fallbackMatch?.[1]) infoHash = normalizeInfoHash(fallbackMatch[1]);
+    }
+    if (!infoHash) return null;
+
+    const trackers = dedupeUrls(parsed.searchParams.getAll('tr').map((item) => String(item || '').trim()).filter(Boolean))
+      .sort((a, b) => a.localeCompare(b));
+    return { infoHash, trackers };
+  } catch (_) {
+    return null;
+  }
+};
+
+const parseGatewayBase = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  const normalized = value.trim();
+  if (!normalized) return '';
+
+  try {
+    const withScheme = hasScheme(normalized) ? normalized : `http://${normalized}`;
+    const parsed = new URL(withScheme);
+    if (!parsed.hostname) return '';
+    const port = parsed.port || DEFAULT_GATEWAY_PORT;
+    return `http://${parsed.hostname}:${port}`;
+  } catch (_) {
+    const hostPort = normalized.replace(/^https?:\/\//i, '').split('/')[0];
+    if (!hostPort) return '';
+    const [host, explicitPort] = hostPort.split(':');
+    if (!host) return '';
+    return `http://${host}:${explicitPort || DEFAULT_GATEWAY_PORT}`;
+  }
+};
+
+const buildGatewayTorrentStreamUrl = (gatewayBase, infoHash, trackers = [], fileIdx = null) => {
+  if (!gatewayBase || !infoHash) return '';
+  const queryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
+  if (fileIdx !== undefined && fileIdx !== null && String(fileIdx).trim() !== '') {
+    queryParts.push(`fileIdx=${encodeURIComponent(String(fileIdx).trim())}`);
+  }
+  dedupeUrls(trackers).forEach((tracker) => {
+    queryParts.push(`tr=${encodeURIComponent(tracker)}`);
+  });
+  return `${gatewayBase.replace(/\/+$/, '')}/api/stream?${queryParts.join('&')}`;
+};
+
+const fetchWithTimeout = async (input, init = {}, timeoutMs = 10000) => {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = setTimeout(() => {
+    try {
+      controller?.abort();
+    } catch (_) { }
+  }, timeoutMs);
+  try {
+    const response = await fetch(input, {
+      ...init,
+      signal: controller?.signal || init.signal,
+    });
+    return response;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
+
+const buildSubnetHostScanOrder = (deviceIp) => {
+  if (!isIpv4Address(deviceIp)) return [];
+  const octets = deviceIp.split('.').map((value) => Number(value));
+  if (octets.length !== 4 || octets.some((item) => !Number.isInteger(item) || item < 0 || item > 255)) return [];
+
+  const prefix = `${octets[0]}.${octets[1]}.${octets[2]}`;
+  const current = octets[3];
+  const hosts = [];
+  const seen = new Set();
+
+  const addHost = (lastOctet) => {
+    if (lastOctet < 1 || lastOctet > 254) return;
+    if (lastOctet === current) return;
+    if (seen.has(lastOctet)) return;
+    seen.add(lastOctet);
+    hosts.push(`${prefix}.${lastOctet}`);
+  };
+
+  for (let step = 1; step <= 254; step += 1) {
+    addHost(current - step);
+    addHost(current + step);
+  }
+
+  return hosts;
+};
+
+const parseTotalSizeFromHeaders = (headers) => {
+  if (!headers?.get) return 0;
+
+  const contentRange = headers.get('content-range') || headers.get('Content-Range') || '';
+  const rangeMatch = contentRange.match(/\/(\d+)\s*$/);
+  if (rangeMatch?.[1]) {
+    const value = Number(rangeMatch[1]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+
+  const contentLength = Number(headers.get('content-length') || headers.get('Content-Length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > 0) return contentLength;
+  return 0;
+};
+
+const getHostFromCandidate = (candidate) => {
+  const parsed = parseServerTarget(candidate);
+  if (!parsed || isLoopbackHost(parsed.hostname)) return '';
+  return parsed.hostname;
+};
+
+const inferLocalhostReplacementHost = () => {
+  if (cachedInferredHost !== undefined) return cachedInferredHost;
+
+  let resolved = '';
+  try {
+    const expoConstantsModule = require('expo-constants');
+    const Constants = expoConstantsModule?.default || expoConstantsModule;
+    const candidates = [
+      Constants?.expoConfig?.hostUri,
+      Constants?.expoGoConfig?.debuggerHost,
+      Constants?.manifest2?.extra?.expoClient?.hostUri,
+      Constants?.manifest?.debuggerHost,
+      Constants?.manifest?.hostUri,
+      Constants?.linkingUri,
+    ];
+    for (const candidate of candidates) {
+      const host = getHostFromCandidate(candidate);
+      if (host) {
+        resolved = host;
+        break;
+      }
+    }
+  } catch (_) { }
+
+  cachedInferredHost = resolved;
+  return resolved;
+};
+
+const defaultSettings = {
+  maxConcurrent: 3,
+  autoRetry: true,
+  darkMode: false,
+  audioLanguage: 'None',
+};
+
+export const DownloadProvider = ({ children }) => {
+  const [downloads, setDownloads] = useState([]);
+  const [settings, setSettings] = useState(defaultSettings);
+  const [isContextReady, setIsContextReady] = useState(false);
+  const [addons, setAddons] = useState([]);
+  const [providers, setProviders] = useState([]);
+  const downloadResumables = useRef({});
+  const addDownloadRef = useRef(null);
+  const inboundUrlHistory = useRef(new Set());
+  const discoveredHostRef = useRef('');
+
+  const [isPlayerActive, setIsPlayerActive] = useState(false);
+  const isPlayerActiveRef = useRef(false);
+  useEffect(() => {
+    isPlayerActiveRef.current = isPlayerActive;
+  }, [isPlayerActive]);
+
+  const downloadsRef = useRef([]);
+  useEffect(() => {
+    downloadsRef.current = downloads;
+  }, [downloads]);
+
+  useEffect(() => {
+    const handleAppStateChange = (nextState) => {
+      if (nextState === 'background') {
+        if (isPlayerActiveRef.current) {
+          // If video player is active, do not stop the gateway (e.g. during screen rotation)
+          return;
+        }
+        const activeCount = downloadsRef.current.filter((d) => d.status === 'Downloading').length;
+        if (activeCount === 0) {
+          try {
+            const node = require('nodejs-mobile-react-native');
+            if (node && node.channel) {
+              node.channel.send(JSON.stringify({ type: 'gatewayStop' }));
+            }
+          } catch (_) {}
+        }
+      } else if (nextState === 'active') {
+        try {
+          const node = require('nodejs-mobile-react-native');
+          if (node && node.channel) {
+            node.channel.send(JSON.stringify({ type: 'gatewayStart' }));
+          }
+        } catch (_) {}
+      }
+    };
+
+    const sub = AppState.addEventListener('change', handleAppStateChange);
+    return () => {
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    loadData();
+    const unsub = extensionManager.onProvidersUpdated((updated) => {
+      setProviders([...updated]);
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    processQueue();
+  }, [downloads, settings.maxConcurrent]);
+
+  // Debounced save: waits 1.5 s after the last change before writing to disk.
+  // This prevents dozens of AsyncStorage writes per second during active downloads.
+  useEffect(() => {
+    const timer = setTimeout(() => { saveData(); }, 1500);
+    return () => clearTimeout(timer);
+  }, [downloads, addons]);
+
+
+  useEffect(() => {
+    const enqueueInboundUrl = async (url) => {
+      if (!url || typeof url !== 'string') return;
+      if (inboundUrlHistory.current.has(url)) return;
+      inboundUrlHistory.current.add(url);
+
+      let candidate = url;
+      if (!HTTP_URL_PATTERN.test(candidate)) {
+        try {
+          const parsed = new URL(candidate);
+          const nestedUrl = parsed.searchParams.get('url');
+          const decodedNestedUrl = decodeMaybeEncodedUrl(nestedUrl);
+          if (HTTP_URL_PATTERN.test(decodedNestedUrl)) {
+            candidate = decodedNestedUrl;
+          }
+        } catch (_) {
+          return;
+        }
+      }
+
+      if (!HTTP_URL_PATTERN.test(candidate)) return;
+
+      // Validate URL for security (SSRF prevention, protocol validation)
+      const validation = validateStreamUrl(candidate, {
+        allowPrivateIPs: false,
+        requireHTTPS: false, // Allow HTTP for local development
+      });
+
+      if (!validation.valid) {
+        console.warn(`[Deeplink] Rejected URL: ${validation.error}`);
+        Alert.alert(
+          'Invalid Link',
+          `This link cannot be opened: ${validation.error}`,
+          [{ text: 'OK' }]
+        );
+        return;
+      }
+
+      // Use sanitized URL from validation
+      await addDownloadRef.current?.(validation.sanitizedUrl, { silentDuplicate: true, source: 'deeplink' });
+    };
+
+    RNLinking.getInitialURL().then((url) => {
+      void enqueueInboundUrl(url);
+    }).catch(() => { });
+
+    const subscription = RNLinking.addEventListener('url', ({ url }) => {
+      void enqueueInboundUrl(url);
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  // Cleanup on unmount: clear all timers and cancel active downloads
+  useEffect(() => {
+    return () => {
+      // Clear all active download timers and cancel downloads
+      Object.values(downloadResumables.current).forEach((entry) => {
+        if (entry?.type === 'torrent') {
+          entry.cancelled = true;
+          if (entry.pollTimer) {
+            clearTimeout(entry.pollTimer);
+            entry.pollTimer = null;
+          }
+          // Attempt to stop gateway torrent (fire and forget)
+          if (entry.gatewayBase && entry.infoHash) {
+            const destroyUrl = `${entry.gatewayBase}/api/destroy?infoHash=${encodeURIComponent(entry.infoHash)}`;
+            fetch(destroyUrl).catch(() => { });
+          }
+        } else if (entry?.downloadResumable) {
+          // Cancel HTTP downloads
+          try {
+            entry.downloadResumable.pauseAsync().catch(() => { });
+          } catch (_) { }
+        }
+      });
+      // Clear the resumables map
+      downloadResumables.current = {};
+    };
+  }, []);
+
+  const resetStorage = async () => {
+    try {
+      await AsyncStorage.multiRemove([STORAGE_KEY, SETTINGS_KEY, ADDONS_KEY, DISCOVERED_STREMIO_HOST_KEY]);
+      setDownloads([]);
+      setSettings(defaultSettings);
+      setAddons([]);
+      discoveredHostRef.current = '';
+      await installDefaultAddons();
+      await logWarning('Storage reset by user');
+      Alert.alert('Storage Reset', 'App data has been reset. The app will now restart with default settings.');
+    } catch (error) {
+      await logError('Failed to reset storage', { error: error?.message, stack: error?.stack });
+      Alert.alert('Reset Failed', 'Could not reset app data. Please try reinstalling the app.');
+    }
+  };
+
+  const loadData = async () => {
+    let criticalError = false;
+    let errorMessage = '';
+
+    try {
+      const savedSettings = await AsyncStorage.getItem(SETTINGS_KEY);
+      if (savedSettings) {
+        try {
+          const parsedSettings = JSON.parse(savedSettings);
+          const cleanSettings = parsedSettings && typeof parsedSettings === 'object' && !Array.isArray(parsedSettings) ? parsedSettings : {};
+          const mergedSettings = { ...defaultSettings, ...cleanSettings };
+          setSettings(mergedSettings);
+        } catch (e) {
+          setSettings(defaultSettings);
+        }
+      } else {
+        setSettings(defaultSettings);
+      }
+
+      await extensionManager.initialize();
+      setProviders(extensionManager.installedProviders);
+
+      const savedDownloads = await AsyncStorage.getItem(STORAGE_KEY);
+      const savedDiscoveredHost = await AsyncStorage.getItem(DISCOVERED_STREMIO_HOST_KEY);
+      const savedAddons = await AsyncStorage.getItem(ADDONS_KEY);
+
+      if (savedDownloads) {
+        try {
+          const parsed = JSON.parse(savedDownloads);
+          const downloadsArray = Array.isArray(parsed) ? parsed : [];
+          const sanitized = downloadsArray.map((d) => ({
+            ...d,
+            url: sanitizeStremioDownloadUrl(d.url || d.originalUrl || ''),
+            status: d.status === 'Downloading' ? 'Paused' : d.status,
+            type: 'http',
+          }));
+          setDownloads(sanitized);
+        } catch (e) {
+          await logError('Failed to parse downloads', { error: e?.message, stack: e?.stack });
+          setDownloads([]);
+        }
+      } else {
+        setDownloads([]);
+      }
+
+      if (savedDiscoveredHost) {
+        const normalized = savedDiscoveredHost.trim();
+        if (isIpv4Address(normalized)) {
+          discoveredHostRef.current = normalized;
+        }
+      }
+
+      if (savedAddons) {
+        try {
+          const parsedAddons = JSON.parse(savedAddons);
+          const userAddons = Array.isArray(parsedAddons) ? parsedAddons : [];
+
+          // Inject inbuilt addons immediately so the UI is never blank while manifests load
+          const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+          const immediateList = [...userAddons, ...inbuilt.filter(i => !userAddons.some(u => u.id === i.id))];
+          setAddons(immediateList);
+
+          // Re-fetch any DEFAULT_ADDON manifests that are missing â€” do this in the
+          // background so it doesn't block the app start-up.
+          const savedUrls = new Set(userAddons.map(a => a.url).filter(Boolean));
+          const missingDefaults = DEFAULT_ADDONS.filter(url => !savedUrls.has(url));
+
+          if (missingDefaults.length > 0) {
+            // Fire-and-forget: update state and storage when manifests arrive.
+            // Re-read AsyncStorage before saving to avoid overwriting addons that
+            // were added after app startup (stale-closure bug fix).
+            (async () => {
+              try {
+                const settled = await Promise.allSettled(missingDefaults.map(fetchAddonManifest));
+                const freshDefaults = settled
+                  .filter(res => res.status === 'fulfilled' && res.value)
+                  .map(res => res.value)
+                  .filter(a => !savedUrls.has(a.url));
+
+                if (freshDefaults.length > 0) {
+                  // Re-read latest saved addons to safely merge (avoids overwriting
+                  // any addons the user installed while manifests were loading).
+                  let latestSaved = userAddons;
+                  try {
+                    const raw = await AsyncStorage.getItem(ADDONS_KEY);
+                    if (raw) {
+                      const parsed = JSON.parse(raw);
+                      latestSaved = Array.isArray(parsed) ? parsed : userAddons;
+                    }
+                  } catch (_) { }
+
+                  const freshUrls = new Set(freshDefaults.map(a => a.url));
+                  const combined = [
+                    ...latestSaved.filter(a => !freshUrls.has(a.url)), // keep user addons not being refreshed
+                    ...freshDefaults,
+                  ];
+                  const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+                  const finalAddons = [...combined, ...freshInbuilt.filter(i => !combined.some(c => c.id === i.id))];
+                  setAddons(finalAddons);
+                  AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(() => { });
+                }
+              } catch (_) { }
+            })();
+          }
+        } catch (e) {
+          console.warn('Failed to merge saved addons, installing defaults', e);
+          await logWarning('Failed to merge saved addons', { error: e?.message });
+          setAddons([]);
+          await installDefaultAddons();
+        }
+      } else {
+        await installDefaultAddons();
+      }
+    } catch (e) {
+      await logError('Critical: Failed to load DownloadContext data', {
+        error: e?.message,
+        stack: e?.stack,
+        name: e?.name
+      });
+
+      criticalError = true;
+      errorMessage = e?.message || 'Unknown error occurred while loading app data';
+
+      // Set fallback state to ensure app can continue
+      setDownloads([]);
+      setSettings(defaultSettings);
+      setAddons([]);
+
+      // Install default addons as fallback
+      try {
+        await installDefaultAddons();
+      } catch (addonError) {
+        await logError('Failed to install default addons', {
+          error: addonError?.message,
+          stack: addonError?.stack
+        });
+      }
+    } finally {
+      setIsContextReady(true);
+    }
+
+    // Show user-visible error message with recovery options
+    if (criticalError) {
+      Alert.alert(
+        'Initialization Error',
+        `Failed to load app data: ${errorMessage}\n\nThe app will continue with default settings.`,
+        [
+          {
+            text: 'Retry',
+            onPress: () => {
+              loadData();
+            },
+          },
+          {
+            text: 'Reset Storage',
+            onPress: resetStorage,
+            style: 'destructive',
+          },
+          {
+            text: 'Continue with Defaults',
+            style: 'cancel',
+          },
+        ],
+        { cancelable: false }
+      );
+    }
+  };
+
+  const installDefaultAddons = async () => {
+    // Show the inbuilt addon(s) immediately so the UI is never blank
+    const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+    setAddons(inbuilt);
+
+    // Fetch manifests in the background â€” update state progressively as each arrives
+    const manifestSettled = await Promise.allSettled(DEFAULT_ADDONS.map(fetchAddonManifest));
+    const list = manifestSettled
+      .filter(res => res.status === 'fulfilled' && res.value)
+      .map(res => res.value);
+
+    try {
+      const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+      const finalAddons = [...list, ...freshInbuilt.filter(i => !list.some(l => l.id === i.id))];
+      setAddons(finalAddons);
+    } catch (_) {
+      setAddons(list);
+    }
+    // Only persist manifest-based addons (functions can't round-trip through JSON)
+    await AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(list));
+  };
+
+  // Inbuilt (in-app) addons have IDs starting with 'inapp.' and no manifest URL.
+  // They must NOT be persisted to AsyncStorage because JSON.stringify strips their
+  // resolver functions; they are always re-injected at runtime via getInbuiltAddons().
+  const isInbuiltAddon = (addon) => {
+    if (!addon) return false;
+    if (typeof addon.id === 'string' && addon.id.startsWith('inapp.')) return true;
+    if (!addon.url) return true; // Inbuilt addons don't have a manifest URL
+    return false;
+  };
+
+  const addAddon = async (manifestUrl) => {
+    const normalizedUrl = (manifestUrl || '').trim().replace(/\/+$/, '');
+    if (!normalizedUrl) return { success: false, reason: 'invalid_url' };
+
+    const manifest = await fetchAddonManifest(normalizedUrl);
+    let result = { success: true };
+
+    setAddons((prevAddons) => {
+      const isDuplicate = prevAddons.some(
+        a => a.url && a.url.trim().replace(/\/+$/, '') === normalizedUrl
+      );
+      if (isDuplicate) {
+        result = { success: false, reason: 'already_exists' };
+        return prevAddons;
+      }
+
+      let toPersist;
+      if (!manifest) {
+        const stub = {
+          url: normalizedUrl,
+          id: normalizedUrl,
+          name: (() => {
+            try { return new URL(normalizedUrl).hostname; } catch (_) { return 'Custom Addon'; }
+          })(),
+          version: '0.0.0',
+          description: 'Offline / placeholder addon (manifest fetch failed)',
+          logo: null,
+          _offlineStub: true,
+        };
+        toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), stub];
+        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(() => {});
+        result = { success: true, partial: true, reason: 'fetch_failed_saved_stub' };
+      } else {
+        toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), manifest];
+        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(() => {});
+      }
+      return [...toPersist, ...prevAddons.filter(a => isInbuiltAddon(a))];
+    });
+
+    return result;
+  };
+
+  const removeAddon = async (manifestUrl) => {
+    setAddons((prevAddons) => {
+      const newAddons = prevAddons.filter(a => a.url !== manifestUrl);
+      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(newAddons.filter(a => !isInbuiltAddon(a)))).catch(() => {});
+      return newAddons;
+    });
+  };
+
+  const refreshAddons = async () => {
+    const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+    let latestSavedAddons = [];
+    try {
+      const raw = await AsyncStorage.getItem(ADDONS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        latestSavedAddons = Array.isArray(parsed) ? parsed : [];
+      }
+    } catch (_) { }
+
+    const refreshedUserPromises = latestSavedAddons.map(async (a) => {
+      if (!a || !a.url) return a;
+      try {
+        const fetched = await fetchAddonManifest(a.url);
+        return fetched || a;
+      } catch (_) {
+        return a;
+      }
+    });
+    const refreshedUsers = await Promise.allSettled(refreshedUserPromises);
+    const freshUserAddons = refreshedUsers
+      .filter(r => r.status === 'fulfilled' && r.value)
+      .map(r => r.value);
+
+    const settled = await Promise.allSettled(DEFAULT_ADDONS.map(fetchAddonManifest));
+    const freshDefaults = settled
+      .filter(res => res.status === 'fulfilled' && res.value)
+      .map(res => res.value);
+
+    const defaultUrls = new Set(freshDefaults.map(a => a.url));
+    const prunedUser = freshUserAddons.filter(a => !defaultUrls.has(a.url));
+    const combined = [...prunedUser, ...freshDefaults];
+
+    setAddons((prevAddons) => {
+      const finalAddons = [...combined, ...inbuilt.filter(i => !combined.some(c => c.id === i.id))];
+      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(() => {});
+      return finalAddons;
+    });
+
+    return freshDefaults.length;
+  };
+
+  const saveData = async () => {
+    try {
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloads));
+    } catch (e) {
+      await logError('Failed to save data', { error: e?.message, stack: e?.stack });
+    }
+  };
+
+  const updateSettings = async (newSettings) => {
+    setSettings((prevSettings) => {
+      const updated = { ...prevSettings, ...newSettings };
+      AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(updated)).catch(() => {});
+      return updated;
+    });
+  };
+
+  // Normalize and rewrite localhost URLs to LAN/remote if possible
+  const normalizeUrl = (inputUrl) => {
+    if (!inputUrl) return inputUrl;
+    let trimmed = inputUrl.trim();
+
+    return sanitizeStremioDownloadUrl(trimmed);
+  };
+
+  const probeDownloadEndpoint = async (candidateUrl, timeoutMs = SCAN_PROBE_TIMEOUT_MS) => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => {
+      try {
+        controller?.abort();
+      } catch (_) { }
+    }, timeoutMs);
+
+    try {
+      console.debug('[probe] probing', candidateUrl);
+      const request = async (method) => {
+        const response = await fetch(candidateUrl, {
+          method,
+          signal: controller?.signal,
+          headers: {
+            Accept: '*/*',
+            ...(method === 'GET' ? { Range: 'bytes=0-1' } : {}),
+          },
+        });
+
+        const status = Number(response?.status || 0);
+        console.debug('[probe] result', candidateUrl, method, status);
+        let resolvedUrl = (
+          response?.url && HTTP_URL_PATTERN.test(response.url)
+        ) ? sanitizeStremioDownloadUrl(response.url) : candidateUrl;
+
+        if (status >= 300 && status < 400) {
+          const locationHeader = response?.headers?.get?.('location') || response?.headers?.get?.('Location');
+          if (locationHeader) {
+            try {
+              resolvedUrl = sanitizeStremioDownloadUrl(new URL(locationHeader, candidateUrl).toString());
+            } catch (_) { }
+          }
+        }
+
+        const contentType = response?.headers?.get?.('content-type') || response?.headers?.get?.('Content-Type') || '';
+        const totalSize = parseTotalSizeFromHeaders(response?.headers);
+        const disposition = response?.headers?.get?.('content-disposition') || response?.headers?.get?.('Content-Disposition') || '';
+        const filename = filenameFromContentDisposition(disposition);
+        const ok = status >= 200 && status < 300;
+
+        try {
+          if (controller) controller.abort();
+        } catch (_) { }
+
+        return { resolvedUrl, totalSize, filename, ok, contentType };
+      };
+
+      let headResult;
+      try {
+        headResult = await request('HEAD');
+      } catch (e) {
+        console.debug('[probe] HEAD failed for', candidateUrl, e?.message);
+      }
+
+      if (headResult?.ok) {
+        return headResult;
+      }
+
+      let getResult;
+      try {
+        getResult = await request('GET');
+      } catch (e) {
+        console.debug('[probe] GET failed for', candidateUrl, e?.message);
+        return { resolvedUrl: candidateUrl, totalSize: 0, filename: '', ok: false, error: e?.message || String(e) };
+      }
+      return getResult;
+    } catch (e) {
+      console.debug('[probe] network error for', candidateUrl, e);
+      return { resolvedUrl: candidateUrl, totalSize: 0, filename: '', ok: false, error: e?.message || String(e) };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const buildEndpointCandidates = async (normalizedUrl, originalUrl) => {
+    const primary = parseHttpUrl(normalizedUrl);
+    if (!primary) return [normalizedUrl];
+
+    const candidates = [sanitizeStremioDownloadUrl(normalizedUrl)];
+
+    if (isLoopbackHost(primary.hostname)) {
+      const pathAndQuery = `${primary.pathname}${primary.search}`;
+      const sourcePort = primary.port || '11470';
+
+      const appendHostCandidate = (host, includeHttps = false) => {
+        if (!host) return;
+
+        const httpBase = `http://${host}:${sourcePort}${pathAndQuery}`;
+        candidates.push(sanitizeStremioDownloadUrl(httpBase));
+
+        if (sourcePort !== '11470') {
+          candidates.push(sanitizeStremioDownloadUrl(`http://${host}:11470${pathAndQuery}`));
+        }
+
+        if (includeHttps) {
+          candidates.push(sanitizeStremioDownloadUrl(`https://${host}:12470${pathAndQuery}`));
+        }
+      };
+
+      const inferredHost = getHostFromCandidate(inferLocalhostReplacementHost());
+      appendHostCandidate(discoveredHostRef.current, true);
+      appendHostCandidate(inferredHost, true);
+
+      // Common Android emulator host aliases for accessing host machine from emulator
+      appendHostCandidate('10.0.2.2', false);
+      appendHostCandidate('10.0.3.2', false);
+
+      try {
+        const deviceIp = await Network.getIpAddressAsync();
+        const subnetHosts = buildSubnetHostScanOrder(deviceIp);
+        for (const subnetHost of subnetHosts) {
+          appendHostCandidate(subnetHost, false);
+        }
+      } catch (_) { }
+    }
+
+    const lanIp = getLanIpFromStremioRocksHost(primary.hostname);
+    if (lanIp) {
+      const originalParsed = parseHttpUrl(originalUrl);
+      if (originalParsed) {
+        const fromOriginal = new URL(primary.toString());
+        fromOriginal.hostname = lanIp;
+        fromOriginal.protocol = originalParsed.protocol;
+        fromOriginal.port = originalParsed.port || (originalParsed.protocol === 'https:' ? '12470' : '11470');
+        candidates.push(sanitizeStremioDownloadUrl(fromOriginal.toString()));
+      }
+
+      const httpsLan = new URL(primary.toString());
+      httpsLan.hostname = lanIp;
+      httpsLan.protocol = 'https:';
+      httpsLan.port = '12470';
+      candidates.push(sanitizeStremioDownloadUrl(httpsLan.toString()));
+
+      const httpLan = new URL(primary.toString());
+      httpLan.hostname = lanIp;
+      httpLan.protocol = 'http:';
+      httpLan.port = '11470';
+      candidates.push(sanitizeStremioDownloadUrl(httpLan.toString()));
+    }
+
+    return dedupeUrls(candidates);
+  };
+
+  const findFirstReachableProbe = async (candidateUrls) => {
+    const deduped = dedupeUrls(candidateUrls);
+    if (!deduped.length) return null;
+
+    const errors = {};
+    const inferred = inferLocalhostReplacementHost();
+    const priorityUrls = [];
+    const remainingUrls = [];
+
+    for (const url of deduped) {
+      if (
+        url.includes('127.0.0.1') ||
+        url.includes('localhost') ||
+        (inferred && url.includes(inferred)) ||
+        (discoveredHostRef.current && url.includes(discoveredHostRef.current))
+      ) {
+        priorityUrls.push(url);
+      } else {
+        remainingUrls.push(url);
+      }
+    }
+
+    // Try priority URLs first without batching to avoid connection queue starvation
+    for (const pUrl of priorityUrls) {
+      const result = await probeDownloadEndpoint(pUrl, 5000);
+      if (result?.ok) return result;
+      if (result?.error) errors[result.resolvedUrl] = result.error;
+    }
+
+    const BATCH_SIZE = 5;
+    for (let i = 0; i < remainingUrls.length; i += BATCH_SIZE) {
+      const batch = remainingUrls.slice(i, i + BATCH_SIZE);
+      const results = await Promise.all(batch.map((item) => probeDownloadEndpoint(item, SCAN_PROBE_TIMEOUT_MS)));
+
+      const hit = results.find((entry) => entry?.ok);
+      if (hit) return hit;
+
+      results.forEach((r) => { if (r?.error) errors[r.resolvedUrl] = r.error; });
+    }
+
+    return { ok: false, allErrors: errors, tested: deduped };
+  };
+
+  const addDownload = async (url, options = {}) => {
+    if (!url) return false;
+    let normalizedUrl = normalizeUrl(url);
+    const normalizedSource = options.source || 'manual';
+
+    const magnetPayload = parseMagnetInput(normalizedUrl);
+    if (magnetPayload) {
+      let storedGatewayBase = '';
+      try {
+        const storedGatewayHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+        storedGatewayBase = parseGatewayBase(storedGatewayHost || '');
+      } catch (_) { }
+
+      const inferredGatewayBase = parseGatewayBase(inferLocalhostReplacementHost());
+      const discoveredGatewayBase = parseGatewayBase(discoveredHostRef.current ? `${discoveredHostRef.current}:${DEFAULT_GATEWAY_PORT}` : '');
+      const gatewayBase = [`http://127.0.0.1:${DEFAULT_GATEWAY_PORT}`, storedGatewayBase, discoveredGatewayBase, inferredGatewayBase]
+        .find((candidate) => Boolean(candidate));
+
+      normalizedUrl = buildGatewayTorrentStreamUrl(gatewayBase, magnetPayload.infoHash, magnetPayload.trackers);
+    }
+
+    if (!HTTP_URL_PATTERN.test(normalizedUrl)) {
+      if (!options.silentInvalid) {
+        Alert.alert('Invalid link', 'Paste a valid HTTP/HTTPS URL or magnet link.');
+      }
+      return false;
+    }
+
+    // Fast-path: If this looks like a gateway/torrent API URL or any URL the user
+    // explicitly asked to download (source = stremio-discover), skip the slow IP probe
+    // and queue it immediately. The download will attempt and fail gracefully if unreachable.
+    const isGatewayUrl = normalizedUrl.includes(':3045') || normalizedUrl.includes('/api/stream');
+    const isStremioSource = normalizedSource === 'stremio-discover';
+
+    if (isGatewayUrl || isStremioSource) {
+      // Check duplicate first
+      if (downloads.some((d) => d.url === normalizedUrl && d.status !== 'Completed')) {
+        if (!options.silentDuplicate) Alert.alert('Exists', 'This URL is already in the queue.');
+        return false;
+      }
+      const filename = (options.filenameHint
+        ? `${options.filenameHint.replace(/[^a-zA-Z0-9._\- ]/g, '_').substring(0, 80)}.mp4`
+        : getFilenameFromUrl(normalizedUrl) || 'stream.mp4');
+      const fileUri = (FileSystem.documentDirectory || '') + filename;
+      const downloadId = Date.now().toString();
+      setDownloads((prev) => [{
+        id: downloadId, url: normalizedUrl, originalUrl: url, type: 'http',
+        filename, progress: 0, totalSize: 0, downloadedSize: 0,
+        status: 'Queued', fileUri, addedAt: Date.now(), resumeData: null,
+        retries: 0, source: magnetPayload ? 'magnet' : normalizedSource,
+      }, ...prev]);
+      return true;
+    }
+
+    const candidates = await buildEndpointCandidates(normalizedUrl, url);
+    let probeResult = await findFirstReachableProbe(candidates);
+
+    if (!probeResult?.ok) {
+      // Fallback: try direct fetch of the normalized URL in case probes fail (some servers reject HEAD/Range)
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timerId = setTimeout(() => { try { controller?.abort(); } catch (_) { } }, 8000);
+        const resp = await fetch(normalizedUrl, { method: 'GET', signal: controller?.signal, headers: { Accept: '*/*' } });
+        clearTimeout(timerId);
+        if (resp && resp.status >= 200 && resp.status < 300) {
+          // treat as reachable
+          const totalSize = parseTotalSizeFromHeaders(resp.headers) || 0;
+          const disposition = resp.headers?.get?.('content-disposition') || '';
+          const filename = filenameFromContentDisposition(disposition) || getFilenameFromUrl(normalizedUrl);
+          probeResult = { resolvedUrl: sanitizeStremioDownloadUrl(resp.url || normalizedUrl), totalSize, filename, ok: true };
+        }
+      } catch (e) {
+        console.warn('Direct fetch fallback failed for', normalizedUrl, e?.message || e);
+      }
+    }
+
+    if (!probeResult?.ok && (normalizedUrl.includes(':11470') || normalizedUrl.includes(':3000') || options.force)) {
+      // It's a Stremio torrent stream or custom API Gateway stream that might just be buffering slowly, or the user forced it.
+      // We will guess the IP based on discoveredHostRef or the first candidate.
+      let bestIp = discoveredHostRef.current;
+      if (!bestIp) {
+        try {
+          const storedHost = await AsyncStorage.getItem('@adm_gateway_host_v1');
+          if (storedHost && storedHost.trim()) {
+            bestIp = storedHost
+              .trim()
+              .replace(/^https?:\/\//i, '')
+              .split('/')[0]
+              .split(':')[0];
+          }
+        } catch (_) { }
+      }
+      if (!bestIp) {
+        bestIp = candidates[0] ? candidates[0].split('://')[1]?.split(':')[0] : '127.0.0.1';
+      }
+      let fallbackUrl = normalizedUrl;
+      try {
+        // Naive replace for RN compatibility without full URL polyfill if it's localhost (mainly for 11470 fallback)
+        if (normalizedUrl.includes('127.0.0.1') || normalizedUrl.includes('localhost')) {
+          fallbackUrl = normalizedUrl.replace(/127\.0\.0\.1|localhost/, bestIp);
+        }
+      } catch (e) { }
+
+      probeResult = {
+        resolvedUrl: fallbackUrl,
+        totalSize: 0,
+        filename: getFilenameFromUrl(fallbackUrl) || 'stream.mp4',
+        ok: true
+      };
+    }
+
+    if (!probeResult?.ok) {
+      if (!options.silentInvalid) {
+        Alert.alert(
+          'Stream not reachable',
+          `Tested ${probeResult?.tested?.length || 0} IPs. Last error: ${Object.values(probeResult?.allErrors || {})[0] || 'Unknown'}\n\nMake sure Stremio is allowed through your PC's firewall.`
+        );
+      }
+      return false;
+    }
+
+
+
+    const resolvedUrl = probeResult?.resolvedUrl || normalizedUrl;
+    const resolvedTotalSize = probeResult?.totalSize || 0;
+    const resolvedFilename = probeResult?.filename || getFilenameFromUrl(resolvedUrl);
+
+    // HLS detection: if the endpoint is an HLS manifest, try remote desktop downloader API first
+    const contentType = (probeResult?.contentType || '').toLowerCase();
+    const looksLikeHls = contentType.includes('m3u8') || contentType.includes('mpegurl') || resolvedUrl.toLowerCase().endsWith('.m3u8');
+
+    if (looksLikeHls) {
+      const tryServerApi = async (hostCandidate) => {
+        if (!hostCandidate) return false;
+        const hostParts = hostCandidate.split(':');
+        const hostOnly = hostParts[0];
+        const maybePorts = hostParts[1] ? [hostCandidate] : [`${hostOnly}:8189`, hostOnly];
+        for (const hostWithPort of maybePorts) {
+          const base = hostWithPort.startsWith('http') ? hostWithPort : `http://${hostWithPort}`;
+          const apiUrl = `${base}/api?method=add-download&url=${encodeURIComponent(resolvedUrl)}&title=${encodeURIComponent(resolvedFilename)}`;
+          try {
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const tid = setTimeout(() => { try { controller?.abort(); } catch (_) { } }, 8000);
+            const resp = await fetch(apiUrl, { method: 'GET', signal: controller?.signal });
+            clearTimeout(tid);
+            if (resp && resp.status === 200) return true;
+          } catch (_) { }
+        }
+        return false;
+      };
+
+      const serverHosts = [];
+      if (discoveredHostRef.current) serverHosts.push(discoveredHostRef.current);
+      const inferred = inferLocalhostReplacementHost();
+      if (inferred) serverHosts.push(inferred);
+
+      for (const host of serverHosts) {
+        try {
+          const queued = await tryServerApi(host);
+          if (queued) {
+            if (!options.silentInvalid) {
+              Alert.alert('Queued', 'HLS stream queued on the desktop downloader (server). Open the downloader on your PC to monitor progress.');
+            }
+            return true;
+          }
+        } catch (_) { }
+      }
+      // if remote queue failed, continue with local download attempt (will likely fail for HLS)
+    }
+
+    const resolvedParsed = parseHttpUrl(resolvedUrl);
+    if (resolvedParsed && isPrivateIpv4Host(resolvedParsed.hostname)) {
+      const nextHost = resolvedParsed.hostname;
+      if (nextHost !== discoveredHostRef.current) {
+        discoveredHostRef.current = nextHost;
+        AsyncStorage.setItem(DISCOVERED_STREMIO_HOST_KEY, nextHost).catch(() => { });
+      }
+    }
+
+    if (downloads.some((d) => d.url === resolvedUrl && d.status !== 'Completed')) {
+      if (!options.silentDuplicate) {
+        Alert.alert('Exists', 'This URL is already in the queue.');
+      }
+      return false;
+    }
+
+    const filename = resolvedFilename || (options.filenameHint ? `${options.filenameHint.replace(/[^a-zA-Z0-9._\- ]/g, '_').substring(0, 80)}.mp4` : 'download.mp4');
+    const fileUri = (FileSystem.documentDirectory || '') + filename;
+    const downloadId = Date.now().toString();
+
+    const newDownload = {
+      id: downloadId,
+      url: resolvedUrl,
+      originalUrl: url,
+      type: 'http',
+      filename,
+      progress: 0,
+      totalSize: resolvedTotalSize,
+      downloadedSize: 0,
+      status: 'Queued',
+      fileUri,
+      addedAt: Date.now(),
+      resumeData: null,
+      retries: 0,
+      source: magnetPayload ? 'magnet' : normalizedSource,
+    };
+
+    setDownloads((prev) => [newDownload, ...prev]);
+    return true;
+  };
+
+  addDownloadRef.current = addDownload;
+
+  const processQueue = () => {
+    const activeCount = downloads.filter((d) => d.status === 'Downloading').length;
+    if (activeCount >= settings.maxConcurrent) return;
+
+    const nextInQueue = downloads.find((d) => d.status === 'Queued' && !downloadResumables.current[d.id]);
+    if (nextInQueue) {
+      void startDownload(nextInQueue);
+    }
+  };
+
+  const stopGatewayTorrent = async (entry) => {
+    if (!entry?.gatewayBase || !entry?.infoHash) return;
+    const destroyUrl = `${entry.gatewayBase}/api/destroy?infoHash=${encodeURIComponent(entry.infoHash)}`;
+    try {
+      await fetchWithTimeout(destroyUrl, { method: 'GET' }, 5000);
+    } catch (_) { }
+  };
+
+  const saveFileToMediaLibrary = async (localUri, filename) => {
+    try {
+      if (Platform.OS === 'android') {
+        let perm = await MediaLibrary.getPermissionsAsync();
+        if (!perm.granted && perm.canAskAgain) {
+          perm = await MediaLibrary.requestPermissionsAsync();
+        }
+
+        if (perm.granted) {
+          try {
+            const asset = await MediaLibrary.createAssetAsync(localUri);
+            if (asset) {
+              // Add to a named album so the file is easy to find in the Gallery
+              try {
+                let album = await MediaLibrary.getAlbumAsync('Streamer');
+                if (!album) {
+                  await MediaLibrary.createAlbumAsync('Streamer', asset, false);
+                } else {
+                  await MediaLibrary.addAssetsToAlbumAsync([asset], album.id, false);
+                }
+              } catch (_) { }
+              return asset.uri || asset.localUri || null;
+            }
+            await logWarning('MediaLibrary.createAssetAsync returned null', { localUri });
+          } catch (e) {
+            await logWarning('[MediaLibrary] createAssetAsync failed', { error: e?.message, localUri });
+          }
+        } else {
+          Alert.alert(
+            'Storage Permission Required',
+            'Grant media/storage permission so downloaded videos are saved to your Gallery. Go to App Settings â†’ Permissions â†’ Storage and allow access, then retry the download.'
+          );
+        }
+
+        return false;
+      }
+      return false; // iOS / other
+    } catch (e) {
+      await logWarning('Failed to save to media library (generic)', { error: e?.message });
+      return false;
+    }
+  };
+
+  const downloadFileFromGateway = async (streamUrl, destPath, progressCb, downloadId) => {
+    try {
+      const callback = (p) => {
+        try {
+          const expected = p?.totalBytesExpectedToWrite || 0;
+          const written = p?.totalBytesWritten || 0;
+          const frac = expected > 0 ? Math.min(1, written / expected) : 0;
+          if (typeof progressCb === 'function') progressCb(frac);
+        } catch (_) {
+          if (typeof progressCb === 'function') progressCb(0);
+        }
+      };
+      const resumable = FileSystem.createDownloadResumable(streamUrl, destPath, {}, callback);
+      if (downloadId) {
+        downloadResumables.current[downloadId] = { type: 'http', resumable };
+      }
+      try {
+        const result = await resumable.downloadAsync();
+        return result;
+      } finally {
+        if (downloadId) delete downloadResumables.current[downloadId];
+      }
+    } catch (e) {
+      throw e;
+    }
+  };
+
+  // --- Torrent/Gateway download via /api/download polling ---
+  const startTorrentGatewayDownload = async (downloadItem) => {
+    if (downloadResumables.current[downloadItem.id]) return;
+    const state = {
+      type: 'torrent',
+      cancelled: false,
+      pollTimer: null,
+      consecutiveErrors: 0,
+      stalledPolls: 0,
+      lastDownloaded: 0,
+      lastProgress: 0,
+      restarted: false,
+    };
+    downloadResumables.current[downloadItem.id] = state;
+
+    setDownloads((prev) => prev.map((d) =>
+      d.id === downloadItem.id ? { ...d, status: 'Downloading' } : d
+    ));
+
+    // Extract gateway base URL and infoHash from the stream URL
+    // e.g. http://127.0.0.1:3045/api/stream?infoHash=abc&fileIdx=0
+    let gatewayBase = `http://127.0.0.1:${DEFAULT_GATEWAY_PORT}`;
+    let infoHash = '';
+    let fileIdx = null;
+    let trackers = [];
+    try {
+      const parsed = new URL(downloadItem.url);
+      gatewayBase = `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : `:${DEFAULT_GATEWAY_PORT}`}`;
+      infoHash = normalizeInfoHash(parsed.searchParams.get('infoHash') || parsed.searchParams.get('hash') || '');
+      fileIdx = parsed.searchParams.get('fileIdx');
+      trackers = dedupeUrls(parsed.searchParams.getAll('tr').map((item) => String(item || '').trim()).filter(Boolean))
+        .sort((a, b) => a.localeCompare(b));
+    } catch (_) { }
+
+    if (!infoHash) {
+      const magnetPayload = parseMagnetInput(downloadItem.url);
+      if (magnetPayload?.infoHash) {
+        infoHash = magnetPayload.infoHash;
+        trackers = magnetPayload.trackers || [];
+      }
+    }
+
+    const failTorrentDownload = (message, title = 'Download Error') => {
+      const activeState = downloadResumables.current[downloadItem.id];
+      if (!activeState) return;
+      if (activeState.cancelled) {
+        if (activeState.pollTimer) clearTimeout(activeState.pollTimer);
+        delete downloadResumables.current[downloadItem.id];
+        return;
+      }
+      activeState.cancelled = true;
+      if (activeState.pollTimer) clearTimeout(activeState.pollTimer);
+      setDownloads((prev) => prev.map((d) =>
+        d.id === downloadItem.id ? { ...d, status: 'Error', speed: 0 } : d
+      ));
+      delete downloadResumables.current[downloadItem.id];
+      Alert.alert(title, message);
+    };
+
+    if (!infoHash) {
+      failTorrentDownload('Could not extract torrent info hash from URL.');
+      return;
+    }
+
+    state.gatewayBase = gatewayBase;
+    state.infoHash = infoHash;
+
+    const startQueryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
+    const statusQueryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
+
+    if (fileIdx !== null && fileIdx !== undefined && String(fileIdx).trim() !== '') {
+      const idxParam = `fileIdx=${encodeURIComponent(String(fileIdx).trim())}`;
+      startQueryParts.push(idxParam);
+      statusQueryParts.push(idxParam);
+    }
+
+    trackers.forEach((tracker) => {
+      startQueryParts.push(`tr=${encodeURIComponent(tracker)}`);
+    });
+
+    const startUrl = `${gatewayBase}/api/download?${startQueryParts.join('&')}`;
+    const statusUrl = `${gatewayBase}/api/download/status?${statusQueryParts.join('&')}`;
+    const pollInterval = 3000;
+
+    const ensureDownloadStarted = async (contextLabel = 'start') => {
+      let lastError = null;
+      for (let attempt = 1; attempt <= TORRENT_START_MAX_RETRIES; attempt += 1) {
+        try {
+          const resp = await fetchWithTimeout(startUrl, { method: 'GET' }, TORRENT_START_TIMEOUT_MS);
+          if (resp.ok || resp.status === 202 || resp.status === 409) {
+            return true;
+          }
+          const errorText = await resp.text().catch(() => '');
+          lastError = new Error(`Gateway returned ${resp.status}${errorText ? ` (${errorText.substring(0, 80)})` : ''}`);
+        } catch (error) {
+          lastError = error;
+        }
+        if (attempt < TORRENT_START_MAX_RETRIES) {
+          // Exponential backoff: 1s, 2s, 4s...
+          // Helps when gateway is under temporary load or recovering from errors.
+          // eslint-disable-next-line no-await-in-loop
+          await sleep(1000 * Math.pow(2, attempt - 1));
+        }
+      }
+      throw new Error(`Failed to ${contextLabel} torrent download: ${lastError?.message || 'Unknown gateway error'}`);
+    };
+
+    try {
+      await ensureDownloadStarted();
+    } catch (error) {
+      failTorrentDownload(error?.message || 'Failed to start torrent download.');
+      return;
+    }
+
+    const poll = async () => {
+      if (state.cancelled || !downloadResumables.current[downloadItem.id]) return;
+      try {
+        const resp = await fetchWithTimeout(statusUrl, { method: 'GET' }, TORRENT_STATUS_TIMEOUT_MS);
+        if (resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          const rawProgress = Number(data.progress);
+          // Backend gateway ALWAYS returns progress as a 0-100 integer.
+          const progressValue = Number.isFinite(rawProgress) ? rawProgress / 100 : 0;
+          const progress = Math.max(0, Math.min(1, progressValue));
+          const downloaded = Number(data.downloaded || 0);
+          const totalSize = Number(data.length || data.totalSize || 0);
+          const numPeers = Number(data.numPeers || 0);
+          const speed = Number(data.downloadSpeed || data.speed || 0);
+          const done = Boolean(data.done) || progress >= 0.999;
+
+          const madeProgress = downloaded > state.lastDownloaded || progress > state.lastProgress;
+          state.lastDownloaded = Math.max(state.lastDownloaded, downloaded);
+          state.lastProgress = Math.max(state.lastProgress, progress);
+          state.stalledPolls = madeProgress ? 0 : state.stalledPolls + 1;
+          state.consecutiveErrors = 0;
+
+          let completed = false;
+          setDownloads((prev) => prev.map((d) => {
+            if (d.id !== downloadItem.id) return d;
+            if (d.status !== 'Downloading') return d; // paused/cancelled
+            if (done) {
+              completed = true;
+              return {
+                ...d,
+                status: 'Finalizing',
+                progress: 1,
+                downloadedSize: downloaded,
+                totalSize: totalSize > 0 ? totalSize : d.totalSize,
+                speed: 0,
+                numPeers,
+              };
+            }
+            return {
+              ...d,
+              progress,
+              downloadedSize: downloaded,
+              totalSize: totalSize > 0 ? totalSize : d.totalSize,
+              speed,
+              numPeers,
+            };
+          }));
+
+          if (completed) {
+            // Gateway reports torrent finished. Download the file into app storage,
+            // then move it to the public downloads folder.
+            const streamUrl = `${gatewayBase}/api/stream?infoHash=${encodeURIComponent(infoHash)}${fileIdx !== null && fileIdx !== undefined && String(fileIdx).trim() !== '' ? `&fileIdx=${fileIdx}` : ''}`;
+            // Declare tmpPath OUTSIDE try so the catch block can clean it up on failure.
+            const tmpName = `tmp_${downloadItem.id}_${downloadItem.filename}`;
+            const tmpPath = (FileSystem.documentDirectory || '') + tmpName;
+
+            try {
+              const localResult = await downloadFileFromGateway(streamUrl, tmpPath, null, downloadItem.id);
+              if (localResult && localResult.uri) {
+                const publicUri = await saveFileToMediaLibrary(localResult.uri, downloadItem.filename);
+                if (publicUri) {
+                  try { await FileSystem.deleteAsync(localResult.uri, { idempotent: true }); } catch (_) { }
+                  completeDownload(downloadItem.id, publicUri);
+                } else {
+                  // If saving to public storage failed, keep the file in app storage by moving it to the 'fileUri'
+                  try {
+                    await FileSystem.moveAsync({ from: localResult.uri, to: downloadItem.fileUri });
+                    completeDownload(downloadItem.id);
+                  } catch (_) {
+                    // If move also fails, still mark complete but report no public uri
+                    completeDownload(downloadItem.id);
+                  }
+                }
+              } else {
+                completeDownload(downloadItem.id);
+              }
+            } catch (err) {
+              await logError('Failed to fetch finished gateway torrent', { error: err?.message, downloadId: downloadItem.id });
+              // Clean up the partial temp file so it doesn't occupy internal storage
+              try { await FileSystem.deleteAsync(tmpPath, { idempotent: true }); } catch (_) { }
+              failTorrentDownload('Torrent completed but saving to device failed.');
+            } finally {
+              try { stopGatewayTorrent(state).catch(() => { }); } catch (_) { }
+              delete downloadResumables.current[downloadItem.id];
+            }
+            return;
+          }
+
+          if (state.stalledPolls >= TORRENT_MAX_STALLED_POLLS) {
+            if (!state.restarted) {
+              state.restarted = true;
+              state.stalledPolls = 0;
+              await ensureDownloadStarted('restart stalled');
+            } else {
+              failTorrentDownload('Torrent download stalled with no progress. Try a different stream or source.');
+              return;
+            }
+          }
+        } else {
+          state.consecutiveErrors += 1;
+          if (resp.status === 404 && state.consecutiveErrors <= 2) {
+            await ensureDownloadStarted('restart missing torrent');
+          }
+          if (state.consecutiveErrors > TORRENT_MAX_CONSECUTIVE_ERRORS) {
+            failTorrentDownload(`Torrent status failed repeatedly (${resp.status}).`);
+            return;
+          }
+        }
+      } catch (error) {
+        state.consecutiveErrors += 1;
+        if (state.consecutiveErrors > TORRENT_MAX_CONSECUTIVE_ERRORS) {
+          failTorrentDownload(`Failed to poll torrent progress: ${error?.message || 'Network error'}.`);
+          return;
+        }
+      }
+
+      if (!state.cancelled && downloadResumables.current[downloadItem.id]) {
+        const nextDelay = pollInterval * Math.min(3, 1 + state.consecutiveErrors);
+        state.pollTimer = setTimeout(poll, nextDelay);
+      }
+    };
+    state.pollTimer = setTimeout(poll, pollInterval);
+  };
+
+  const startDownload = async (downloadItem) => {
+    try {
+      // Route torrent gateway downloads differently â€” can't use FileSystem on a live stream
+      const isGatewayStream = downloadItem.url &&
+        (downloadItem.url.includes(':3045') || downloadItem.url.includes('/api/stream'));
+      if (isGatewayStream) {
+        return await startTorrentGatewayDownload(downloadItem);
+      }
+
+      if (downloadResumables.current[downloadItem.id]) return;
+
+      setDownloads((prev) => prev.map((d) => (
+        d.id === downloadItem.id ? { ...d, status: 'Downloading' } : d
+      )));
+
+      let startupTimer = null;
+      const clearStartupTimer = () => {
+        if (startupTimer) {
+          clearTimeout(startupTimer);
+          startupTimer = null;
+        }
+      };
+
+      const callback = (downloadProgress) => {
+        const expected = downloadProgress?.totalBytesExpectedToWrite || 0;
+        const written = downloadProgress?.totalBytesWritten || 0;
+        const progress = expected > 0 ? Math.min(1, written / expected) : 0;
+
+        if (written > 0) {
+          clearStartupTimer();
+        }
+
+        setDownloads((prev) => prev.map((item) => {
+          if (item.id !== downloadItem.id) return item;
+          return {
+            ...item,
+            progress,
+            downloadedSize: written,
+            totalSize: expected > 0 ? expected : item.totalSize,
+          };
+        }));
+      };
+
+      let downloadResumable;
+      downloadResumables.current[downloadItem.id] = { type: 'http', starting: true };
+
+      // Resolve the final URL by following redirects (Real-Debrid, Stremio, CDN all redirect)
+      let finalUrl = downloadItem.url;
+
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = setTimeout(() => { try { controller?.abort(); } catch (_) { } }, 12000);
+        const headResp = await fetch(finalUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: controller?.signal,
+          headers: { Range: 'bytes=0-0' },
+        });
+        clearTimeout(timer);
+        // `url` on the response is the final URL after all redirects
+        if (headResp.url && headResp.url !== finalUrl) {
+          finalUrl = headResp.url;
+        }
+      } catch (_) {
+        // Couldn't follow redirects â€” try with the original URL anyway
+      }
+
+      // Use createDownloadResumable API and pass resumeData when available.
+      try {
+        const resumeData = downloadItem.resumeData ? JSON.parse(downloadItem.resumeData) : undefined;
+        downloadResumable = FileSystem.createDownloadResumable(
+          finalUrl,
+          downloadItem.fileUri,
+          {},
+          callback,
+          resumeData
+        );
+      } catch (err) {
+        // Fallback: try without resume data if parsing fails
+        downloadResumable = FileSystem.createDownloadResumable(
+          finalUrl,
+          downloadItem.fileUri,
+          {},
+          callback
+        );
+      }
+
+      downloadResumables.current[downloadItem.id] = { type: 'http', resumable: downloadResumable };
+
+      try {
+        const startupGuard = new Promise((_, reject) => {
+          startupTimer = setTimeout(() => {
+            reject(new Error('DOWNLOAD_START_TIMEOUT'));
+          }, 40000);
+        });
+
+        const result = await Promise.race([downloadResumable.downloadAsync(), startupGuard]);
+        if (result) {
+          const publicUri = await saveFileToMediaLibrary(downloadItem.fileUri, downloadItem.filename);
+          if (publicUri) {
+            // File was moved to the public media library â€” remove the copy in internal storage
+            try { await FileSystem.deleteAsync(downloadItem.fileUri, { idempotent: true }); } catch (_) { }
+            completeDownload(downloadItem.id, publicUri);
+          } else {
+            // MediaLibrary save failed (permission denied or error).
+            // Keep the file in documentDirectory as a last resort and complete.
+            completeDownload(downloadItem.id);
+          }
+        }
+      } catch (innerErr) {
+        if (innerErr?.message === 'DOWNLOAD_START_TIMEOUT') {
+          try {
+            await downloadResumable.pauseAsync();
+          } catch (_) { }
+        }
+        throw innerErr; // Re-throw to be caught by the new global catch handle below
+      } finally {
+        clearStartupTimer();
+      }
+
+    } catch (e) {
+      await logError('[DownloadContext] Fatal error starting download', {
+        error: e?.message,
+        stack: e?.stack,
+        downloadId: downloadItem?.id,
+        filename: downloadItem?.filename
+      });
+
+      // Delete the partial file from internal storage so it does not accumulate
+      // as orphaned data. Only skip deletion for timeout (file likely empty/not written).
+      if (e?.message !== 'DOWNLOAD_START_TIMEOUT' && downloadItem?.fileUri) {
+        try { await FileSystem.deleteAsync(downloadItem.fileUri, { idempotent: true }); } catch (_) { }
+      }
+
+      setDownloads((prev) => prev.map((d) => {
+        if (d.id !== downloadItem.id) return d;
+        if (d.status !== 'Downloading' && d.status !== 'Queued') return d;
+
+        const retries = (d.retries || 0) + 1;
+        const errMsg = e?.message || String(e) || 'Unknown system error';
+
+        if (e?.message === 'DOWNLOAD_START_TIMEOUT') {
+          Alert.alert('Download timed out', `"${downloadItem.filename}" did not start. The stream may need VPN or Debrid access.`);
+          return { ...d, status: 'Error', retries };
+        }
+
+        if (settings.autoRetry && retries <= 1) {
+          return { ...d, status: 'Queued', retries };
+        }
+
+        Alert.alert('Download failed', `"${downloadItem.filename}"\n${errMsg.substring(0, 120)}`);
+        return { ...d, status: 'Error', retries };
+      }));
+
+      delete downloadResumables.current[downloadItem.id];
+      // Note: Calling setDownloads will trigger the useEffect for processQueue(), automatically freeing the slot
+    }
+  };
+
+  const pauseDownload = async (id) => {
+    const entry = downloadResumables.current[id];
+
+    // Handle torrent gateway downloads (polling-based)
+    if (entry?.type === 'torrent') {
+      entry.cancelled = true;
+      if (entry.pollTimer) clearTimeout(entry.pollTimer);
+      await stopGatewayTorrent(entry);
+      delete downloadResumables.current[id];
+      setDownloads((prev) => prev.map((d) => (d.id === id ? { ...d, status: 'Paused' } : d)));
+      return;
+    }
+
+    const resumable = entry?.resumable;
+
+    if (resumable) {
+      try {
+        const resumeData = await resumable.pauseAsync();
+        setDownloads((prev) => prev.map((d) => (
+          d.id === id ? { ...d, status: 'Paused', resumeData: JSON.stringify(resumeData) } : d
+        )));
+      } catch (e) {
+        await logError('Pause failed', { error: e?.message, stack: e?.stack, downloadId: id });
+      }
+      delete downloadResumables.current[id];
+      return;
+    }
+
+    setDownloads((prev) => prev.map((d) => (d.id === id ? { ...d, status: 'Paused' } : d)));
+  };
+
+  const resumeDownload = (id) => {
+    setDownloads((prev) => prev.map((d) => (
+      d.id === id ? { ...d, status: 'Queued' } : d
+    )));
+  };
+
+  const cancelDownload = async (id) => {
+    const entry = downloadResumables.current[id];
+
+    // Handle torrent gateway downloads (polling-based)
+    if (entry?.type === 'torrent') {
+      entry.cancelled = true;
+      if (entry.pollTimer) clearTimeout(entry.pollTimer);
+      await stopGatewayTorrent(entry);
+    }
+
+    const resumable = entry?.resumable;
+    if (resumable) {
+      try {
+        await resumable.pauseAsync();
+      } catch (_) { }
+    }
+    delete downloadResumables.current[id];
+
+    const item = downloads.find((d) => d.id === id);
+    if (item?.fileUri) {
+      try {
+        await FileSystem.deleteAsync(item.fileUri, { idempotent: true });
+      } catch (_) { }
+    }
+
+    setDownloads((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const completeDownload = (id, newUri = null) => {
+    setDownloads((prev) => prev.map((d) => (
+      d.id === id
+        ? {
+          ...d,
+          status: 'Completed',
+          progress: 1,
+          downloadedSize: d.totalSize || d.downloadedSize,
+          resumeData: null,
+          retries: 0,
+          ...(newUri ? { fileUri: newUri } : {})
+        }
+        : d
+    )));
+    delete downloadResumables.current[id];
+  };
+
+  const clearCompleted = () => {
+    setDownloads((prev) => {
+      const remaining = prev.filter((d) => d.status !== 'Completed');
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(remaining)).catch(() => {});
+      return remaining;
+    });
+  };
+
+  const [likedItems, setLikedItems] = useState([]);
+
+  useEffect(() => {
+    AsyncStorage.getItem('@adm_likes_v1')
+      .then((val) => {
+        if (val) {
+          const parsed = JSON.parse(val);
+          setLikedItems(Array.isArray(parsed) ? parsed : []);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const toggleLikeItem = (item) => {
+    if (!item) return;
+    const itemId = item.id || item.imdb_id || item.imdbId;
+    if (!itemId) return;
+    setLikedItems((prev) => {
+      const exists = prev.some((x) => x.id === itemId);
+      let updated;
+      if (exists) {
+        updated = prev.filter((x) => x.id !== itemId);
+      } else {
+        const cleanItem = {
+          id: itemId,
+          name: item.name || item.title || '',
+          poster: item.poster || '',
+          background: item.background || '',
+          type: item.type || 'movie',
+          year: item.year || '',
+          imdbRating: item.imdbRating || '',
+          genres: item.genres || item.genre || [],
+        };
+        updated = [cleanItem, ...prev];
+      }
+      AsyncStorage.setItem('@adm_likes_v1', JSON.stringify(updated)).catch(() => {});
+      return updated;
+    });
+  };
+
+  const installProvider = async (provider) => {
+    await extensionManager.installProvider(provider);
+    setProviders([...extensionManager.installedProviders]);
+  };
+
+  const uninstallProvider = async (providerValue) => {
+    await extensionManager.uninstallProvider(providerValue);
+    setProviders([...extensionManager.installedProviders]);
+  };
+
+  const toggleProvider = async (providerValue, isEnabled) => {
+    await extensionManager.toggleProvider(providerValue, isEnabled);
+    setProviders([...extensionManager.installedProviders]);
+  };
+
+  const enableAllProviders = async () => {
+    await extensionManager.enableAllProviders();
+    setProviders([...extensionManager.installedProviders]);
+  };
+
+  const syncProviders = async (force = false) => {
+    await extensionManager.syncManifestProviders(force);
+    setProviders([...extensionManager.installedProviders]);
+  };
+
+  return (
+    <DownloadContext.Provider
+      value={{
+        downloads,
+        addDownload,
+        pauseDownload,
+        resumeDownload,
+        cancelDownload,
+        clearCompleted,
+        settings,
+        updateSettings,
+        addons,
+        addAddon,
+        removeAddon,
+        refreshAddons,
+        likedItems,
+        toggleLikeItem,
+        isPlayerActive,
+        setIsPlayerActive,
+        providers,
+        installProvider,
+        uninstallProvider,
+        toggleProvider,
+        enableAllProviders,
+        syncProviders,
+        isContextReady,
+      }}
+    >
+      {children}
+    </DownloadContext.Provider>
+  );
+};

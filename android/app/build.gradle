@@ -1,0 +1,351 @@
+
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    kotlinOptions {
+        allWarningsAsErrors = false
+    }
+}
+
+def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
+
+/**
+ * This is the configuration block to customize your React Native Android app.
+ * By default you don't need to apply any configuration, just uncomment the lines you need.
+ */
+react {
+    // Run node-based resolution commands defensively — when Gradle runs in different
+    // environments the child process may fail and return empty output. Provide safe
+    // fallbacks so the build script doesn't NPE.
+    def runNode = { args ->
+        try {
+            def proc = (['node'] + args).execute(null, rootDir)
+            proc.waitFor()
+            def out = proc.in.text?.trim()
+            return out && out.length() > 0 ? out : null
+        } catch (Exception e) {
+            return null
+        }
+    }
+
+    def entryResolved = runNode(['-e', "require('expo/scripts/resolveAppEntry')", projectRoot, 'android', 'absolute'])
+    if (entryResolved) {
+        entryFile = file(entryResolved)
+    } else {
+        entryFile = file(projectRoot + '/index.js')
+    }
+
+    def rnPkg = runNode(['--print', "require.resolve('react-native/package.json')"])
+    if (rnPkg) {
+        reactNativeDir = new File(rnPkg).getParentFile().getAbsoluteFile()
+    } else {
+        reactNativeDir = new File(projectRoot + '/node_modules/react-native').getAbsoluteFile()
+    }
+
+    def hermesPkg = runNode(['--print', "require.resolve('hermes-compiler/package.json', { paths: [require.resolve('react-native/package.json')] })"])
+    if (hermesPkg) {
+        hermesCommand = new File(hermesPkg).getParentFile().getAbsolutePath() + "/hermesc/%OS-BIN%/hermesc"
+    } else {
+        hermesCommand = ''
+    }
+
+    def codegenPkg = runNode(['--print', "require.resolve('@react-native/codegen/package.json', { paths: [require.resolve('react-native/package.json')] })"])
+    if (codegenPkg) {
+        codegenDir = new File(codegenPkg).getParentFile().getAbsoluteFile()
+    } else {
+        codegenDir = new File(projectRoot + '/node_modules/@react-native/codegen').getAbsoluteFile()
+    }
+
+    def cliResolved = runNode(['--print', "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })"])
+    if (cliResolved) {
+        cliFile = new File(cliResolved)
+    } else {
+        cliFile = new File(projectRoot + '/node_modules/@expo/cli')
+    }
+
+    bundleCommand = "export:embed"
+    println "React Native Bundle Configuration:"
+    println "  - bundleCommand: ${bundleCommand}"
+    println "  - entryFile: ${entryFile}"
+
+    /* Autolinking */
+    autolinkLibrariesWithApp()
+}
+
+/**
+ * Set this to true in release builds to optimize the app using [R8](https://developer.android.com/topic/performance/app-optimization/enable-app-optimization).
+ */
+def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()
+
+/**
+ * The preferred build flavor of JavaScriptCore (JSC)
+ *
+ * For example, to use the international variant, you can use:
+ * `def jscFlavor = 'org.webkit:android-jsc-intl:+'`
+ *
+ * The international variant includes ICU i18n library and necessary data
+ * allowing to use e.g. `Date.toLocaleString` and `String.localeCompare` that
+ * give correct results when using with locales other than en-US. Note that
+ * this variant is about 6MiB larger per architecture than default.
+ */
+def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace 'com.rohan.admclone'
+    defaultConfig {
+        applicationId 'com.rohan.admclone'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+
+        buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        
+        // Optimize native libraries.
+        ndk {
+            debugSymbolLevel 'NONE'
+        }
+    }
+    splits {
+        abi {
+            reset()
+            enable true
+            // nodejs-mobile-react-native@0.8.2 ships prebuilt libnode.so for ALL ABIs:
+            // arm64-v8a (all modern real devices), armeabi-v7a (old 32-bit devices),
+            // x86_64 (emulators), x86 (old emulators).
+            // Enable universalApk so a single APK can be installed on both mobile and TV.
+            universalApk true
+            include "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+        }
+    }
+    
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        release {
+            // Caution! In production, you need to generate your own keystore file.
+            // see https://reactnative.dev/docs/signed-apk-android.
+            signingConfig signingConfigs.debug
+            // R8 minification is DISABLED intentionally:
+            // Expo SDK 55 + New Architecture + kotlin.reflect (used by expo-modules-core's
+            // LazyKType / TypeConverterProviderImpl) requires Kotlin @Metadata annotations
+            // at runtime. R8 strips them even with keep rules, causing:
+            //   "Unresolved class: class java.lang.String (kind = null)" at startup.
+            // Minification saves ~120MB but causes a hard crash — not worth it.
+            shrinkResources false
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            def enablePngCrunchInRelease = findProperty('android.enablePngCrunchInReleaseBuilds') ?: 'true'
+            crunchPngs enablePngCrunchInRelease.toBoolean()
+            
+            // Disable lint checks for release builds
+            lintOptions {
+                checkReleaseBuilds false
+                abortOnError false
+            }
+            
+            // Additional optimizations
+            ndk {
+                debugSymbolLevel 'NONE'
+            }
+            
+        }
+        debug {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            shrinkResources false
+            
+            // Strip debug symbols even in debug builds
+            ndk {
+                debugSymbolLevel 'SYMBOL_TABLE'
+            }
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            // extractNativeLibs was removed from AndroidManifest.xml (AGP now requires it here).
+            // Always use legacy packaging so libnode.so is extracted on install (needed for
+            // 16KB-page devices / Android 15+) and so VLC's .so files are found at runtime.
+            useLegacyPackaging true
+            // Compress native libraries and keep required startup DSOs.
+            pickFirsts += ['**/libc++_shared.so', '**/libfbjni.so', '**/libVLC.so', '**/libvlcjni.so']
+            // Ensure critical native libraries required at startup are not stripped
+            // This prevents runtime errors like "couldn't find DSO to load: libreactnative.so"
+            doNotStrip += ['**/libreactnative.so', '**/libhermes.so', '**/libjsc.so', '**/libnode.so', '**/libVLC.so', '**/libvlcjni.so']
+        }
+        resources {
+            excludes += [
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE',
+                'META-INF/LICENSE.txt',
+                'META-INF/license.txt',
+                'META-INF/NOTICE',
+                'META-INF/NOTICE.txt',
+                'META-INF/notice.txt',
+                'META-INF/ASL2.0',
+                // NOTE: Do NOT exclude 'META-INF/*.kotlin_module', '**/kotlin/**', or '**/*.kotlin_metadata'
+                // Kotlin reflection (used by expo-modules-core to resolve built-in types like kotlin.String)
+                // reads .kotlin_builtins files stored under kotlin/ in the JAR.
+                // Stripping those causes KotlinReflectionInternalError: Unresolved class: java.lang.String
+                'META-INF/versions/**',
+                'META-INF/*.version',
+                'META-INF/com.android.tools/**',
+                'META-INF/proguard/**',
+                'META-INF/maven/**',
+                'DebugProbesKt.bin'
+            ]
+        }
+    }
+    androidResources {
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+}
+
+// Wipe any files that the standalone dev gateway may have downloaded during
+// testing.  They must never be packed into the APK.
+task cleanNodejsDownloads {
+    description 'Remove torrent-gateway download cache from nodejs-assets before packaging'
+    doFirst {
+        def downloadsDir = new File("${rootProject.projectDir}/../nodejs-assets/nodejs-project/downloads")
+        if (downloadsDir.exists()) {
+            def deleted = downloadsDir.deleteDir()
+            downloadsDir.mkdirs() // keep the empty folder so Node.js mkdir never fails
+            println "[cleanNodejsDownloads] cleared ${downloadsDir} (deleted=${deleted})"
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name == 'GenerateNodeProjectAssetsLists') {
+        task.dependsOn cleanNodejsDownloads
+    }
+}
+
+// Apply static values from `gradle.properties` to the `android.packagingOptions`
+// Accepts values in comma delimited lists, example:
+// android.packagingOptions.pickFirsts=/LICENSE,**/picasa.ini
+["pickFirsts", "excludes", "merges", "doNotStrip"].each { prop ->
+    // Split option: 'foo,bar' -> ['foo', 'bar']
+    def options = (findProperty("android.packagingOptions.$prop") ?: "").split(",");
+    // Trim all elements in place.
+    for (i in 0..<options.size()) options[i] = options[i].trim();
+    // `[] - ""` is essentially `[""].filter(Boolean)` removing all empty strings.
+    options -= ""
+
+    if (options.length > 0) {
+        println "android.packagingOptions.$prop += $options ($options.length)"
+        // Ex: android.packagingOptions.pickFirsts += '**/SCCS/**'
+        options.each {
+            android.packagingOptions[prop] += it
+        }
+    }
+}
+
+dependencies {
+    // The version of react-native is set by the React Native Gradle Plugin
+    implementation("com.facebook.react:react-android")
+
+    def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
+    def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";
+    def isWebpAnimatedEnabled = (findProperty('expo.webp.animated') ?: "") == "true";
+
+    if (isGifEnabled) {
+        // For animated gif support
+        implementation("com.facebook.fresco:animated-gif:${expoLibs.versions.fresco.get()}")
+    }
+
+    if (isWebpEnabled) {
+        // For webp support
+        implementation("com.facebook.fresco:webpsupport:${expoLibs.versions.fresco.get()}")
+        if (isWebpAnimatedEnabled) {
+            // Animated webp support
+            implementation("com.facebook.fresco:animated-webp:${expoLibs.versions.fresco.get()}")
+        }
+    }
+
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    } else {
+        implementation jscFlavor
+    }
+}
+
+// Add bundle verification task
+afterEvaluate {
+    // Verify bundle exists after React Native bundle tasks
+    tasks.matching { it.name.startsWith('createBundle') }.configureEach { bundleTask ->
+        bundleTask.doLast {
+            def bundleFile = null
+            
+            // Check for bundle in various possible locations
+            def possibleBundlePaths = [
+                new File(buildDir, "generated/assets/createBundleReleaseJsAndAssets/index.android.bundle"),
+                new File(buildDir, "generated/assets/createBundleDebugJsAndAssets/index.android.bundle"),
+                new File(buildDir, "generated/assets/react/release/index.android.bundle"),
+                new File(buildDir, "generated/assets/react/debug/index.android.bundle"),
+                new File(buildDir, "intermediates/assets/release/index.android.bundle"),
+                new File(buildDir, "intermediates/assets/debug/index.android.bundle")
+            ]
+            
+            for (def path : possibleBundlePaths) {
+                if (path.exists()) {
+                    bundleFile = path
+                    break
+                }
+            }
+            
+            if (bundleFile != null && bundleFile.exists()) {
+                def bundleSize = bundleFile.length()
+                println "✓ Bundle verification PASSED:"
+                println "  - Bundle file: ${bundleFile.absolutePath}"
+                println "  - Bundle size: ${String.format('%.2f', bundleSize / 1024.0)} KB"
+                
+                // Verify bundle is not empty
+                if (bundleSize < 1024) {
+                    throw new GradleException("Bundle file is too small (${bundleSize} bytes). Bundle generation may have failed.")
+                }
+            } else {
+                println "✗ Bundle verification FAILED:"
+                println "  - Bundle file not found in expected locations"
+                println "  - Searched paths:"
+                possibleBundlePaths.each { println "    - ${it.absolutePath}" }
+                println "  - Build directory: ${buildDir.absolutePath}"
+                
+                // List actual contents of generated/assets directory for debugging
+                def generatedAssetsDir = new File(buildDir, "generated/assets")
+                if (generatedAssetsDir.exists()) {
+                    println "  - Generated assets directory contents:"
+                    generatedAssetsDir.eachFileRecurse { file ->
+                        if (file.isFile()) {
+                            println "    - ${file.absolutePath}"
+                        }
+                    }
+                }
+                
+                throw new GradleException("Bundle file not found after bundle generation. Check Metro bundler logs for errors.")
+            }
+        }
+    }
+    
+    // Also verify bundle is included in the APK
+    tasks.matching { it.name.startsWith('package') && it.name.contains('Release') }.configureEach { packageTask ->
+        packageTask.doLast {
+            println "✓ APK packaging completed for ${packageTask.name}"
+            println "  - Verify bundle is embedded by checking split APK contents, e.g.: unzip -l app-arm64-v8a-release.apk | grep 'index.android.bundle'"
+        }
+    }
+}
+
