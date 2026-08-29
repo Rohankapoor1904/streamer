@@ -526,4 +526,14 @@ npm run type-check  # Run compiler diagnostics check
   * **FIX[5] — Version Increment**: Bumped version to `1.0.12` in `package.json` and `app.json`.
   * **BUILD[6] — Release Build & Artifact Verification**: Verified clean compilation with `tsc --noEmit`, all 11 test suites passing (201/201 tests), and built production release APKs via `build_release.ps1`.
 
+- **Heap OOM Fix & Lazy LRU Module Compilation on Real Devices (Session 49 - 2026-08-29)**:
+  * **ROOT CAUSE**: The system crash logcat dump (`dropbox data_app_crash`) on real device `realme GT 6T (c35974e7)` revealed `java.lang.OutOfMemoryError: Failed to allocate a 16 byte allocation ... target footprint 536870912, growth limit 536870912`. Eagerly evaluating and retaining all 50 providers (250 modules) simultaneously in RAM on boot, combined with `CONCURRENCY_LIMIT = 12` scraping workers, bloated the Java/Hermes heap past 512MB during background sync and stream extraction.
+  * **FIX[1] — Lazy Module Compilation & Indexing**: Shifted `loadInstalledModules()` in [ExtensionManager.js](file:///d:/rohan/adm/streamer/src/utils/ExtensionManager.js) to index raw code strings in `this.rawProviderFiles` (<2MB footprint). Modules are now compiled strictly on-demand when accessed via `getOrCompileProviderModule(providerValue)`.
+  * **FIX[2] — LRU Compiled Module Cache**: Configured `loadedModules` as an LRU cache with `MAX_ACTIVE_COMPILED_MODULES = 6`. Evicts oldest compiled closures automatically when new providers execute, freeing memory for garbage collection.
+  * **FIX[3] — Safe Scraper Concurrency**: Reduced stream extraction worker concurrency from 12 to 4 and search query concurrency from 15 to 4.
+  * **DEVICE VERIFICATION**: Built release APK `app-arm64-v8a-release.apk` (`BUILD SUCCESSFUL in 1m 4s`), installed onto physical `realme GT 6T (c35974e7)`, launched app, and verified via Logcat: `Indexed 49/50 providers from disk cache into memory (lazy compilation enabled). Active compiled modules in RAM: 0.` Verified movie details opening and real-time multi-provider stream extraction (HubCDN 4K, CF Worker, Pixeldrain, Torrentio 4K) with 0 crashes and low memory footprint.
+
+
+
+
 

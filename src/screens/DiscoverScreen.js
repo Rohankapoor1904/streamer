@@ -29,6 +29,7 @@ import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/cont
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
 import { FlashList } from '@shopify/flash-list';
+import { extensionManager } from '../utils/ExtensionManager';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const HERO_HEIGHT = 260;
@@ -193,15 +194,18 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
 });
 
 const DiscoverScreen = ({ navigation }) => {
-    const { settings } = useDownloads();
+    const { settings, providers } = useDownloads();
     const { theme: contextTheme } = useTheme();
     const theme = contextTheme || (settings.darkMode ? darkTheme : lightTheme);
     const [query, setQuery] = useState('');
     const [searchMovies, setSearchMovies] = useState([]);
     const [searchSeries, setSearchSeries] = useState([]);
+    const [searchProviderPosts, setSearchProviderPosts] = useState([]);
     const [isSearchFocused, setIsSearchFocused] = useState(false);
     const searchInputRef = useRef(null);
 
+    const [selectedSource, setSelectedSource] = useState('cinemeta'); // 'cinemeta' or provider.value
+    const [providerCatalogs, setProviderCatalogs] = useState([]);
     const [activeTab, setActiveTab] = useState('movie');
     const [activeGenre, setActiveGenre] = useState('Default');
     const [sortBy, setSortBy] = useState('Default'); // 'Default' | 'Newest' | 'Oldest'
@@ -219,8 +223,6 @@ const DiscoverScreen = ({ navigation }) => {
     const [continueList, setContinueList] = useState([]);
 
     // Determine whether the current connection is cellular (or unknown/limited).
-    // We treat anything that is NOT WiFi or Ethernet as cellular so we always
-    // pick the lighter image on metered/slow connections.
     const updateNetworkType = useCallback((state) => {
         const { WIFI, ETHERNET } = Network.NetworkStateType;
         const isHighBandwidth = state.isConnected && (
@@ -229,15 +231,12 @@ const DiscoverScreen = ({ navigation }) => {
         setIsCellular(!isHighBandwidth);
     }, []);
 
-    // Subscribe to network state changes so the image quality adapts in real-time
-    // (WiFi â†’ cellular and vice-versa while the screen is mounted).
+    // Subscribe to network state changes
     useEffect(() => {
-        // Initial check
         Network.getNetworkStateAsync()
             .then(updateNetworkType)
-            .catch(() => setIsCellular(true)); // fail-safe: assume cellular/metered
+            .catch(() => setIsCellular(true));
 
-        // Live subscription
         const subscription = Network.addNetworkStateListener(updateNetworkType);
         return () => subscription?.remove();
     }, [updateNetworkType]);
@@ -265,23 +264,32 @@ const DiscoverScreen = ({ navigation }) => {
         return () => sub.remove();
     }, [refreshContinueWatching]);
 
-    // Detect network type once on mount â€” this drives image quality selection
-    // NOTE: replaced by the updateNetworkType + subscription block above.
-
     // Refs keep the latest flag values accessible inside callbacks without stale closures.
     const isFetchingRef = useRef(false);
     const hasMoreRef = useRef(true);
     const skipRef = useRef(0);
     const activeTabRef = useRef(activeTab);
     const activeGenreRef = useRef('Default');
+    const selectedSourceRef = useRef(selectedSource);
 
-    const genresList = activeTab === 'movie' ? MOVIE_GENRES : SERIES_GENRES;
+    // Dynamic genre list based on active source
+    const genresList = useMemo(() => {
+        if (selectedSource === 'cinemeta') {
+            return activeTab === 'movie' ? MOVIE_GENRES : SERIES_GENRES;
+        }
+        if (providerCatalogs && providerCatalogs.length > 0) {
+            return providerCatalogs.map(c => c.title || c.filter || 'All');
+        }
+        return ['All', 'Latest', 'Movies', 'Series'];
+    }, [selectedSource, activeTab, providerCatalogs]);
 
     useEffect(() => {
         const subscription = DeviceEventEmitter.addListener('ResetDiscoverSearch', () => {
             setQuery('');
             activeTabRef.current = 'movie';
             activeGenreRef.current = 'Default';
+            selectedSourceRef.current = 'cinemeta';
+            setSelectedSource('cinemeta');
             setActiveTab('movie');
             setActiveGenre('Default');
             setSortBy('Default');
@@ -296,10 +304,34 @@ const DiscoverScreen = ({ navigation }) => {
         return () => clearTimeout(delayDebounce);
     }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Reset and load fresh data when tab or genre changes.
+    // When selectedSource changes, load its catalog filters
+    useEffect(() => {
+        selectedSourceRef.current = selectedSource;
+        if (selectedSource !== 'cinemeta') {
+            extensionManager.getCatalog(selectedSource).then(cats => {
+                const list = Array.isArray(cats) ? cats : [];
+                setProviderCatalogs(list);
+                if (list.length > 0) {
+                    const firstTitle = list[0].title || list[0].filter || 'All';
+                    activeGenreRef.current = firstTitle;
+                    setActiveGenre(firstTitle);
+                } else {
+                    activeGenreRef.current = 'All';
+                    setActiveGenre('All');
+                }
+            }).catch(() => {
+                setProviderCatalogs([]);
+                activeGenreRef.current = 'All';
+                setActiveGenre('All');
+            });
+        }
+    }, [selectedSource]);
+
+    // Reset and load fresh data when source, tab or genre changes.
     useEffect(() => {
         activeTabRef.current = activeTab;
         activeGenreRef.current = activeGenre;
+        selectedSourceRef.current = selectedSource;
         if (!query.trim()) {
             setCatalogData([]);
             skipRef.current = 0;
@@ -307,11 +339,11 @@ const DiscoverScreen = ({ navigation }) => {
             hasMoreRef.current = true;
             setHasMore(true);
             isFetchingRef.current = false;
-            loadCatalogPage(0, true, activeTab, activeGenre);
+            loadCatalogPage(0, true, activeTab, activeGenre, selectedSource);
         }
-    }, [activeTab, activeGenre]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [activeTab, activeGenre, selectedSource]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const loadCatalogPage = useCallback(async (currentSkip, isReset, tab, genre) => {
+    const loadCatalogPage = useCallback(async (currentSkip, isReset, tab, genre, source = selectedSourceRef.current) => {
         if (isFetchingRef.current && !isReset) return;
         if (!isReset && !hasMoreRef.current) return;
 
@@ -319,14 +351,38 @@ const DiscoverScreen = ({ navigation }) => {
         setIsFetching(true);
         try {
             let newItems = [];
-            if (genre === 'Default' || genre === 'Popular') {
-                newItems = await fetchPopular(tab, currentSkip);
+            if (source === 'cinemeta') {
+                if (genre === 'Default' || genre === 'Popular') {
+                    newItems = await fetchPopular(tab, currentSkip);
+                } else {
+                    newItems = await fetchCatalog(tab, 'top', genre, currentSkip);
+                }
             } else {
-                newItems = await fetchCatalog(tab, 'top', genre, currentSkip);
+                const matchedCat = (providerCatalogs || []).find(c => (c.title === genre || c.filter === genre));
+                const filterParam = matchedCat ? (matchedCat.filter ?? matchedCat.title) : (genre === 'All' || genre === 'Default' ? '' : genre);
+                const pageNum = Math.floor(currentSkip / 20) + 1;
+                const providerPosts = await extensionManager.getPosts({
+                    filter: filterParam,
+                    page: pageNum,
+                    providerValue: source
+                });
+                if (Array.isArray(providerPosts)) {
+                    newItems = providerPosts.map(p => ({
+                        id: p.link || p.id || p.title,
+                        name: p.title || p.name,
+                        title: p.title || p.name,
+                        poster: p.image || p.poster,
+                        background: p.image || p.poster,
+                        link: p.link,
+                        provider: source,
+                        type: p.type || 'movie'
+                    }));
+                }
             }
 
             if (newItems && newItems.length > 0) {
-                const nextSkip = currentSkip + ITEMS_PER_PAGE;
+                const step = source === 'cinemeta' ? ITEMS_PER_PAGE : 20;
+                const nextSkip = currentSkip + step;
                 setCatalogData(prev => isReset ? newItems : [...prev, ...newItems]);
                 skipRef.current = nextSkip;
                 setSkip(nextSkip);
@@ -340,14 +396,11 @@ const DiscoverScreen = ({ navigation }) => {
             isFetchingRef.current = false;
             setIsFetching(false);
         }
-    }, []);
-
-    // Keep old name as alias for backward compat inside effects above.
-    const loadCatalogData = loadCatalogPage;
+    }, [providerCatalogs]);
 
     const handleLoadMore = useCallback(() => {
         if (!isFetchingRef.current && hasMoreRef.current && !query.trim()) {
-            loadCatalogPage(skipRef.current, false, activeTabRef.current, activeGenreRef.current);
+            loadCatalogPage(skipRef.current, false, activeTabRef.current, activeGenreRef.current, selectedSourceRef.current);
         }
     }, [loadCatalogPage, query]);
 
@@ -355,15 +408,18 @@ const DiscoverScreen = ({ navigation }) => {
         if (!query.trim()) {
             setSearchMovies([]);
             setSearchSeries([]);
+            setSearchProviderPosts([]);
             return;
         }
         setIsFetching(true);
-        const [movieResults, seriesResults] = await Promise.all([
+        const [movieResults, seriesResults, providerResults] = await Promise.all([
             searchMetas('movie', query),
-            searchMetas('series', query)
+            searchMetas('series', query),
+            extensionManager.searchAllProvidersPosts({ searchQuery: query })
         ]);
         setSearchMovies(movieResults);
         setSearchSeries(seriesResults);
+        setSearchProviderPosts(Array.isArray(providerResults) ? providerResults : []);
         setIsFetching(false);
     };
 
@@ -373,22 +429,13 @@ const DiscoverScreen = ({ navigation }) => {
         hasMoreRef.current = true;
         isFetchingRef.current = false;
         try {
-            let newItems = [];
-            if (activeGenreRef.current === 'Default' || activeGenreRef.current === 'Popular') {
-                newItems = await fetchPopular(activeTabRef.current, 0);
-            } else {
-                newItems = await fetchCatalog(activeTabRef.current, 'top', activeGenreRef.current, 0);
-            }
-            if (newItems && newItems.length > 0) {
-                setCatalogData(newItems);
-                skipRef.current = ITEMS_PER_PAGE;
-            }
+            await loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current, selectedSourceRef.current);
         } catch (e) {
             console.error('Refresh error:', e);
         } finally {
             setRefreshing(false);
         }
-    }, []);
+    }, [loadCatalogPage]);
 
     const featuredItem = useMemo(() => catalogData[0] || null, [catalogData]);
 
@@ -596,7 +643,7 @@ const DiscoverScreen = ({ navigation }) => {
     );
 
     const isSearching = query.trim().length > 0;
-    const hasSearchResults = searchMovies.length > 0 || searchSeries.length > 0;
+    const hasSearchResults = searchMovies.length > 0 || searchSeries.length > 0 || searchProviderPosts.length > 0;
 
     const renderFooter = () => {
         if (!isFetching) return <View style={{ height: 40 }} />;
@@ -688,6 +735,55 @@ const DiscoverScreen = ({ navigation }) => {
                 </View>
 
                 {!isSearching && (
+                    <View style={{ marginBottom: 4 }}>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 4, gap: 8 }}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.typeChip,
+                                    {
+                                        borderColor: selectedSource === 'cinemeta' ? theme.colors.primary : theme.colors.border,
+                                        backgroundColor: selectedSource === 'cinemeta' ? theme.colors.primaryLight : theme.colors.surface,
+                                    }
+                                ]}
+                                onPress={() => {
+                                    if (selectedSource !== 'cinemeta') {
+                                        setSelectedSource('cinemeta');
+                                        setActiveGenre('Default');
+                                    }
+                                }}
+                            >
+                                <Ionicons name="sparkles" size={13} color={selectedSource === 'cinemeta' ? theme.colors.primary : theme.colors.textSecondary} style={{ marginRight: 4 }} />
+                                <Text style={[styles.typeChipText, { color: selectedSource === 'cinemeta' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                                    All (Cinemeta)
+                                </Text>
+                            </TouchableOpacity>
+                            {(providers || []).filter(p => !extensionManager.isProviderDisabled(p.value)).map(p => (
+                                <TouchableOpacity
+                                    key={p.value}
+                                    style={[
+                                        styles.typeChip,
+                                        {
+                                            borderColor: selectedSource === p.value ? theme.colors.primary : theme.colors.border,
+                                            backgroundColor: selectedSource === p.value ? theme.colors.primaryLight : theme.colors.surface,
+                                        }
+                                    ]}
+                                    onPress={() => {
+                                        if (selectedSource !== p.value) {
+                                            setSelectedSource(p.value);
+                                        }
+                                    }}
+                                >
+                                    <Ionicons name="film-outline" size={13} color={selectedSource === p.value ? theme.colors.primary : theme.colors.textSecondary} style={{ marginRight: 4 }} />
+                                    <Text style={[styles.typeChipText, { color: selectedSource === p.value ? theme.colors.primary : theme.colors.textSecondary }]}>
+                                        {p.display_name || p.value}
+                                    </Text>
+                                </TouchableOpacity>
+                            ))}
+                        </ScrollView>
+                    </View>
+                )}
+
+                {!isSearching && (
                     <View>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.genreTabs}>
                             {genresList.map((genre) => (
@@ -744,6 +840,41 @@ const DiscoverScreen = ({ navigation }) => {
                                         data={searchSeries}
                                         keyExtractor={(item) => item.id}
                                         renderItem={renderHorizontalItem('series')}
+                                        showsHorizontalScrollIndicator={false}
+                                        contentContainerStyle={styles.horizontalList}
+                                        keyboardShouldPersistTaps="handled"
+                                    />
+                                </View>
+                            )}
+                            {searchProviderPosts.length > 0 && (
+                                <View style={styles.sectionContainer}>
+                                    <View style={styles.sectionHeader}>
+                                        <Ionicons name="globe-outline" size={18} color={theme.colors.primary} style={{ marginRight: 6 }} />
+                                        <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Direct Provider Releases</Text>
+                                    </View>
+                                    <FlatList
+                                        horizontal
+                                        data={searchProviderPosts}
+                                        keyExtractor={(item, idx) => `${item.provider}-${item.link || item.id || idx}`}
+                                        renderItem={({ item }) => (
+                                            <TouchableOpacity
+                                                style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
+                                                activeOpacity={0.85}
+                                                onPress={() => handleItemPress(item, 'movie')}
+                                            >
+                                                <View style={styles.horizontalPosterWrap}>
+                                                    <HorizontalPoster item={{ poster: item.poster || item.image, name: item.title || item.name }} theme={theme} />
+                                                    {item.provider && (
+                                                        <View style={[styles.ratingBadge, styles.ratingBadgeSmall, { backgroundColor: 'rgba(99, 102, 241, 0.9)' }]}>
+                                                            <Text style={{ color: '#fff', fontSize: 8, fontWeight: '800' }}>{item.provider.toUpperCase()}</Text>
+                                                        </View>
+                                                    )}
+                                                </View>
+                                                <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={2}>
+                                                    {item.title || item.name}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        )}
                                         showsHorizontalScrollIndicator={false}
                                         contentContainerStyle={styles.horizontalList}
                                         keyboardShouldPersistTaps="handled"

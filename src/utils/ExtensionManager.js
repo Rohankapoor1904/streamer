@@ -190,22 +190,83 @@ var __generator = (this && this.__generator) || function(thisArg, body) {
  *  - Nested async functions (recursive processing of body)
  *  - `await expr` → `yield expr`
  */
+/**
+ * Replaces `await <UnaryExpr>` with `(yield (<UnaryExpr>))`.
+ * Ensures yield has proper expression precedence when evaluated by Hermes.
+ */
+function replaceAwaitWithYield(body) {
+  if (typeof body !== 'string' || !body.includes('await')) return body;
+  let result = '';
+  let i = 0;
+  while (i < body.length) {
+    if (body.slice(i, i + 5) === 'await' && (i === 0 || /[\s\(\[\{;,=!:?&|+\-*\/<>]/.test(body[i - 1])) && (i + 5 >= body.length || /[\s\(\[\{]/.test(body[i + 5]))) {
+      i += 5;
+      while (i < body.length && /\s/.test(body[i])) i++;
+      
+      const exprStart = i;
+      let depthParen = 0, depthBracket = 0, depthBrace = 0;
+      
+      while (i < body.length) {
+        const c = body[i];
+        if (c === '"' || c === "'" || c === '`') {
+          const q = c;
+          i++;
+          while (i < body.length && body[i] !== q) { if (body[i] === '\\') i++; i++; }
+        } else if (c === '(') { depthParen++; }
+        else if (c === ')') {
+          if (depthParen === 0) break;
+          depthParen--;
+        } else if (c === '[') { depthBracket++; }
+        else if (c === ']') {
+          if (depthBracket === 0) break;
+          depthBracket--;
+        } else if (c === '{') { depthBrace++; }
+        else if (c === '}') {
+          if (depthBrace === 0) break;
+          depthBrace--;
+        } else if (depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
+          if (c === ';' || c === ',' || c === '\n' || c === '}' || c === ')' || c === ']') break;
+          if (c === '=' || c === '+' || c === '-' || c === '*' || c === '/' || c === '%' || c === '<' || c === '>' || c === '?' || c === ':') break;
+          if (c === '|' || c === '&' || c === '^') break;
+        }
+        i++;
+      }
+      
+      const rawExpr = body.slice(exprStart, i).trim();
+      const processedExpr = replaceAwaitWithYield(rawExpr);
+      result += `(yield (${processedExpr}))`;
+    } else if (body[i] === '"' || body[i] === "'" || body[i] === '`') {
+      const q = body[i];
+      const start = i;
+      i++;
+      while (i < body.length && body[i] !== q) { if (body[i] === '\\') i++; i++; }
+      i++;
+      result += body.slice(start, i);
+    } else {
+      result += body[i];
+      i++;
+    }
+  }
+  return result;
+}
+
+/**
+ * Hermes-compatible async→generator source transpiler.
+ * Converts all async patterns to __awaiter + function* generator patterns.
+ */
 function transpileAsyncToGenerator(code) {
   if (typeof code !== 'string') return code;
   if (!code.includes('async')) return code;
   try {
-    // Phase 1: Replace await → yield
-    let result = code.replace(/\bawait\b(\s*)/g, function(m, ws) { return 'yield' + (ws || ' '); });
-
-    // Phase 2: Recursively transform async function declarations and async arrow functions
+    let result = code;
     let changed = true;
     let iterations = 0;
-    while (changed && iterations < 30) {
+    while (changed && iterations < 60) {
       changed = false;
       iterations++;
 
-      // Transform `async function name(params) {`
-      const namedRe = /\basync\s+function\s*(\w*)\s*(\([^)]*\))\s*\{/g;
+      // Transform `async function name(...) {` or `async function(...) {`
+      const namedRe = /\basync\s+function\s*([\w$]*)\s*(\([^{]*\))\s*\{/g;
       let match;
       while ((match = namedRe.exec(result)) !== null) {
         const openPos = match.index + match[0].length - 1;
@@ -214,8 +275,9 @@ function transpileAsyncToGenerator(code) {
 
         const name = match[1];
         const params = match[2];
-        const body = result.slice(openPos + 1, closePos);
-        const transpiledBody = transpileAsyncToGenerator(body);
+        const rawBody = result.slice(openPos + 1, closePos);
+        const bodyWithYield = replaceAwaitWithYield(rawBody);
+        const transpiledBody = transpileAsyncToGenerator(bodyWithYield);
         const header = name
           ? 'function ' + name + params + ' { return __awaiter(this, arguments, void 0, function*() {'
           : 'function' + params + ' { return __awaiter(this, arguments, void 0, function*() {';
@@ -227,8 +289,8 @@ function transpileAsyncToGenerator(code) {
       }
       if (changed) continue;
 
-      // Transform `async (params) => {` or `async name => {`
-      const arrowRe = /\basync\s+(\([^)]*\)|[\w$]+)\s*=>\s*\{/g;
+      // Transform `async (params) => {` or `async() => {` or `async param => {`
+      const arrowRe = /\basync\s*(\([^{]*\)|[\w$]+)\s*=>\s*\{/g;
       while ((match = arrowRe.exec(result)) !== null) {
         const openPos = match.index + match[0].length - 1;
         const closePos = _findMatchingBrace(result, openPos);
@@ -236,8 +298,9 @@ function transpileAsyncToGenerator(code) {
 
         const params = match[1];
         const normalizedParams = params.startsWith('(') ? params : ('(' + params + ')');
-        const body = result.slice(openPos + 1, closePos);
-        const transpiledBody = transpileAsyncToGenerator(body);
+        const rawBody = result.slice(openPos + 1, closePos);
+        const bodyWithYield = replaceAwaitWithYield(rawBody);
+        const transpiledBody = transpileAsyncToGenerator(bodyWithYield);
         const header = normalizedParams + ' => __awaiter(this, void 0, void 0, function*() {';
         const footer = '})';
 
@@ -278,6 +341,37 @@ function _findMatchingBrace(code, openPos) {
   }
   return -1;
 }
+
+// --- Hermes Function & eval global patch ---
+// Hermes's native Function constructor rejects code containing native `async/await` syntax.
+// Provider scripts (such as cinejoy chunk unpacker in autoEmbed, deobfuscators, etc.) invoke
+// `new Function(...)` or `eval(...)` at runtime. This patch transparently transpiles any async/await
+// code into generator + __awaiter so Hermes can execute it without throwing SyntaxError.
+(function installHermesFunctionPatch() {
+  try {
+    const targetGlobal = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : {});
+    const OriginalFunction = targetGlobal.Function;
+    if (!OriginalFunction || OriginalFunction.__hermesPatched__) return;
+
+    function HermesFunction(...args) {
+      if (args.length === 0) return new OriginalFunction();
+      let body = args[args.length - 1];
+      const params = args.slice(0, args.length - 1);
+      if (typeof body === 'string' && (body.includes('async ') || body.includes('async(') || body.includes('await ') || body.includes('await('))) {
+        body = ASYNC_POLYFILLS + transpileAsyncToGenerator(body);
+      }
+      return new OriginalFunction(...params, body);
+    }
+    HermesFunction.prototype = OriginalFunction.prototype;
+    HermesFunction.__hermesPatched__ = true;
+
+    targetGlobal.Function = HermesFunction;
+    if (typeof global !== 'undefined') global.Function = HermesFunction;
+  } catch (e) {
+    console.warn('[ExtensionManager] Failed to install Hermes Function patch:', e?.message || e);
+  }
+})();
+
 
 
 
@@ -606,11 +700,109 @@ class ExtensionManager {
     this.installedProviders = [];
     this.disabledProviders = new Set();
     this.rawProviderFiles = new Map(); // providerValue → { posts, stream, catalog, meta, episodes } (raw string storage, <2MB)
-    this.loadedModules = new Map(); // LRU Cache: providerValue → compiled modules (max 6 active in RAM)
-    this.MAX_ACTIVE_COMPILED_MODULES = 6;
+    this.loadedModules = new Map(); // LRU Cache: providerValue → compiled modules (max 12 active in RAM)
+    this.MAX_ACTIVE_COMPILED_MODULES = 12;
     this.isInitialized = false;
     this.isSyncing = false;
+    this.cachedUrlsData = null;
+    this.cachedDomainsData = null;
     this._providerListeners = [];
+  }
+
+  getSeedUrls() {
+    const seed = {};
+    const fallbacks = {
+      vega: { name: 'vegamovies', url: 'https://new2.vegamovies.futbol' },
+      vegamovies: { name: 'vegamovies', url: 'https://new2.vegamovies.futbol' },
+      vmovies: { name: 'vegamovies', url: 'https://new2.vegamovies.futbol' },
+      drive: { name: 'moviesdrive', url: 'https://new3.moviesdrive.futbol' },
+      moviesdrive: { name: 'moviesdrive', url: 'https://new3.moviesdrive.futbol' },
+      multi: { name: 'multimovies', url: 'https://multimovies.fyi' },
+      multimovies: { name: 'multimovies', url: 'https://multimovies.fyi' },
+      '4khdhub': { name: '4khdhub', url: 'https://4khdhub.one' },
+      '1cinevood': { name: '1cinevood', url: 'https://1cinevood.run' },
+      cinewood: { name: '1cinevood', url: 'https://1cinevood.run' },
+      cinevood: { name: '1cinevood', url: 'https://1cinevood.run' },
+      w4u: { name: 'world4ufree', url: 'https://world4ufree.diy' },
+      world4u: { name: 'world4ufree', url: 'https://world4ufree.diy' },
+      world4ufree: { name: 'world4ufree', url: 'https://world4ufree.diy' },
+      kat: { name: 'katmovies', url: 'https://katmoviehd.pet' },
+      katmovies: { name: 'katmovies', url: 'https://katmoviehd.pet' },
+      katmovieshd: { name: 'katmovies', url: 'https://katmoviehd.pet' },
+      katmoviefix: { name: 'katmoviefix', url: 'https://katmoviefix.study' },
+      mod: { name: 'moviesmod', url: 'https://moviesmod.zone' },
+      moviesmod: { name: 'moviesmod', url: 'https://moviesmod.zone' },
+      uhd: { name: 'uhdmovies', url: 'https://uhdmovies.autos' },
+      uhdmovies: { name: 'uhdmovies', url: 'https://uhdmovies.autos' },
+      lux: { name: 'luxmovies', url: 'https://new2.rogmovies.click' },
+      luxmovies: { name: 'luxmovies', url: 'https://new2.rogmovies.click' },
+      rogmovies: { name: 'luxmovies', url: 'https://new2.rogmovies.click' },
+      hdhub: { name: 'hdhub4u', url: 'https://hdhub4u.observer' },
+      hdhub4u: { name: 'hdhub4u', url: 'https://hdhub4u.observer' },
+      protonmovies: { name: 'protonmovies', url: 'https://protonmovies.lat' },
+      cinemaluxe: { name: 'cinemaluxe', url: 'https://cinemaluxe.town' },
+      filmyfly: { name: 'filmyfly', url: 'https://filmyfly.diy' },
+      gokuhd: { name: 'gokuhd', url: 'https://gokuhd.com' },
+      mkvdrama: { name: 'mkvdrama', url: 'https://mkvdrama.com' },
+      eonmovies: { name: 'eonmovies', url: 'https://eonmovies.com' },
+      movies4u: { name: 'movies4u', url: 'https://movies4u.ax' },
+      kmmovies: { name: 'kmmovies', url: 'https://kmmovies.online' },
+      zeefliz: { name: 'zeefliz', url: 'https://zeefliz.life' },
+      ringz: { name: 'ringz', url: 'https://ringz.top' },
+      netflixmirror: { name: 'nfmirror', url: 'https://netflixmirror.com' },
+      nfmirror: { name: 'nfmirror', url: 'https://netflixmirror.com' },
+      primemirror: { name: 'primemirror', url: 'https://primemirror.com' },
+      ogomovies: { name: 'ogomovies', url: 'https://ogomovies.lat' },
+      a111477: { name: 'a111477', url: 'https://a.111477.xyz' },
+      vadapav: { name: 'vadapav', url: 'https://vadapav.mov' },
+      moviezwap: { name: 'moviezwap', url: 'https://moviezwap.org' },
+      showbox: { name: 'showbox', url: 'https://showbox.media' },
+      ridomovies: { name: 'ridomovies', url: 'https://ridomovies.tv' },
+      flixhq: { name: 'flixhq', url: 'https://flixhq.to' },
+      consumet: { name: 'consumet', url: 'https://api.consumet.org' },
+      primewire: { name: 'primewire', url: 'https://primewire.tf' },
+      hianime: { name: 'hianime', url: 'https://hianime.to' },
+      animetsu: { name: 'animetsu', url: 'https://animetsu.cc' },
+      tokyoinsider: { name: 'tokyoinsider', url: 'https://tokyoinsider.com' },
+      kisskh: { name: 'kisskh', url: 'https://kisskh.co' },
+      dooflix: { name: 'dooflix', url: 'https://dooflix.app' },
+      topmovies: { name: 'topmovies', url: 'https://moviesleech.art' },
+      guardahd: { name: 'guardahd', url: 'https://guardahd.stream' },
+      skymovieshd: { name: 'skymovieshd', url: 'https://skymovieshd.ink' },
+      skymoviehd: { name: 'skymovieshd', url: 'https://skymovieshd.ink' },
+      joya9tv: { name: 'joya9tv', url: 'https://joya9tv1.com' },
+      cinefreak: { name: 'cinefreak', url: 'https://cinefreak.net' },
+      anikoto: { name: 'anikoto', url: 'https://anikoto.com' },
+      kickassanime: { name: 'kickassanime', url: 'https://kickassanime.mx' },
+      autoembed: { name: 'autoembed', url: 'https://autoembed.cc' },
+      movieboxweb: { name: 'movieboxweb', url: 'https://moviebox.ph' },
+      moviebox: { name: 'moviebox', url: 'https://moviebox.ph' },
+      extra: { name: 'extra', url: 'https://extramovies.ist' },
+    };
+
+    Object.assign(seed, fallbacks);
+
+    if (this.cachedDomainsData && typeof this.cachedDomainsData === 'object') {
+      for (const [k, v] of Object.entries(this.cachedDomainsData)) {
+        if (v) {
+          const entry = typeof v === 'string' ? { name: k, url: v } : v;
+          seed[k] = entry;
+          seed[k.toLowerCase()] = entry;
+        }
+      }
+    }
+
+    if (this.cachedUrlsData && typeof this.cachedUrlsData === 'object') {
+      for (const [k, v] of Object.entries(this.cachedUrlsData)) {
+        if (v) {
+          const entry = typeof v === 'string' ? { name: k, url: v } : v;
+          seed[k] = entry;
+          seed[k.toLowerCase()] = entry;
+        }
+      }
+    }
+
+    return seed;
   }
 
   onProvidersUpdated(listener) {
@@ -635,6 +827,15 @@ class ExtensionManager {
   async initialize() {
     if (this.isInitialized) return;
     try {
+      // Pre-load cached registry URLs into memory
+      try {
+        const [urlsCached, domainsCached] = await Promise.all([
+          AsyncStorage.getItem('@adm_provider_urls_json_v1'),
+          AsyncStorage.getItem('@adm_provider_domains_v1'),
+        ]);
+        if (urlsCached) this.cachedUrlsData = JSON.parse(urlsCached);
+        if (domainsCached) this.cachedDomainsData = JSON.parse(domainsCached);
+      } catch (_) {}
       const storedSource = await AsyncStorage.getItem(ACTIVE_SOURCE_KEY);
       if (storedSource) this.activeSource = JSON.parse(storedSource);
 
@@ -707,20 +908,20 @@ class ExtensionManager {
       const toInstall = [];
       for (const prov of manifest) {
         const existing = this.installedProviders.find(p => p.value === prov.value);
-        const hasModule = this.loadedModules.has(prov.value);
+        const hasRaw = this.rawProviderFiles.has(prov.value);
 
-        if (!existing || existing.version !== prov.version || !hasModule || force) {
+        if (!existing || existing.version !== prov.version || !hasRaw || force) {
           toInstall.push(prov);
         }
       }
 
       if (toInstall.length === 0) {
-        console.log('[ExtensionManager] All providers are up to date.');
+        console.log('[ExtensionManager] All providers are up to date in cache.');
         return;
       }
 
-      console.log(`[ExtensionManager] Installing/updating ${toInstall.length} providers with concurrency pool...`);
-      const CONCURRENCY = 8;
+      console.log(`[ExtensionManager] Installing/updating ${toInstall.length} missing/updated providers with concurrency pool...`);
+      const CONCURRENCY = 4;
       const executing = new Set();
       for (const prov of toInstall) {
         const p = this.installProvider(prov)
@@ -1195,7 +1396,12 @@ class ExtensionManager {
 
     try {
       const compiled = {};
-      const providerGlobalObj = {};
+      const providerGlobalObj = {
+        __vegaProviderBaseUrlCache__: {
+          data: this.getSeedUrls(),
+          expiresAt: Date.now() + 3_600_000,
+        },
+      };
       for (const [fileKey, code] of Object.entries(rawFiles)) {
         if (code && typeof code === 'string') {
           try {
@@ -1425,7 +1631,16 @@ class ExtensionManager {
     try {
       const providerContext = this._lastProviderContext || {};
       const posts = await withTimeout(
-        module.posts.getSearchPosts({ searchQuery, page, providerValue, signal, providerContext }),
+        module.posts.getSearchPosts({
+          searchQuery,
+          filter: searchQuery,
+          query: searchQuery,
+          search: searchQuery,
+          page,
+          providerValue,
+          signal,
+          providerContext,
+        }),
         15000,
         `${providerValue}::getSearchPosts`
       );
@@ -1901,20 +2116,30 @@ class ExtensionManager {
         const imdbId = meta.imdbId || meta.id || meta.imdb_id || '';
         const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
         const shortMetaName = cleanMetaName.split(' ').slice(0, 3).join(' ');
+        const queryYearMatch = String(meta?.year || '').match(/\b(19\d{2}|20\d{2})\b/);
+        const queryYear = queryYearMatch ? queryYearMatch[1] : '';
+        const titleWithYear = queryYear ? `${cleanMetaName} ${queryYear}` : cleanMetaName;
+
+        const makeSearchArgs = (q) => ({
+          searchQuery: q,
+          filter: q,
+          query: q,
+          search: q,
+          imdbId,
+          tmdbId: meta.tmdbId || meta.tmdb_id || meta.id || '',
+          type: streamType === 'series' ? 'series' : 'movie',
+          page: 1,
+          providerValue: provider.value,
+          signal: abortSignal,
+          providerContext,
+        });
 
         let posts = [];
 
-        // Primary search with raw metaName (15s timeout matching vega-app-main standard)
+        // Primary search with raw metaName (15s timeout)
         try {
           posts = await withTimeout(
-            module.posts.getSearchPosts({
-              searchQuery: metaName,
-              imdbId,
-              page: 1,
-              providerValue: provider.value,
-              signal: abortSignal,
-              providerContext,
-            }),
+            module.posts.getSearchPosts(makeSearchArgs(metaName)),
             15000, `${provider.display_name}::getSearchPosts`
           );
         } catch (_) {}
@@ -1923,31 +2148,27 @@ class ExtensionManager {
         if ((!posts || posts.length === 0) && cleanMetaName && cleanMetaName !== metaName && !abortSignal?.aborted) {
           try {
             posts = await withTimeout(
-              module.posts.getSearchPosts({
-                searchQuery: cleanMetaName,
-                imdbId,
-                page: 1,
-                providerValue: provider.value,
-                signal: abortSignal,
-                providerContext,
-              }),
+              module.posts.getSearchPosts(makeSearchArgs(cleanMetaName)),
               15000, `${provider.display_name}::getSearchPosts-clean`
             );
           } catch (_) {}
         }
 
-        // Fallback 2: try short title (2-3 words) if still no posts (15s timeout)
+        // Fallback 2: try title with release year (e.g. "Tenet 2020")
+        if ((!posts || posts.length === 0) && titleWithYear && titleWithYear !== cleanMetaName && titleWithYear !== metaName && !abortSignal?.aborted) {
+          try {
+            posts = await withTimeout(
+              module.posts.getSearchPosts(makeSearchArgs(titleWithYear)),
+              15000, `${provider.display_name}::getSearchPosts-year`
+            );
+          } catch (_) {}
+        }
+
+        // Fallback 3: try short title (2-3 words) if still no posts (15s timeout)
         if ((!posts || posts.length === 0) && shortMetaName && shortMetaName !== cleanMetaName && !abortSignal?.aborted) {
           try {
             posts = await withTimeout(
-              module.posts.getSearchPosts({
-                searchQuery: shortMetaName,
-                imdbId,
-                page: 1,
-                providerValue: provider.value,
-                signal: abortSignal,
-                providerContext,
-              }),
+              module.posts.getSearchPosts(makeSearchArgs(shortMetaName)),
               15000, `${provider.display_name}::getSearchPosts-short`
             );
           } catch (_) {}
@@ -1958,7 +2179,7 @@ class ExtensionManager {
           return;
         }
 
-        // Filter and rank matching posts (take top 5 matching posts per provider)
+        // Filter and rank matching posts (take top matching posts per provider)
         const matchingPosts = [];
         posts.forEach(p => {
           const title = p.title || p.name || '';
@@ -1975,7 +2196,7 @@ class ExtensionManager {
         }
 
         matchingPosts.sort((a, b) => b.score - a.score);
-        const topPosts = matchingPosts.slice(0, 5).map(item => item.post);
+        const topPosts = matchingPosts.slice(0, 3).map(item => item.post);
 
         if (topPosts.length === 0) {
           return;
@@ -2042,7 +2263,13 @@ class ExtensionManager {
           if (module.meta?.getMeta) {
             try {
               const detailMeta = await withTimeout(
-                module.meta.getMeta({ link: matchingPost.link, providerContext }),
+                module.meta.getMeta({
+                  link: matchingPost.link,
+                  url: matchingPost.link,
+                  provider: provider.value,
+                  providerValue: provider.value,
+                  providerContext,
+                }),
                 20000, `${provider.display_name}::getMeta`
               );
 
@@ -2060,7 +2287,13 @@ class ExtensionManager {
                     } else if (seasonEntry.episodesLink && module.episodes?.getEpisodes) {
                       try {
                         const episodesList = await withTimeout(
-                          module.episodes.getEpisodes({ url: seasonEntry.episodesLink, providerContext }),
+                          module.episodes.getEpisodes({
+                            url: seasonEntry.episodesLink,
+                            link: seasonEntry.episodesLink,
+                            provider: provider.value,
+                            providerValue: provider.value,
+                            providerContext,
+                          }),
                           20000, `${provider.display_name}::getEpisodes`
                         );
                         if (Array.isArray(episodesList)) {
@@ -2101,15 +2334,23 @@ class ExtensionManager {
 
           let resolvedStreams = [];
 
-          // 3. Resolve stream mirrors in parallel across quality targets (all qualities: 480p, 720p, 1080p, 4K)
+          // 3. Resolve stream mirrors with bounded concurrency (top 4 quality targets, max 2 concurrent)
           const safeSignal = abortSignal || { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
-          await Promise.allSettled(
-            streamTargets.slice(0, 16).map(async (target) => {
+          const activeTargets = streamTargets.slice(0, 4);
+          const TARGET_CONCURRENCY = 2;
+          const targetExecuting = new Set();
+          for (const target of activeTargets) {
+            if (abortSignal?.aborted) break;
+            const p = (async () => {
               try {
                 const subStreams = await withTimeout(
                   module.stream.getStream({
                     link: target.link,
+                    url: target.link,
+                    id: target.link,
                     type: streamType === 'series' ? 'series' : 'movie',
+                    season: Number(season) || 1,
+                    episode: Number(episode) || 1,
                     signal: safeSignal,
                     providerContext,
                   }),
@@ -2121,8 +2362,13 @@ class ExtensionManager {
               } catch (strErr) {
                 console.warn(`[ExtensionManager] ${provider.display_name} getStream warning:`, strErr?.message || strErr);
               }
-            })
-          );
+            })().finally(() => targetExecuting.delete(p));
+            targetExecuting.add(p);
+            if (targetExecuting.size >= TARGET_CONCURRENCY) {
+              await Promise.race(targetExecuting);
+            }
+          }
+          await Promise.allSettled(Array.from(targetExecuting));
 
           if (abortSignal?.aborted || resolvedStreams.length === 0) continue;
 
@@ -2290,8 +2536,8 @@ class ExtensionManager {
 
     console.log(`[ExtensionManager] Launching ${providersToRun.length} providers (${tier1Providers.length} Tier-1 primary first) in high-speed dynamic worker pool...`);
     
-    // Dynamic Worker Pool with safe concurrency 4 to eliminate Android memory pressure
-    const CONCURRENCY_LIMIT = 4;
+    // Dynamic Worker Pool with safe concurrency 3 to eliminate Android memory pressure
+    const CONCURRENCY_LIMIT = 3;
     const executing = new Set();
     for (let i = 0; i < providersToRun.length; i++) {
       if (abortSignal?.aborted) break;
