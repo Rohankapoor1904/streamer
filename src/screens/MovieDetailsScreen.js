@@ -1,16 +1,13 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
-import { isGatewayReady, startGatewayHealthPolling } from '../utils/GatewayReady';
 import {
   Alert,
-  Animated,
   Dimensions,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
-  Modal,
   ActivityIndicator,
   Linking,
   InteractionManager,
@@ -26,19 +23,13 @@ import InlineStreamList from '../components/InlineStreamList';
 import AnimatedCard from '../components/AnimatedCard';
 import { searchAllAddons, getInbuiltAddons } from '../utils/addons';
 import { extensionManager } from '../utils/ExtensionManager';
-import * as Network from 'expo-network';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const HERO_HEIGHT = 340;
-const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
-const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
-const EMBEDDED_GATEWAY_TARGET = '127.0.0.1:3045';
-const GATEWAY_HEALTH_TIMEOUT_MS = 2500;
 
 const getStreamDedupKey = (stream) => {
   if (!stream) return '';
@@ -50,70 +41,6 @@ const getStreamDedupKey = (stream) => {
     stream.title ?? '',
     stream.server ?? '',
   ].join('::');
-};
-
-const normalizeGatewayHost = (value) => {
-  if (!value || typeof value !== 'string') return '';
-  return value.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-};
-
-const rewriteLoopbackUrl = (rawUrl, replacementHost) => {
-  if (!rawUrl || !replacementHost) return rawUrl;
-  try {
-    const parsed = new URL(rawUrl);
-    if (!LOOPBACK_HOST_PATTERN.test(parsed.hostname)) return rawUrl;
-    parsed.hostname = replacementHost;
-    return parsed.toString();
-  } catch (_) { return rawUrl; }
-};
-
-const parseGatewayTarget = (value) => {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  try {
-    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    const parsed = new URL(withScheme);
-    if (!parsed.hostname) return null;
-    const port = Number(parsed.port);
-    return { host: parsed.hostname, port: Number.isInteger(port) && port > 0 ? port : 3045 };
-  } catch (_) {
-    const cleaned = trimmed.replace(/^https?:\/\//i, '').split('/')[0];
-    const [host, rawPort] = cleaned.split(':');
-    const port = Number(rawPort);
-    if (!host) return null;
-    return { host, port: Number.isInteger(port) && port > 0 ? port : 3045 };
-  }
-};
-
-const buildGatewayTorrentUrl = (target, infoHash, fileIdx, trackers = []) => {
-  if (!target || !target.host || !infoHash) return '';
-  const queryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
-  if (fileIdx !== undefined && fileIdx !== null && `${fileIdx}` !== '') {
-    queryParts.push(`fileIdx=${encodeURIComponent(String(fileIdx))}`);
-  }
-  if (Array.isArray(trackers)) {
-    trackers.forEach((t) => {
-      if (typeof t === 'string' && t.trim()) queryParts.push(`tr=${encodeURIComponent(t.trim())}`);
-    });
-  }
-  return `http://${target.host}:${target.port}/api/stream?${queryParts.join('&')}`;
-};
-
-const QUALITY_COLORS = {
-  '4K': '#A78BFA',   // champagne gold for 4K
-  '2160p': '#A78BFA',
-  '1080p': '#8EAEC6',   // icy slate blue for 1080p
-  '720p': '#A3C4A8',   // muted sage green for 720p
-  '480p': '#D4A865',   // warm muted amber for 480p
-};
-
-const getQualityColor = (quality) => {
-  if (!quality) return null;
-  for (const [key, color] of Object.entries(QUALITY_COLORS)) {
-    if (quality.toUpperCase().includes(key.toUpperCase())) return color;
-  }
-  return null;
 };
 
 const formatRuntime = (runtime) => {
@@ -185,8 +112,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const [streams, setStreams] = useState([]);
   const [loadingStreams, setLoadingStreams] = useState(false);
   const [playTrailerOnBanner, setPlayTrailerOnBanner] = useState(false);
-  const [activeAddonTab, setActiveAddonTab] = useState('All');
-  const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [selectedEpisode, setSelectedEpisode] = useState(null);
   const [watchedEpisodes, setWatchedEpisodes] = useState({});
@@ -369,110 +294,6 @@ const queueStreams = (newStreams, signal) => {
       };
     }
   }, [itemId]);
-
-  const resolvePlayableUrl = async (rawUrl) => {
-    if (!rawUrl) return rawUrl;
-    try {
-      const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
-      const normalizedHost = normalizeGatewayHost(storedHost || '');
-      if (normalizedHost) return rewriteLoopbackUrl(rawUrl, normalizedHost);
-
-      const parsed = (() => { try { return new URL(rawUrl); } catch (_) { return null; } })();
-      if (parsed && LOOPBACK_HOST_PATTERN.test(parsed.hostname)) {
-        try {
-          const directRes = await fetch(rawUrl, { method: 'HEAD' });
-          if (directRes.ok) return rawUrl;
-        } catch (_) {}
-
-        try {
-          const discoveryHost = await discoverGatewayHost();
-          if (discoveryHost) return rewriteLoopbackUrl(rawUrl, discoveryHost);
-        } catch (_) {}
-      }
-      return rawUrl;
-    } catch (_) {
-      return rawUrl;
-    }
-  };
-
-  const handlePlay = async (stream) => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    if (itemId) {
-      const watchedKey = `@adm_watched_${itemId}`;
-      try {
-        const watchedStr = await AsyncStorage.getItem(watchedKey);
-        const watchedMap = watchedStr ? JSON.parse(watchedStr) : {};
-        watchedMap['movie'] = true;
-        await AsyncStorage.setItem(watchedKey, JSON.stringify(watchedMap));
-        setWatchedEpisodes(watchedMap);
-        DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
-      } catch (e) {
-        console.error('Failed to update movie watched state:', e);
-      }
-    }
-    try {
-      const isTorrentStream = Boolean(
-        stream.isTorrent ||
-        stream.infoHash ||
-        (stream.url && stream.url.startsWith('magnet:'))
-      );
-      if (isTorrentStream) {
-        const infoHash = stream.infoHash || extractInfoHashFromMagnet(stream.url);
-        if (!infoHash) {
-          Alert.alert('Error', 'Invalid magnet or torrent link: missing infoHash');
-          return;
-        }
-
-        const gatewayTarget = parseGatewayTarget(settings?.gatewayHost || '');
-
-        let streamUrl = '';
-        if (stream.url && stream.url.startsWith('http')) {
-          streamUrl = stream.url;
-        } else if (gatewayTarget) {
-          streamUrl = buildGatewayTorrentUrl(gatewayTarget, infoHash, stream.fileIdx, stream.trackers || []);
-        }
-
-        if (!streamUrl) {
-          Alert.alert('Gateway Required', 'Configure Gateway IP in Settings or connect to local gateway to play torrent streams.');
-          return;
-        }
-
-        if (!isGatewayReady()) {
-          startGatewayHealthPolling(target.host, target.port);
-        }
-
-        navigation.navigate('Player', {
-          url: streamUrl,
-          title: stream.title || stream.name || meta.name || 'Torrent Stream',
-          mediaTitle: meta?.name || item?.name || 'Torrent Stream',
-          poster: meta?.poster || item?.poster || '',
-          background: meta?.background || item?.background || '',
-          id: meta?.id || item.id
-        });
-      } else if (stream.url) {
-        const playableUrl = await resolvePlayableUrl(stream.url);
-        if (!playableUrl) { Alert.alert('Error', 'Could not resolve a playable URL for this stream.'); return; }
-        navigation.navigate('Player', {
-          url: playableUrl,
-          title: stream.title || stream.name || 'Streaming Video',
-          mediaTitle: meta?.name || item?.name || 'Streaming Video',
-          poster: meta?.poster || item?.poster || '',
-          background: meta?.background || item?.background || '',
-          id: meta?.id || item.id,
-          headers: stream.headers || null
-        });
-      } else {
-        Alert.alert('Stream Not Playable', 'The addon cannot provide a playable link for this stream.');
-      }
-    } catch (error) {
-      console.error('handlePlay error:', error);
-      Alert.alert('Playback Error', error?.message || 'An unexpected error occurred while trying to play this stream.');
-    }
-  };
-
-  const handleLongPress = (stream) => setSelectedStreamDetails(stream);
 
   const loadMovieStreams = async (signal) => {
     try {

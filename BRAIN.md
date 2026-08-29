@@ -517,3 +517,13 @@ npm run type-check  # Run compiler diagnostics check
   * **FIX[3] — Elimination of Tab Bar Overlapping**: Removed oversized 42px icon wrapper and pill container, adjusting tab bar height (`60 + insets.bottom`), icon size (`24` focused, `22` unfocused), and label margin (`marginTop: 2`) for crisp spacing and zero overlapping.
   * **FIX[4] — Version Increment**: Bumped version to `1.0.11` in `package.json` and `app.json`.
   * **Device Verification**: Verified via release APK build (`BUILD SUCCESSFUL in 2m 29s`), installed on emulator (`emulator-5554`), and visually verified via full-screen captures across Discover, Download, Library, Addons, and Settings tabs with 100% sharp rendering and 0 overlaps.
+
+- **Debrid Cleanup, Animation Max Conditions & Production Build (Session 46 - 2026-08-29)**:
+  * **FIX[1] — Debrid Feature Removal**: Removed obsolete Debrid API key management from settings, addons, and torrentio resolver to streamline the core streaming flow and rely on native addon and embedded gateway mechanisms.
+  * **TEST[2] — Animation Max-Conditions Test Suite**: Added `__tests__/unit/animationMaxConditions.test.js` validating animation safety bounds and boundary conditions across all animated UI components.
+  * **FIX[3] — Startup Timeout Guard & Character Encodings**: Fixed startup timeout guard in preservation tests and cleaned up remaining garbled character strings across navigation and error boundary components.
+  * **FIX[4] — MovieDetails Dead Code Removal & ESLint Hardening**: Cleaned up legacy unused handlers and unreferenced state variables in `MovieDetailsScreen.js`. Configured `.eslintignore` and legacy security plugin configs.
+  * **FIX[5] — Version Increment**: Bumped version to `1.0.12` in `package.json` and `app.json`.
+  * **BUILD[6] — Release Build & Artifact Verification**: Verified clean compilation with `tsc --noEmit`, all 11 test suites passing (201/201 tests), and built production release APKs via `build_release.ps1`.
+
+
