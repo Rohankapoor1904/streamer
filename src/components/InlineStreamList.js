@@ -207,9 +207,75 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
   );
 });
 
+// Phase 1 Source Card — shown when user searches (fast, no streams yet)
+// Tap triggers Phase 2 (getMeta + getStream) for this specific provider
+const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
+  const qColor = getQualityColor(source.quality);
+  return (
+    <AnimatedCard
+      style={[
+        localStyles.streamCard,
+        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.25)', opacity: isLoading ? 0.6 : 1 },
+      ]}
+      onPress={() => onTap(source)}
+      animation="slideUp"
+      delay={index * 35}
+    >
+      <View style={localStyles.streamHeader}>
+        <View style={[localStyles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
+          {isLoading
+            ? <ActivityIndicator size={10} color="#fff" />
+            : <Ionicons name="server-outline" size={12} color="#fff" />}
+        </View>
+        <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
+          {source.providerName}
+        </Text>
+        {source.quality && source.quality !== 'Unknown' && (
+          <View style={[localStyles.qualityBadge, qColor
+            ? { backgroundColor: qColor + '22', borderColor: qColor + '44' }
+            : { backgroundColor: theme.colors.chipNeutral }]}>
+            <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
+              {source.quality}
+            </Text>
+          </View>
+        )}
+        <View style={[localStyles.streamPill, { backgroundColor: 'rgba(167,139,250,0.12)' }]}>
+          <Text style={[localStyles.streamPillText, { color: '#A78BFA' }]}>
+            {isLoading ? 'Loading...' : 'Tap to load'}
+          </Text>
+        </View>
+      </View>
+
+      <Text style={[localStyles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+        {source.postTitle}
+      </Text>
+
+      <View style={localStyles.streamFooter}>
+        {source.size && (
+          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
+            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{source.size}</Text>
+          </View>
+        )}
+        {Array.isArray(source.languages) && source.languages.length > 0 && (
+          <View style={{ flexDirection: 'row', gap: 4 }}>
+            {source.languages.slice(0, 3).map((flag, idx) => (
+              <View key={`srcflag-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+    </AnimatedCard>
+  );
+});
+
 const InlineStreamList = ({
   meta,
   streams = [],
+  sources = [],        // Phase 1 source cards from getProviderPosts
+  onSourceTap,         // (sourceCard) => Promise<void> — Phase 2 trigger
   loadingStreams = false,
   navigation,
   addDownload,
@@ -221,6 +287,17 @@ const InlineStreamList = ({
   const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
   const [isGatewayConnecting, setIsGatewayConnecting] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [loadingSourceId, setLoadingSourceId] = useState(null); // providerValue being loaded
+
+  const handleSourceTap = useCallback(async (source) => {
+    if (loadingSourceId) return; // prevent double-tap while loading
+    setLoadingSourceId(source.providerValue);
+    try {
+      if (onSourceTap) await onSourceTap(source);
+    } finally {
+      setLoadingSourceId(null);
+    }
+  }, [onSourceTap, loadingSourceId]);
 
   const handlePlay = useCallback(async (stream) => {
     // Auto-mark movie as watched
@@ -262,14 +339,16 @@ const InlineStreamList = ({
           }
           setIsGatewayConnecting(false);
         }
-        // Always navigate â€” player handles buffering and auto-retries.
+        // Always navigate — player handles buffering and auto-retries.
         navigation.navigate('Player', {
           url: streamUrl,
-          title: stream.title || stream.name || meta.name || 'Torrent Stream',
+          title: stream.title || stream.name || meta?.name || 'Torrent Stream',
           mediaTitle: meta?.name || 'Torrent Stream',
           poster: meta?.poster || '',
           background: meta?.background || '',
-          id: meta?.id || meta?.imdb_id
+          id: meta?.id || meta?.imdb_id,
+          availableStreams: sortedStreams,
+          meta: meta,
         });
       } else if (stream.url) {
         const playableUrl = await resolvePlayableUrl(stream.url);
@@ -281,7 +360,9 @@ const InlineStreamList = ({
           poster: meta?.poster || '',
           background: meta?.background || '',
           id: meta?.id || meta?.imdb_id,
-          headers: stream.headers || null
+          headers: stream.headers || null,
+          availableStreams: sortedStreams,
+          meta: meta,
         });
       } else {
         Alert.alert('Stream Not Playable', 'The addon cannot provide a playable link for this stream.');
@@ -415,8 +496,18 @@ const InlineStreamList = ({
     });
   }, [streams, settings?.audioLanguage]);
 
-  const uniqueAddons = ['All', ...new Set(sortedStreams.map((s) => s.addonName || s.addonId || 'Unknown'))];
-  const displayStreams = activeAddonTab === 'All' ? sortedStreams : sortedStreams.filter(s => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
+  const uniqueAddons = ['All', ...new Set([
+    ...sources.map((s) => s.providerName || s.providerValue || 'Provider'),
+    ...sortedStreams.map((s) => s.addonName || s.addonId || 'Unknown')
+  ])];
+
+  const filteredSources = activeAddonTab === 'All'
+    ? sources
+    : sources.filter(s => (s.providerName || s.providerValue) === activeAddonTab);
+
+  const displayStreams = activeAddonTab === 'All'
+    ? sortedStreams
+    : sortedStreams.filter(s => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
 
   return (
     <View style={{ marginTop: 18 }}>
@@ -434,17 +525,32 @@ const InlineStreamList = ({
         )}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }} contentContainerStyle={{ paddingHorizontal: 4 }}>
-        {uniqueAddons.map((addonName) => (
-          <TouchableOpacity key={addonName}
-            style={[localStyles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
-            onPress={() => { setActiveAddonTab(addonName); setShowAll(false); }}>
-            <Text style={[localStyles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+      {uniqueAddons.length > 1 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }} contentContainerStyle={{ paddingHorizontal: 4 }}>
+          {uniqueAddons.map((addonName) => (
+            <TouchableOpacity key={addonName}
+              style={[localStyles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
+              onPress={() => { setActiveAddonTab(addonName); setShowAll(false); }}>
+              <Text style={[localStyles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
 
       <View>
+        {/* Phase 1 Source Cards — provider matches (fast 2-3s discovery) */}
+        {filteredSources.map((source, idx) => (
+          <SourceCardItem
+            key={`source-${source.providerValue}`}
+            source={source}
+            index={idx}
+            theme={theme}
+            onTap={handleSourceTap}
+            isLoading={loadingSourceId === source.providerValue}
+          />
+        ))}
+
+        {/* Addon/Torrent streams — already have URLs, play directly */}
         {displayStreams.slice(0, showAll ? undefined : 10).map((stream, idx) => (
           <StreamCardItem
             key={`inline-stream-${idx}`}
@@ -487,7 +593,7 @@ const InlineStreamList = ({
           </View>
         )}
 
-        {!loadingStreams && streams.length === 0 && (
+        {!loadingStreams && streams.length === 0 && sources.length === 0 && (
           <View style={{ alignItems: 'center', paddingVertical: 20 }}>
             <Ionicons name="cloud-offline-outline" size={48} color={theme.colors.textSecondary} style={{ opacity: 0.5 }} />
             <Text style={{ color: theme.colors.textSecondary, marginTop: 12 }}>No sources found.</Text>

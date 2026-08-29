@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Stremio Cinemeta API Wrapper
  * Provides movie and series metadata, catalogs, and search results.
  * Uses stale-while-revalidate pattern:
@@ -175,6 +175,9 @@ export const searchMetas = async (type = 'movie', query) => {
 };
 
 export const fetchMetaDetail = async (type = 'movie', id) => {
+  if (!id || typeof id !== 'string' || (!id.startsWith('tt') && !id.startsWith('tmdb:'))) {
+    return null;
+  }
   const key = `meta:${type}:${id}`;
   const result = await swrFetch(key, async () => {
     try {

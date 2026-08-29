@@ -21,7 +21,7 @@ import * as Clipboard from 'expo-clipboard';
 export default function CompletedScreen() {
   const { downloads, clearCompleted, cancelDownload, settings } = useDownloads();
   const { theme: contextTheme } = useTheme();
-  const theme = contextTheme || (settings.darkMode ? darkTheme : lightTheme);
+  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
   const completedDownloads = useMemo(
     () => downloads.filter((d) => d.status === 'Completed'),

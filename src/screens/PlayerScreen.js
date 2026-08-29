@@ -283,6 +283,7 @@ const OptionRow = React.memo(({ title, subtitle, children }) => (
 const BottomMenuRow = React.memo(({
     torrentFilesCount, selectedTextTrack, availableTextTracks, qualityIndex, speedIndex,
     contentFit, muted, isExternalLoading, currentFileIdx,
+    streamsCount = 0, onStreamsOpen, isSeries = false, onEpisodesOpen,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
     onCycleContentFit, onToggleMute, onExternalPlay,
     audioLabel, activeQualityLabel,
@@ -297,6 +298,17 @@ const BottomMenuRow = React.memo(({
 
     return (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.bottomMenuRow}>
+            {streamsCount > 1 && (
+                <TouchableOpacity
+                    style={[styles.menuButton, { borderColor: '#A78BFA', borderWidth: 1 }]}
+                    onPress={onStreamsOpen}
+                >
+                    <Ionicons name="server-outline" size={16} color="#A78BFA" />
+                    <Text style={[styles.menuButtonText, { color: '#A78BFA' }]}>
+                        {`Streams (${streamsCount})`}
+                    </Text>
+                </TouchableOpacity>
+            )}
             {torrentFilesCount > 1 && (
                 <TouchableOpacity
                     style={[styles.menuButton, { borderColor: '#A78BFA', borderWidth: 1 }]}
@@ -370,47 +382,85 @@ export default function PlayerScreen() {
         episode,
         mediaType,
         meta,
+        availableStreams = [],
     } = route.params || {};
 
-    const prevEpisode = useMemo(() => {
-        if (mediaType !== 'series' || !meta || !meta.videos || season === undefined || episode === undefined) {
-            return null;
-        }
-        const sortedVideos = [...meta.videos]
-            .filter(v => v.season >= 0)
-            .sort((a, b) => {
-                if (a.season !== b.season) return a.season - b.season;
-                return a.episode - b.episode;
-            });
-        const currentIndex = sortedVideos.findIndex(v => v.season === season && v.episode === episode);
-        if (currentIndex > 0) {
-            return sortedVideos[currentIndex - 1];
-        }
-        return null;
-    }, [mediaType, meta, season, episode]);
+    const [streamsList, setStreamsList] = useState(availableStreams || []);
+    const [activeStreamUrl, setActiveStreamUrl] = useState(url || '');
+    const [activeHeaders, setActiveHeaders] = useState(route.params?.headers || null);
+    const [streamsModalOpen, setStreamsModalOpen] = useState(false);
+    const [episodesModalOpen, setEpisodesModalOpen] = useState(false);
+    const [selectedStreamIndex, setSelectedStreamIndex] = useState(0);
+    const [introSkipped, setIntroSkipped] = useState(false);
+    const [currentSeason, setCurrentSeason] = useState(season !== undefined ? Number(season) : 1);
+    const [currentEpisode, setCurrentEpisode] = useState(episode !== undefined ? Number(episode) : 1);
+    const [episodesList, setEpisodesList] = useState(
+        meta?.videos || meta?.episodes || route.params?.episodeList || []
+    );
 
-    const nextEpisode = useMemo(() => {
-        if (mediaType !== 'series' || !meta || !meta.videos || season === undefined || episode === undefined) {
-            return null;
+    const isSeries = mediaType === 'series' || (season !== undefined && episode !== undefined) || meta?.type === 'series';
+
+    // Fetch full series episode list if not passed in navigation params
+    useEffect(() => {
+        if (isSeries && (!episodesList || episodesList.length === 0) && (id || meta?.id)) {
+            const seriesId = id || meta?.id;
+            fetchMetaDetail('series', seriesId)
+                .then(res => {
+                    if (res?.videos && Array.isArray(res.videos)) {
+                        setEpisodesList(res.videos);
+                    }
+                })
+                .catch(() => {});
         }
-        const sortedVideos = [...meta.videos]
-            .filter(v => v.season >= 0)
+    }, [isSeries, id, meta?.id, episodesList]);
+
+    const sortedEpisodes = useMemo(() => {
+        const list = Array.isArray(episodesList) ? [...episodesList] : [];
+        if (list.length === 0) return [];
+        return list
+            .filter(v => v && (v.season !== undefined ? v.season >= 0 : true))
             .sort((a, b) => {
-                if (a.season !== b.season) return a.season - b.season;
-                return a.episode - b.episode;
+                const sa = a.season ?? 1, sb = b.season ?? 1;
+                if (sa !== sb) return sa - sb;
+                const ea = a.episodeNumber ?? a.episode ?? 1, eb = b.episodeNumber ?? b.episode ?? 1;
+                return ea - eb;
             });
-        const currentIndex = sortedVideos.findIndex(v => v.season === season && v.episode === episode);
-        if (currentIndex !== -1 && currentIndex < sortedVideos.length - 1) {
-            return sortedVideos[currentIndex + 1];
+    }, [episodesList]);
+
+    const hasEpisodes = isSeries || sortedEpisodes.length > 1;
+
+    const currentEpIndex = useMemo(() => {
+        if (!sortedEpisodes.length) return -1;
+        return sortedEpisodes.findIndex(v => {
+            const s = v.season ?? 1;
+            const e = v.episodeNumber ?? v.episode ?? 1;
+            return s === currentSeason && e === currentEpisode;
+        });
+    }, [sortedEpisodes, currentSeason, currentEpisode]);
+
+    const nextEpisodeObj = useMemo(() => {
+        if (currentEpIndex !== -1 && currentEpIndex < sortedEpisodes.length - 1) {
+            return sortedEpisodes[currentEpIndex + 1];
+        }
+        if (isSeries && currentEpisode !== undefined) {
+            return { season: currentSeason, episode: currentEpisode + 1, title: `Episode ${currentEpisode + 1}` };
         }
         return null;
-    }, [mediaType, meta, season, episode]);
+    }, [currentEpIndex, sortedEpisodes, isSeries, currentSeason, currentEpisode]);
+
+    const showNextEpOverlay = Boolean(
+        nextEpisodeObj &&
+        duration > 60 &&
+        currentTime > 0 &&
+        (currentTime / duration >= 0.80) &&
+        !isLocked
+    );
 
     const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
     const landscapeWidth = Math.max(screenWidth, screenHeight);
     const containerWidth = landscapeWidth * 0.85;
 
-    const safeUrl = url || '';
+    const safeUrl = activeStreamUrl || url || '';
     const routeId = id || (safeUrl + '::' + (title || ''));
 
     const [logoError, setLogoError] = useState(false);
@@ -455,7 +505,6 @@ export default function PlayerScreen() {
     const [savedDuration, setSavedDuration] = useState(0);
     const initialSeekDoneRef = useRef(false);
     const [isMutedSeeking, setIsMutedSeeking] = useState(false);
-    const [showNextEpOverlay, setShowNextEpOverlay] = useState(false);
     const [activeVideoHeight, setActiveVideoHeight] = useState(0);
     const [muted, setMutedState] = useState(false);
     const [volume, setVolumeState] = useState(1);
@@ -1764,10 +1813,6 @@ export default function PlayerScreen() {
         })();
     }, [safeUrl, routeId, title, poster, currentTime, duration, cancelErrorDebounce, navigation, exitOpacity, finalBackground, mediaTitle, meta]);
 
-    const handlePlayNextEpisode = useCallback(() => {
-        cleanupAndNavigateToEpisode(nextEpisode);
-    }, [nextEpisode, cleanupAndNavigateToEpisode]);
-
     const handlePlayPrevEpisode = useCallback(() => {
         cleanupAndNavigateToEpisode(prevEpisode);
     }, [prevEpisode, cleanupAndNavigateToEpisode]);
@@ -2035,6 +2080,88 @@ export default function PlayerScreen() {
     const onQualityOpenCb  = useCallback(() => { setIsControlsVisible(false); setQualityMenuOpen(true); }, []);
     const onSpeedOpenCb    = useCallback(() => { setIsControlsVisible(false); setSettingsOpen(true); }, []);
     const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
+    const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setStreamsModalOpen(true); }, []);
+    const onEpisodesOpenCb = useCallback(() => { setIsControlsVisible(false); setEpisodesModalOpen(true); }, []);
+
+    const handleSkipIntro = useCallback(() => {
+        seekBy(85);
+        setIntroSkipped(true);
+    }, [seekBy]);
+
+    const handleSwitchStream = useCallback((newStream, idx) => {
+        const streamUrl = newStream.url || newStream.link;
+        if (!streamUrl) return;
+        setSelectedStreamIndex(idx);
+        setActiveStreamUrl(streamUrl);
+        setActiveHeaders(newStream.headers || null);
+        setStreamsModalOpen(false);
+        resetInitialLoadState();
+        setIsPlaying(true);
+        setIsBuffering(true);
+        setRetryKey(k => k + 1);
+    }, [resetInitialLoadState]);
+
+    const handleSelectEpisode = useCallback((ep) => {
+        setEpisodesModalOpen(false);
+        const epSeason = ep.season ?? 1;
+        const epNum = ep.episodeNumber ?? ep.episode ?? 1;
+        setCurrentSeason(epSeason);
+        setCurrentEpisode(epNum);
+        navigation.replace('StreamList', {
+            meta: meta,
+            streamType: 'series',
+            id: meta?.id || id,
+            season: epSeason,
+            episode: epNum,
+            targetProvider: route.params?.targetProvider || null,
+        });
+    }, [navigation, meta, id, route.params?.targetProvider]);
+
+    const handlePlayNextEpisode = useCallback(async () => {
+        if (!nextEpisodeObj) return;
+        const nextS = nextEpisodeObj.season ?? 1;
+        const nextE = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
+        setCurrentSeason(nextS);
+        setCurrentEpisode(nextE);
+
+        setIsBuffering(true);
+        resetInitialLoadState();
+
+        const currentTargetProvider = route.params?.targetProvider;
+        if (currentTargetProvider) {
+            try {
+                const streams = await extensionManager.getStreamForProvider(
+                    currentTargetProvider,
+                    null,
+                    { ...(meta || {}), id: meta?.id || id, type: 'series', season: nextS, episode: nextE },
+                    'series',
+                    nextS,
+                    nextE
+                );
+                if (Array.isArray(streams) && streams.length > 0) {
+                    const top = streams[0];
+                    const sUrl = top.url || top.link;
+                    if (sUrl) {
+                        setStreamsList(streams);
+                        setActiveStreamUrl(sUrl);
+                        setActiveHeaders(top.headers || null);
+                        setIsPlaying(true);
+                        setRetryKey(k => k + 1);
+                        return;
+                    }
+                }
+            } catch (_) {}
+        }
+
+        navigation.replace('StreamList', {
+            meta: meta,
+            streamType: 'series',
+            id: meta?.id || id,
+            season: nextS,
+            episode: nextE,
+            targetProvider: route.params?.targetProvider || null,
+        });
+    }, [nextEpisodeObj, currentEpisode, resetInitialLoadState, route.params?.targetProvider, meta, id, navigation]);
 
     const subtitleText = (() => {
         if (torrentStats) {
@@ -2444,6 +2571,10 @@ export default function PlayerScreen() {
                                 muted={muted}
                                 isExternalLoading={isExternalLoading}
                                 currentFileIdx={currentFileIdx}
+                                streamsCount={streamsList.length}
+                                onStreamsOpen={onStreamsOpenCb}
+                                isSeries={mediaType === 'series' && Array.isArray(meta?.videos) && meta.videos.length > 0}
+                                onEpisodesOpen={onEpisodesOpenCb}
                                 onFilesOpen={onFilesOpenCb}
                                 onSubtitleOpen={onSubtitleOpenCb}
                                 onAudioOpen={onAudioOpenCb}
@@ -2600,14 +2731,43 @@ export default function PlayerScreen() {
                     </Animated.View>
                 )}
 
-                {/* Next Episode Overlay Button */}
+                {/* Skip Intro Floating Button (hides after skipping or passing 180s) */}
+                {!introSkipped && currentTime >= 5 && currentTime < 180 && duration > 240 && !isLocked && (
+                    <TouchableOpacity
+                        style={[styles.skipIntroBtn, { bottom: isControlsVisible ? 90 : 30 }]}
+                        activeOpacity={0.8}
+                        onPress={handleSkipIntro}
+                    >
+                        <Ionicons name="play-forward-circle" size={18} color="#A78BFA" />
+                        <Text style={styles.skipIntroText}>Skip Intro (+85s)</Text>
+                    </TouchableOpacity>
+                )}
+
+                {/* Right-Side Episode Sidebar Toggle Handle (Vega Parity) */}
+                {hasEpisodes && !isLocked && !episodesModalOpen && (
+                    <TouchableOpacity
+                        style={[
+                            styles.episodeSidebarHandle,
+                            { opacity: isControlsVisible ? 1 : 0.65 }
+                        ]}
+                        activeOpacity={0.7}
+                        onPress={onEpisodesOpenCb}
+                    >
+                        <Ionicons name="chevron-back" size={20} color="#fff" />
+                        <Ionicons name="film-outline" size={14} color="#A78BFA" style={{ marginTop: 2 }} />
+                    </TouchableOpacity>
+                )}
+
+                {/* Next Episode Floating Button */}
                 {showNextEpOverlay && !isLocked && (
                     <TouchableOpacity
                         style={[styles.nextEpisodeOverlayBtn, { bottom: isControlsVisible ? 90 : 30 }]}
                         activeOpacity={0.8}
                         onPress={handlePlayNextEpisode}
                     >
-                        <Text style={styles.nextEpisodeOverlayText}>Next Episode</Text>
+                        <Text style={styles.nextEpisodeOverlayText}>
+                            {`Next Ep (S${nextEpisodeObj?.season ?? currentSeason} E${nextEpisodeObj?.episodeNumber ?? nextEpisodeObj?.episode ?? (currentEpisode + 1)})`}
+                        </Text>
                         <Ionicons name="play-skip-forward-circle" size={20} color="#fff" />
                     </TouchableOpacity>
                 )}
@@ -2905,6 +3065,154 @@ export default function PlayerScreen() {
                         <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setSubtitleMenuOpen(false)}>
                             <Text style={styles.closeSettingsText}>Done</Text>
                         </TouchableOpacity>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Streams / Servers Modal */}
+            <Modal visible={streamsModalOpen} transparent animationType="fade" onRequestClose={() => setStreamsModalOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setStreamsModalOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Available Streams & Servers ({streamsList.length})</Text>
+                        <Text style={styles.modalDescription}>
+                            Switch between streaming sources, qualities (4K/1080p/720p), or provider servers.
+                        </Text>
+                        <ScrollView style={{ maxHeight: 340, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                            {streamsList.map((st, idx) => {
+                                const isActive = idx === selectedStreamIndex || (st.url && st.url === safeUrl);
+                                const q = st.quality || 'HD';
+                                const prov = st.addonName || st.providerName || (st.isTorrent ? 'Torrent' : 'Direct');
+                                const server = st.name || st.server || 'Server';
+                                return (
+                                    <TouchableOpacity
+                                        key={`stream-opt-${idx}`}
+                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                        onPress={() => handleSwitchStream(st, idx)}
+                                    >
+                                        <Ionicons
+                                            name={isActive ? 'play-circle' : 'server-outline'}
+                                            size={20}
+                                            color={isActive ? '#A78BFA' : '#fff'}
+                                        />
+                                        <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
+                                                    {`${prov} • ${server}`}
+                                                </Text>
+                                                {q && (
+                                                    <View style={{ backgroundColor: 'rgba(167,139,250,0.2)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                                        <Text style={{ color: '#A78BFA', fontSize: 10, fontWeight: '800' }}>{q}</Text>
+                                                    </View>
+                                                )}
+                                            </View>
+                                            <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
+                                                {st.title || st.name || ''}
+                                            </Text>
+                                        </View>
+                                        {isActive && (
+                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                        )}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                        <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setStreamsModalOpen(false)}>
+                            <Text style={styles.closeSettingsText}>Close</Text>
+                        </TouchableOpacity>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Series Episodes Drawer (Vega Parity Slide-In from Right) */}
+            <Modal visible={episodesModalOpen} transparent animationType="fade" onRequestClose={() => setEpisodesModalOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setEpisodesModalOpen(false)}>
+                    <Pressable
+                        style={{
+                            position: 'absolute',
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                            width: 360,
+                            maxWidth: '85%',
+                            backgroundColor: 'rgba(14, 14, 18, 0.97)',
+                            borderLeftWidth: 1,
+                            borderLeftColor: 'rgba(255, 255, 255, 0.12)',
+                            paddingTop: 16,
+                            paddingBottom: 24,
+                            paddingHorizontal: 16,
+                            elevation: 24,
+                            shadowColor: '#000',
+                            shadowOpacity: 0.6,
+                            shadowRadius: 20,
+                        }}
+                        onPress={() => { }}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(255, 255, 255, 0.08)' }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <Ionicons name="list" size={20} color="#A78BFA" />
+                                <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700' }}>Episodes</Text>
+                                <View style={{ backgroundColor: 'rgba(167, 139, 250, 0.2)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
+                                    <Text style={{ color: '#A78BFA', fontSize: 11, fontWeight: '700' }}>
+                                        {(meta?.videos || meta?.episodes || route.params?.episodeList || []).length}
+                                    </Text>
+                                </View>
+                            </View>
+                            <TouchableOpacity onPress={() => setEpisodesModalOpen(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                <Ionicons name="close" size={22} color="#fff" />
+                            </TouchableOpacity>
+                        </View>
+                        <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+                            {(meta?.videos || meta?.episodes || route.params?.episodeList || [])
+                                .filter(v => v && (v.season !== undefined ? v.season >= 0 : true))
+                                .sort((a, b) => {
+                                    const sa = a.season ?? 1, sb = b.season ?? 1;
+                                    if (sa !== sb) return sa - sb;
+                                    const ea = a.episodeNumber ?? a.episode ?? 1, eb = b.episodeNumber ?? b.episode ?? 1;
+                                    return ea - eb;
+                                })
+                                .map((ep, idx) => {
+                                    const epSeason = ep.season ?? 1;
+                                    const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
+                                    const isActive = epSeason === season && epNumber === episode;
+                                    const epThumb = ep.thumbnail || ep.poster || ep.image || (ep.still_path ? `https://image.tmdb.org/t/p/w300${ep.still_path}` : null);
+                                    return (
+                                        <TouchableOpacity
+                                            key={`ep-sidebar-${idx}`}
+                                            style={[
+                                                styles.trackButton,
+                                                { marginVertical: 4, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
+                                                isActive && styles.trackButtonActive
+                                            ]}
+                                            onPress={() => handleSelectEpisode({ season: epSeason, episode: epNumber })}
+                                        >
+                                            {epThumb ? (
+                                                <Image
+                                                    source={{ uri: epThumb }}
+                                                    style={styles.episodeThumb}
+                                                    contentFit="cover"
+                                                />
+                                            ) : (
+                                                <View style={styles.episodeThumb}>
+                                                    <Ionicons name="film-outline" size={16} color="rgba(255,255,255,0.4)" />
+                                                </View>
+                                            )}
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.trackButtonText, { marginLeft: 0, fontSize: 13 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
+                                                    {`S${epSeason} E${epNumber} • ${ep.title || ep.name || `Episode ${epNumber}`}`}
+                                                </Text>
+                                                {ep.overview || ep.description ? (
+                                                    <Text style={[styles.fileSizeText, { fontSize: 11, marginTop: 2 }, isActive && styles.fileSizeTextActive]} numberOfLines={2}>
+                                                        {ep.overview || ep.description}
+                                                    </Text>
+                                                ) : null}
+                                            </View>
+                                            {isActive && (
+                                                <Ionicons name="play-circle" size={22} color="#A78BFA" />
+                                            )}
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                        </ScrollView>
                     </Pressable>
                 </Pressable>
             </Modal>
@@ -3245,5 +3553,55 @@ const styles = StyleSheet.create({
         color: '#fff',
         fontSize: 14,
         fontWeight: '700',
+    },
+    skipIntroBtn: {
+        position: 'absolute',
+        bottom: 90,
+        left: 24,
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: 'rgba(18, 18, 24, 0.88)',
+        borderColor: 'rgba(167, 139, 250, 0.5)',
+        borderWidth: 1,
+        borderRadius: 24,
+        paddingVertical: 8,
+        paddingHorizontal: 16,
+        gap: 8,
+        zIndex: 55,
+        elevation: 8,
+    },
+    skipIntroText: {
+        color: '#FFFFFF',
+        fontSize: 13,
+        fontWeight: '700',
+        letterSpacing: 0.3,
+    },
+    episodeSidebarHandle: {
+        position: 'absolute',
+        right: 0,
+        top: '48%',
+        transform: [{ translateY: -24 }],
+        backgroundColor: 'rgba(14, 14, 18, 0.88)',
+        borderColor: 'rgba(167, 139, 250, 0.4)',
+        borderWidth: 1,
+        borderRightWidth: 0,
+        borderTopLeftRadius: 14,
+        borderBottomLeftRadius: 14,
+        paddingVertical: 10,
+        paddingHorizontal: 6,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 60,
+        elevation: 10,
+    },
+    episodeThumb: {
+        width: 64,
+        height: 40,
+        borderRadius: 6,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        marginRight: 10,
+        overflow: 'hidden',
     },
 });

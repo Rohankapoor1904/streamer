@@ -16,16 +16,27 @@ const createCryptoShim = () => {
     digestStringAsync: (algorithm, data, opts) => {
       const algoKey = String(algorithm || 'SHA256').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const selected = ExpoCrypto.CryptoDigestAlgorithm[algoKey] || ExpoCrypto.CryptoDigestAlgorithm.SHA256;
-      return ExpoCrypto.digestStringAsync(selected, String(data), opts);
+      return ExpoCrypto.digestStringAsync(selected, String(data || ''), opts);
+    },
+    digestString: (algorithm, data, opts) => {
+      const algoKey = String(algorithm || 'SHA256').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const selected = ExpoCrypto.CryptoDigestAlgorithm[algoKey] || ExpoCrypto.CryptoDigestAlgorithm.SHA256;
+      return ExpoCrypto.digestStringAsync(selected, String(data || ''), opts);
     },
     sha1: async (data) => {
-      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA1, String(data));
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA1, String(data || ''));
     },
     sha256: async (data) => {
-      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA256, String(data));
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA256, String(data || ''));
+    },
+    sha384: async (data) => {
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA384, String(data || ''));
+    },
+    sha512: async (data) => {
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA512, String(data || ''));
     },
     md5: async (data) => {
-      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.MD5, String(data));
+      return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.MD5, String(data || ''));
     },
     randomUUID: () => {
       const hex = '0123456789abcdef';
@@ -539,13 +550,14 @@ const extractCoreTitle = (rawTitle = '') => {
   let cleaned = rawTitle
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/&/g, ' and ');
 
+  // Strip technical noise tags but preserve actual title words
   cleaned = cleaned
-    .replace(/\b(4k|2160p|1080p|720p|480p|360p|hdrip|web-dl|webrip|bluray|hdtv|x264|x265|hevc|aac|dss|dd5\.1|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam)\b/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/\b(4k|2160p|1080p|720p|480p|360p|hdrip|web-dl|webrip|bluray|hdtv|x264|x265|hevc|aac|dss|dd5\.1|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam|org|esub|esubs|full movie|download|movie|stream)\b/gi, ' ')
+    .replace(/\[\s*[\d.]+\s*(?:mb|gb|mib|gib)\s*\]/gi, ' ')
+    .replace(/\b[\d.]+\s*(?:mb|gb|mib|gib)\b/gi, ' ')
     .replace(/\b(19\d{2}|20\d{2})\b/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -592,21 +604,29 @@ const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
   const normQueryCore = extractCoreTitle(rawMetaTitle);
   const normPostCore = extractCoreTitle(postTitle);
 
-  if (!normQueryCore || !normPostCore) return { match: false, reason: 'empty_core_title' };
+  if (!normQueryCore || !normPostCore) {
+    return { match: true, score: 80, ratio: 0.8 }; // Fallback lenient match
+  }
 
-  // 1. Stream Type Verification (Only reject if movie query matches an explicit TV season/series pattern)
-  const isExplicitTvPattern = /\b(season\s*\d+|s\d{1,2}e\d{1,2}|complete\s+series|s0\d|s[1-9]\b)/i.test(postTitle);
+  // 1. Stream Type Verification (Reject movie query matching TV pattern, or series query matching standalone movie)
+  const isExplicitTvPattern = /\b(season\s*\d+|s\d{1,2}e\d{1,2}|complete\s+series|s0\d|s[1-9]\b)\b/i.test(postTitle);
   if (streamType === 'movie' && isExplicitTvPattern && !/\b(episode\s+[ivx\d]+|part\s+[ivx\d]+)\b/i.test(rawMetaTitle)) {
     return { match: false, reason: 'tv_season_in_movie_search' };
   }
+  if (streamType === 'series') {
+    const isExplicitMoviePattern = /\b(full\s+movie|hindi\s+movie|dual\s+audio\s+movie|movie\s+download)\b/i.test(postTitle) && !isExplicitTvPattern;
+    if (isExplicitMoviePattern && !/\bmovie\b/i.test(rawMetaTitle)) {
+      return { match: false, reason: 'movie_in_tv_search' };
+    }
+  }
 
-  // 2. Release Year Verification (ONLY strictly enforced for movies; TV Series often have season release years in post titles)
+  // 2. Release Year Verification (Allow up to 2 years tolerance for OTT/WEB-DL release dates)
   if (streamType !== 'series') {
     const postYearMatch = postTitle.match(/\b(19\d{2}|20\d{2})\b/);
     if (queryYear && postYearMatch && /^\d{4}$/.test(queryYear)) {
       const postYear = parseInt(postYearMatch[1], 10);
       const qYear = parseInt(queryYear, 10);
-      if (!isNaN(postYear) && !isNaN(qYear) && Math.abs(postYear - qYear) > 1) {
+      if (!isNaN(postYear) && !isNaN(qYear) && Math.abs(postYear - qYear) > 2) {
         return { match: false, reason: `year_mismatch (query: ${queryYear}, post: ${postYear})` };
       }
     }
@@ -617,7 +637,7 @@ const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
     return { match: true, score: 200, ratio: 1.0 };
   }
 
-  // 4. Substring / Inclusion check (e.g. query is inside post title or vice versa)
+  // 4. Substring / Inclusion check
   if (normPostCore.includes(normQueryCore) || normQueryCore.includes(normPostCore)) {
     return { match: true, score: 180, ratio: 0.9 };
   }
@@ -628,14 +648,14 @@ const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
   const matchedWords = queryWords.filter(w => postWords.has(w));
 
   const overlapRatio = queryWords.length > 0 ? matchedWords.length / queryWords.length : 0;
-  if (overlapRatio >= 0.45) {
+  if (overlapRatio >= 0.35) {
     return { match: true, score: Math.round(100 + overlapRatio * 50), ratio: overlapRatio };
   }
 
-  // 6. Similarity Ratio (Levenshtein) - relaxed threshold (>= 0.50)
+  // 6. Similarity Ratio (Levenshtein) - relaxed threshold (>= 0.40)
   const ratio = calculateLevenshteinSimilarity(normQueryCore, normPostCore);
-  if (ratio < 0.50) {
-    return { match: false, reason: `similarity_below_threshold (${ratio.toFixed(2)} < 0.50)` };
+  if (ratio < 0.40) {
+    return { match: false, reason: `similarity_below_threshold (${ratio.toFixed(2)} < 0.40)`, score: Math.round(ratio * 100), ratio };
   }
 
   return { match: true, score: Math.round(ratio * 100), ratio };
@@ -671,6 +691,7 @@ const DEFAULT_MANIFEST = [
   { value: 'ogomovies', display_name: 'Ogomovies', version: '1.0.0', type: 'global', disabled: false },
   { value: 'a111477', display_name: 'A.111477', version: '1.0.0', type: 'global', disabled: false },
   { value: 'vadapav', display_name: 'VadaPav', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'moviesApi', display_name: 'MoviesAPI', version: '1.0.0', type: 'global', disabled: false },
   { value: 'moviezwap', display_name: 'MoviezWap', version: '1.0.0', type: 'global', disabled: false },
   { value: 'showbox', display_name: 'ShowBox', version: '1.0.0', type: 'global', disabled: false },
   { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.0.0', type: 'global', disabled: false },
@@ -700,8 +721,8 @@ class ExtensionManager {
     this.installedProviders = [];
     this.disabledProviders = new Set();
     this.rawProviderFiles = new Map(); // providerValue → { posts, stream, catalog, meta, episodes } (raw string storage, <2MB)
-    this.loadedModules = new Map(); // LRU Cache: providerValue → compiled modules (max 12 active in RAM)
-    this.MAX_ACTIVE_COMPILED_MODULES = 12;
+    this.loadedModules = new Map(); // LRU Cache: providerValue → compiled modules (max 4 active in RAM)
+    this.MAX_ACTIVE_COMPILED_MODULES = 4;
     this.isInitialized = false;
     this.isSyncing = false;
     this.cachedUrlsData = null;
@@ -772,12 +793,16 @@ class ExtensionManager {
       skymoviehd: { name: 'skymovieshd', url: 'https://skymovieshd.ink' },
       joya9tv: { name: 'joya9tv', url: 'https://joya9tv1.com' },
       cinefreak: { name: 'cinefreak', url: 'https://cinefreak.net' },
-      anikoto: { name: 'anikoto', url: 'https://anikoto.com' },
-      kickassanime: { name: 'kickassanime', url: 'https://kickassanime.mx' },
+      anikoto: { name: 'anikoto', url: 'https://anikototv.to' },
+      kickassanime: { name: 'kickassanime', url: 'https://kaa.lt' },
       autoembed: { name: 'autoembed', url: 'https://autoembed.cc' },
-      movieboxweb: { name: 'movieboxweb', url: 'https://moviebox.ph' },
-      moviebox: { name: 'moviebox', url: 'https://moviebox.ph' },
+      movieboxweb: { name: 'movieboxweb', url: 'https://officialmoviebox.com' },
+      moviebox: { name: 'moviebox', url: 'https://officialmoviebox.com' },
       extra: { name: 'extra', url: 'https://extramovies.ist' },
+      moviesapi: { name: 'moviesapi', url: 'https://vidspark.to' },
+      '9xflix': { name: '9xflix', url: 'https://soft-water-2a42.flixoflixx.workers.dev' },
+      uniquestream: { name: 'uniquestream', url: 'https://uniquestream.net' },
+      torrentio: { name: 'torrentio', url: 'https://torrentio.strem.fun' },
     };
 
     Object.assign(seed, fallbacks);
@@ -921,7 +946,7 @@ class ExtensionManager {
       }
 
       console.log(`[ExtensionManager] Installing/updating ${toInstall.length} missing/updated providers with concurrency pool...`);
-      const CONCURRENCY = 4;
+      const CONCURRENCY = 8;
       const executing = new Set();
       for (const prov of toInstall) {
         const p = this.installProvider(prov)
@@ -988,24 +1013,6 @@ class ExtensionManager {
     try {
       let patchedCode = code;
 
-      // 1. Patch hubcloudExtractor and locker domains in stream.js
-      patchedCode = patchedCode.replace(
-        /!\s*link\.includes\s*\(\s*["']cloud["']\s*\)/g,
-        '!link.includes("cloud") && !link.includes("nexdrive") && !link.includes("fastdl") && !link.includes("hubcloud") && !link.includes("vcloud")'
-      );
-      patchedCode = patchedCode.replace(
-        /<a\s+href="([^"]*cloud\.[^"]*)"/gi,
-        '<a\\s+href="([^"]*(?:cloud|nexdrive|fastdl|hubcloud|vcloud)[^"]*)"'
-      );
-      patchedCode = patchedCode.replace(
-        /\$\(["']\.btn-success\.btn-lg\.h6,\.btn-danger,\.btn-secondary["']\)/g,
-        '$("a[class*=\'btn\'], a[class*=\'dwd\'], a[class*=\'down\'], #download, a[href*=\'pixeldrain\'], a[href*=\'gofile\'], a[href*=\'megaup\'], a[href*=\'fastdl\'], a[href*=\'vcloud\'], a[href*=\'filebee\'], a[href*=\'dropgalaxy\'], a[href*=\'uploadever\'], a[href*=\'hubcloud\'], a[href*=\'1fichier\'], a[href*=\'workers.dev\'], a[href*=\'cloudflarestorage\']")'
-      );
-
-      // 2. Domain and helper function mappings
-      patchedCode = patchedCode.replace(/https:\/\/cloud\./g, 'https://nexdrive.');
-      patchedCode = patchedCode.replace(/extractUrlFromScript\(/g, 'global.extractUrlFromScript(');
-
       const exportsVarMatch = patchedCode.match(/(?:var|,)\s*(\w+_exports)\s*=\s*\{\}/);
       const exportsVarName = exportsVarMatch ? exportsVarMatch[1] : null;
 
@@ -1048,6 +1055,20 @@ class ExtensionManager {
       );
 
 
+      const safeCheerio = {
+        ...cheerio,
+        load: (html, options, isDocument) => {
+          if (typeof html === 'string') {
+            const sanitized = html
+              .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+              .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
+              .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '');
+            return cheerio.load(sanitized, options, isDocument);
+          }
+          return cheerio.load(html, options, isDocument);
+        },
+      };
+
       // Build providerContext so provider code (stream.js, meta.js, posts.js)
       // can call providerContext.openWebView / providerContext.axios / etc.
       const buildProviderContext = (customFetchFn) => {
@@ -1056,7 +1077,7 @@ class ExtensionManager {
 
         return Object.freeze({
           axios: sandboxAxios,
-          cheerio,
+          cheerio: safeCheerio,
           Crypto,
           crypto: Crypto,
           commonHeaders: {
@@ -1147,14 +1168,39 @@ class ExtensionManager {
             }
           } catch (_) {}
 
+          // Media file bypass: Scrapers never need binary video/archive payloads.
+          const cleanPath = reqUrl.split('?')[0].split('#')[0].toLowerCase();
+          const isDirectMedia = /\.(mp4|mkv|avi|mov|webm|ts|m3u8|mpd|zip|rar|7z|tar|gz|iso|apk|bin|exe)$/i.test(cleanPath);
+          if (isDirectMedia) {
+            return {
+              ok: true,
+              status: 200,
+              url: reqUrl,
+              headers: {
+                get: (name) => {
+                  if (name && name.toLowerCase() === 'content-type') return 'video/mp4';
+                  return null;
+                },
+              },
+              data: '',
+              text: async () => '',
+              json: async () => ({}),
+            };
+          }
+
           const config = {
             url: reqUrl,
             method: finalInit.method || 'GET',
-            headers: headersObj,
+            headers: {
+              ...headersObj,
+              'Range': 'bytes=0-524287', // Guard: Limit GET response size to 512KB to protect OkHttp heap
+              'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
+            },
             data: finalInit.body,
             signal: finalInit.signal,
-            timeout: 25000,
+            timeout: 20000,
             validateStatus: () => true,
+            responseType: 'text',
           };
 
           if (finalInit.redirect === 'manual') {
@@ -1162,6 +1208,12 @@ class ExtensionManager {
           }
 
           const res = await axios(config);
+
+          // If server returned binary video/audio type, do not stringify
+          const contentType = (res.headers && (res.headers['content-type'] || res.headers['Content-Type']) || '').toLowerCase();
+          const isBinaryResponse = contentType.includes('video/') || contentType.includes('audio/') || contentType.includes('application/octet-stream');
+
+          const safeData = isBinaryResponse ? '' : res.data;
 
           return {
             ok: res.status >= 200 && res.status < 300,
@@ -1178,19 +1230,21 @@ class ExtensionManager {
                 return Array.isArray(v) ? v.join('; ') : v;
               },
             },
-            data: res.data,
+            data: safeData,
             text: async () => {
               try {
-                return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+                if (isBinaryResponse) return '';
+                return typeof safeData === 'string' ? safeData : JSON.stringify(safeData);
               } catch (_) {
                 return '';
               }
             },
             json: async () => {
               try {
-                if (typeof res.data === 'object' && res.data !== null) return res.data;
-                if (typeof res.data === 'string') {
-                  const trimmed = res.data.trim();
+                if (isBinaryResponse) return {};
+                if (typeof safeData === 'object' && safeData !== null) return safeData;
+                if (typeof safeData === 'string') {
+                  const trimmed = safeData.trim();
                   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
                     return JSON.parse(trimmed);
                   }
@@ -1276,7 +1330,7 @@ class ExtensionManager {
       const providerCtx = buildProviderContext(customFetch);
 
       const customRequire = (moduleName) => {
-        if (moduleName === 'cheerio') return cheerio;
+        if (moduleName === 'cheerio') return safeCheerio;
         if (moduleName === 'axios') return providerCtx.axios;
         if (moduleName === 'crypto-js') return CryptoJS;
         if (moduleName === 'crypto') return providerCtx.Crypto;
@@ -1342,7 +1396,7 @@ class ExtensionManager {
         generatorHelper,
         providerCtx.Crypto,
         providerCtx.Crypto,
-        cheerio,
+        safeCheerio,
         providerCtx.axios
       );
 
@@ -1363,7 +1417,8 @@ class ExtensionManager {
   }
 
   /**
-   * Loads and compiles a provider module on-demand with LRU cache eviction (max 6 active modules in RAM).
+   * Loads and compiles a provider module on-demand with LRU cache eviction (max 16 active modules in RAM).
+   * Automatically downloads provider bundles on-demand if missing from disk cache.
    */
   async getOrCompileProviderModule(providerValue) {
     if (!providerValue) return null;
@@ -1386,6 +1441,35 @@ class ExtensionManager {
           }
         }
       } catch (_) {}
+    }
+
+    // If missing from RAM & disk cache, download on-demand from active source
+    if (!rawFiles || typeof rawFiles !== 'object' || !rawFiles.posts || !rawFiles.stream) {
+      try {
+        const provider = this.installedProviders.find(p => p.value === providerValue) || { value: providerValue };
+        const sourceUrl = provider.source?.url || this.activeSource?.url || DEFAULT_SOURCE.url;
+        const filesToFetch = ['posts', 'stream', 'meta', 'episodes', 'catalog'];
+        const downloadedCodes = {};
+        await Promise.all(
+          filesToFetch.map(async (fileName) => {
+            try {
+              const url = `${sourceUrl}/dist/${providerValue}/${fileName}.js`;
+              const res = await axios.get(url, { timeout: 8000 });
+              if (res.data && typeof res.data === 'string') {
+                downloadedCodes[fileName] = res.data;
+              }
+            } catch (_) {}
+          })
+        );
+        if (downloadedCodes.posts && downloadedCodes.stream) {
+          rawFiles = downloadedCodes;
+          this.rawProviderFiles.set(providerValue, rawFiles);
+          await AsyncStorage.setItem(`@adm_provider_cache_${providerValue}`, JSON.stringify(rawFiles));
+          console.log(`[ExtensionManager] On-demand fetched and cached provider: ${providerValue}`);
+        }
+      } catch (onDemandErr) {
+        console.warn(`[ExtensionManager] On-demand download failed for ${providerValue}:`, onDemandErr?.message || onDemandErr);
+      }
     }
 
     if (!rawFiles || typeof rawFiles !== 'object') return null;
@@ -1659,22 +1743,30 @@ class ExtensionManager {
   }
 
   /**
-   * Concurrently search across top active providers with controlled memory footprint
+   * Concurrently search across ALL active installed providers with worker pool (Vega parity)
    */
   async searchAllProvidersPosts({ searchQuery = '', page = 1, signal = null }) {
     if (!this.isInitialized) await this.initialize();
-    const topProviders = ['moviesdrive', 'vegamovies', 'hdhub4u', 'cinewood'];
-    const activeProviders = this.installedProviders.filter(p => topProviders.includes(p.value) && !this.isProviderDisabled(p.value));
+    const activeProviders = this.installedProviders.filter(p => p && p.value && !this.isProviderDisabled(p.value));
     const results = [];
+    const CONCURRENCY = 8;
+    const executing = new Set();
     for (const provider of activeProviders) {
       if (signal?.aborted) break;
-      try {
-        const posts = await this.getSearchPosts({ searchQuery, page, providerValue: provider.value, signal });
-        if (Array.isArray(posts) && posts.length > 0) {
-          results.push(...posts);
-        }
-      } catch (_) {}
+      const p = (async () => {
+        try {
+          const posts = await this.getSearchPosts({ searchQuery, page, providerValue: provider.value, signal });
+          if (Array.isArray(posts) && posts.length > 0) {
+            results.push(...posts);
+          }
+        } catch (_) {}
+      })().finally(() => executing.delete(p));
+      executing.add(p);
+      if (executing.size >= CONCURRENCY) {
+        await Promise.race(executing);
+      }
     }
+    await Promise.allSettled(Array.from(executing));
     return results;
   }
 
@@ -1713,6 +1805,33 @@ class ExtensionManager {
           metaName = effectiveMeta.name;
         }
       } catch (_) {}
+    }
+
+    // TMDB → IMDB ID lookup: if we only have a numeric TMDB ID but no tt-prefixed IMDB ID,
+    // resolve it via TMDB API so Torrentio and other IMDB-dependent providers work correctly.
+    const hasImdb = typeof effectiveMeta.imdbId === 'string' && effectiveMeta.imdbId.startsWith('tt');
+    const hasImdbAlt = typeof effectiveMeta.imdb_id === 'string' && effectiveMeta.imdb_id.startsWith('tt');
+    if (!hasImdb && !hasImdbAlt) {
+      const numericId = effectiveMeta.tmdbId || effectiveMeta.tmdb_id ||
+        (String(effectiveMeta.id || '').match(/^\d+$/) ? String(effectiveMeta.id) : '');
+      if (numericId) {
+        try {
+          const tmdbApiRes = await withTimeout(
+            axios.get(`https://api.themoviedb.org/3/${streamType === 'series' ? 'tv' : 'movie'}/${numericId}/external_ids`, {
+              params: { api_key: '4ef0d7355d9ffb5151e987764708ce96' },
+              timeout: 6000,
+            }),
+            7000, 'tmdb-external-ids'
+          );
+          const extImdb = tmdbApiRes?.data?.imdb_id;
+          if (extImdb && extImdb.startsWith('tt')) {
+            effectiveMeta = { ...effectiveMeta, imdbId: extImdb, imdb_id: extImdb };
+            console.log(`[ExtensionManager] Resolved TMDB ${numericId} → IMDB ${extImdb}`);
+          }
+        } catch (_) {
+          // TMDB lookup failed — providers that only need title (ModMovies, HdHub4u etc.) still work
+        }
+      }
     }
 
     if (!metaName) {
@@ -1876,18 +1995,44 @@ class ExtensionManager {
           }
         } catch (_) {}
 
+        // Media file bypass: Scrapers never need binary video/archive payloads.
+        const cleanPath = reqUrl.split('?')[0].split('#')[0].toLowerCase();
+        const isDirectMedia = /\.(mp4|mkv|avi|mov|webm|ts|m3u8|mpd|zip|rar|7z|tar|gz|iso|apk|bin|exe)$/i.test(cleanPath);
+        if (isDirectMedia) {
+          return {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': 'video/mp4' },
+            config: finalConfig,
+            data: '',
+            request: { responseURL: reqUrl, url: reqUrl },
+            text: async () => '',
+            json: async () => ({}),
+          };
+        }
+
         // Baseline headers go FIRST, script headers spread on top.
         finalConfig.headers = Object.assign(
           {
             'User-Agent': CLEAN_ANDROID_UA,
+            'Range': 'bytes=0-524287', // Limit GET response size to 512KB to protect OkHttp heap
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
           },
           finalConfig.headers || {}
         );
-        // Prevent OOM: limit max downloaded size to 2.5 MB to avoid downloading raw videos or large binary files
-        finalConfig.maxContentLength = 2500000;
-        finalConfig.maxBodyLength = 2500000;
         finalConfig.timeout = 25000;
+        finalConfig.responseType = 'text';
+        finalConfig.maxRedirects = 5;
+        // Exact Vega parity: providers inspect non-2xx responses (WAF/Cloudflare/mirrors), so never throw
+        finalConfig.validateStatus = () => true;
         const res = await axios(finalConfig);
+
+        const contentType = (res?.headers && (res.headers['content-type'] || res.headers['Content-Type']) || '').toLowerCase();
+        const isBinaryResponse = contentType.includes('video/') || contentType.includes('audio/') || contentType.includes('application/octet-stream');
+        if (isBinaryResponse && res) {
+          res.data = '';
+        }
+
         if (res && typeof res === 'object') {
           if (res.headers) {
             if (Array.isArray(res.headers['set-cookie'])) {
@@ -1898,10 +2043,11 @@ class ExtensionManager {
             }
           }
           if (typeof res.text !== 'function') {
-            res.text = async () => typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+            res.text = async () => isBinaryResponse ? '' : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data));
           }
           if (typeof res.json !== 'function') {
             res.json = async () => {
+              if (isBinaryResponse) return {};
               if (typeof res.data === 'object' && res.data !== null) return res.data;
               if (typeof res.data === 'string') {
                 try {
@@ -1947,6 +2093,7 @@ class ExtensionManager {
 
     // Build providerContext
     const providerContext = {
+      _currentProviderBaseUrl: '',
       axios: sandboxAxios,
       Crypto,
       crypto: Crypto,
@@ -1999,16 +2146,20 @@ class ExtensionManager {
         const normalizedKey = normalizeRegistryKey(key);
 
         if (urlsJson && typeof urlsJson === 'object') {
-          const matchKey = Object.keys(urlsJson).find(k => normalizeRegistryKey(k) === normalizedKey);
-          if (matchKey && urlsJson[matchKey]?.url) {
-            return urlsJson[matchKey].url.replace(/\/+$/, '');
+          const matchKey = Object.keys(urlsJson).find(k => normalizeRegistryKey(k) === normalizedKey || k.toLowerCase() === (key || '').toLowerCase());
+          if (matchKey && urlsJson[matchKey]) {
+            const val = urlsJson[matchKey];
+            const resolved = typeof val === 'object' && val?.url ? val.url : (typeof val === 'string' ? val : '');
+            if (resolved) return resolved.replace(/\/+$/, '');
           }
         }
 
         if (domains && typeof domains === 'object') {
-          const matchKey = Object.keys(domains).find(k => normalizeRegistryKey(k) === normalizedKey);
-          if (matchKey && domains[matchKey]?.url) {
-            return domains[matchKey].url.replace(/\/+$/, '');
+          const matchKey = Object.keys(domains).find(k => normalizeRegistryKey(k) === normalizedKey || k.toLowerCase() === (key || '').toLowerCase());
+          if (matchKey && domains[matchKey]) {
+            const val = domains[matchKey];
+            const resolved = typeof val === 'object' && val?.url ? val.url : (typeof val === 'string' ? val : '');
+            if (resolved) return resolved.replace(/\/+$/, '');
           }
         }
 
@@ -2051,11 +2202,17 @@ class ExtensionManager {
           flixhq: 'https://flixhq.to',
           vadapav: 'https://vadapav.mov',
           a111477: 'https://a.111477.xyz',
-          topmovies: 'https://topmovies.tv',
+          topmovies: 'https://moviesleech.art',
           autoembed: 'https://autoembed.cc',
-          anikoto: 'https://anikoto.com',
-          kickassanime: 'https://kickassanime.mx',
-          kickAssAnime: 'https://kickassanime.mx',
+          anikoto: 'https://anikototv.to',
+          kickassanime: 'https://kaa.lt',
+          kickAssAnime: 'https://kaa.lt',
+          moviebox: 'https://officialmoviebox.com',
+          movieboxweb: 'https://officialmoviebox.com',
+          moviesapi: 'https://vidspark.to',
+          '9xflix': 'https://soft-water-2a42.flixoflixx.workers.dev',
+          uniquestream: 'https://uniquestream.net',
+          torrentio: 'https://torrentio.strem.fun',
           skymoviehd: 'https://skymovieshd.ink',
           hianime: 'https://hianime.to',
           animetsu: 'https://animetsu.cc',
@@ -2113,7 +2270,11 @@ class ExtensionManager {
           module.__providerGlobal__.__currentBaseUrl = providerBaseUrl;
         }
 
-        const imdbId = meta.imdbId || meta.id || meta.imdb_id || '';
+        // Only use tt-prefixed IDs as imdbId — numeric IDs are TMDB IDs, not IMDB
+        const rawImdb = meta.imdbId || meta.imdb_id || meta.external_ids?.imdb_id || '';
+        const imdbId = typeof rawImdb === 'string' && rawImdb.startsWith('tt') ? rawImdb : '';
+        const tmdbId = meta.tmdbId || meta.tmdb_id || (String(meta.id || '').match(/^\d+$/) ? String(meta.id) : '') || '';
+        const metaNameNoQuotes = metaName.replace(/['’"”]/g, '').trim();
         const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
         const shortMetaName = cleanMetaName.split(' ').slice(0, 3).join(' ');
         const queryYearMatch = String(meta?.year || '').match(/\b(19\d{2}|20\d{2})\b/);
@@ -2126,7 +2287,7 @@ class ExtensionManager {
           query: q,
           search: q,
           imdbId,
-          tmdbId: meta.tmdbId || meta.tmdb_id || meta.id || '',
+          tmdbId: tmdbId,
           type: streamType === 'series' ? 'series' : 'movie',
           page: 1,
           providerValue: provider.value,
@@ -2134,103 +2295,118 @@ class ExtensionManager {
           providerContext,
         });
 
-        let posts = [];
+        let topPosts = [];
+        if (meta.targetPostLink && (meta.targetProvider || '').toLowerCase() === (provider.value || '').toLowerCase()) {
+          topPosts = [{ link: meta.targetPostLink, title: meta.targetPostTitle || metaName }];
+        } else {
+          let posts = [];
 
-        // Primary search with raw metaName (15s timeout)
-        try {
-          posts = await withTimeout(
-            module.posts.getSearchPosts(makeSearchArgs(metaName)),
-            15000, `${provider.display_name}::getSearchPosts`
-          );
-        } catch (_) {}
-
-        // Fallback 1: try sanitized title if primary returned no posts (15s timeout)
-        if ((!posts || posts.length === 0) && cleanMetaName && cleanMetaName !== metaName && !abortSignal?.aborted) {
+          // Primary search with raw metaName (6s timeout — matching Vega's getSearchPosts speed)
           try {
             posts = await withTimeout(
-              module.posts.getSearchPosts(makeSearchArgs(cleanMetaName)),
-              15000, `${provider.display_name}::getSearchPosts-clean`
+              module.posts.getSearchPosts(makeSearchArgs(metaName)),
+              6000, `${provider.display_name}::getSearchPosts`
             );
           } catch (_) {}
-        }
 
-        // Fallback 2: try title with release year (e.g. "Tenet 2020")
-        if ((!posts || posts.length === 0) && titleWithYear && titleWithYear !== cleanMetaName && titleWithYear !== metaName && !abortSignal?.aborted) {
-          try {
-            posts = await withTimeout(
-              module.posts.getSearchPosts(makeSearchArgs(titleWithYear)),
-              15000, `${provider.display_name}::getSearchPosts-year`
-            );
-          } catch (_) {}
-        }
-
-        // Fallback 3: try short title (2-3 words) if still no posts (15s timeout)
-        if ((!posts || posts.length === 0) && shortMetaName && shortMetaName !== cleanMetaName && !abortSignal?.aborted) {
-          try {
-            posts = await withTimeout(
-              module.posts.getSearchPosts(makeSearchArgs(shortMetaName)),
-              15000, `${provider.display_name}::getSearchPosts-short`
-            );
-          } catch (_) {}
-        }
-
-        if (abortSignal?.aborted) return;
-        if (!posts || posts.length === 0) {
-          return;
-        }
-
-        // Filter and rank matching posts (take top matching posts per provider)
-        const matchingPosts = [];
-        posts.forEach(p => {
-          const title = p.title || p.name || '';
-          if (!title) return;
-
-          const verifyResult = isExactTitleAndYearMatch(meta, title, streamType);
-          if (verifyResult.match) {
-            matchingPosts.push({ post: p, score: verifyResult.score || 100 });
+          // Fallback 1: try title without apostrophes / quotes (e.g. "Dont Say Good Luck")
+          if ((!posts || posts.length === 0) && metaNameNoQuotes && metaNameNoQuotes !== metaName && !abortSignal?.aborted) {
+            try {
+              posts = await withTimeout(
+                module.posts.getSearchPosts(makeSearchArgs(metaNameNoQuotes)),
+                6000, `${provider.display_name}::getSearchPosts-noquotes`
+              );
+            } catch (_) {}
           }
-        });
 
-        if (matchingPosts.length === 0 && posts.length > 0) {
-          matchingPosts.push(...posts.slice(0, 2).map(p => ({ post: p, score: 50 })));
+          // Fallback 2: try sanitized title if still no posts
+          if ((!posts || posts.length === 0) && cleanMetaName && cleanMetaName !== metaName && cleanMetaName !== metaNameNoQuotes && !abortSignal?.aborted) {
+            try {
+              posts = await withTimeout(
+                module.posts.getSearchPosts(makeSearchArgs(cleanMetaName)),
+                6000, `${provider.display_name}::getSearchPosts-clean`
+              );
+            } catch (_) {}
+          }
+
+          // Fallback 3: try title with release year (e.g. "Tenet 2020")
+          if ((!posts || posts.length === 0) && titleWithYear && titleWithYear !== cleanMetaName && titleWithYear !== metaName && !abortSignal?.aborted) {
+            try {
+              posts = await withTimeout(
+                module.posts.getSearchPosts(makeSearchArgs(titleWithYear)),
+                6000, `${provider.display_name}::getSearchPosts-year`
+              );
+            } catch (_) {}
+          }
+
+          // Fallback 4: try short title (2-3 words) if still no posts
+          if ((!posts || posts.length === 0) && shortMetaName && shortMetaName !== cleanMetaName && !abortSignal?.aborted) {
+            try {
+              posts = await withTimeout(
+                module.posts.getSearchPosts(makeSearchArgs(shortMetaName)),
+                6000, `${provider.display_name}::getSearchPosts-short`
+              );
+            } catch (_) {}
+          }
+
+          if (abortSignal?.aborted) return;
+          if (!posts || posts.length === 0) {
+            return;
+          }
+
+          // Filter and rank matching posts (take top matching posts per provider)
+          const matchingPosts = [];
+          posts.forEach(p => {
+            const title = p.title || p.name || '';
+            if (!title) return;
+
+            const verifyResult = isExactTitleAndYearMatch(meta, title, streamType);
+            if (verifyResult.match) {
+              matchingPosts.push({ post: p, score: verifyResult.score || 100 });
+            } else if (verifyResult.score && verifyResult.score >= 50) {
+              matchingPosts.push({ post: p, score: verifyResult.score });
+            } else {
+              const lowerTitle = title.toLowerCase();
+              const words = cleanMetaName.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+              if (words.length > 0 && words.every(w => lowerTitle.includes(w))) {
+                matchingPosts.push({ post: p, score: 75 });
+              }
+            }
+          });
+
+          matchingPosts.sort((a, b) => b.score - a.score);
+          topPosts = matchingPosts.slice(0, 4).map(item => item.post);
         }
-
-        matchingPosts.sort((a, b) => b.score - a.score);
-        const topPosts = matchingPosts.slice(0, 3).map(item => item.post);
 
         if (topPosts.length === 0) {
           return;
         }
 
         const matchSeason = (title, s) => {
+          if (!s) return true;
           const n = Number(s);
-          if (!n) return true;
+          if (isNaN(n)) return true;
+          const pad = String(n).padStart(2, '0');
           const ordinals = ['1st','2nd','3rd','4th','5th','6th','7th','8th','9th','10th'];
           const ord = ordinals[n - 1] || `${n}th`;
           return new RegExp(
-            `(season[\\s-]*0?${n}\\b|S${String(n).padStart(2,'0')}\\b|S${n}\\b|${ord}[\\s-]*season|season[\\s-]*${ord})`,
+            `(\\bseason[\\s._-]*0?${n}\\b|\\bs0?${n}\\b|\\bs${pad}\\b|\\b${ord}[\\s._-]*season\\b|\\bseason[\\s._-]*${ord}\\b|all\\s+seasons|complete\\s+series|complete\\s+season|\\bs01-s0?\\d+\\b|\\bs1-s?\\d+\\b)`,
             'i'
           ).test(title);
         };
 
         const matchEpisode = (title, e) => {
+          if (!e) return true;
           const n = Number(e);
-          if (!n) return true;
+          if (isNaN(n)) return true;
           const pad = String(n).padStart(2, '0');
           if (!title || typeof title !== 'string') return false;
-          const cleanTitle = title.trim();
 
           const epRegex = new RegExp(
-            `(episode[\\s._-]*0?${n}\\b|ep[\\s._-]*0?${n}\\b|\\be0?${n}\\b|\\be${pad}\\b|s\\d+e0?${n}\\b|s\\d+e${pad}\\b)`,
+            `(\\bepisode[\\s._-]*0?${n}\\b|\\bep[\\s._-]*0?${n}\\b|\\be0?${n}\\b|\\be${pad}\\b|\\bs\\d+e0?${n}\\b|\\bs\\d+e${pad}\\b|\\bep\\s*#?\\s*0?${n}\\b|\\b${n}\\s*of\\s*\\d+\\b)`,
             'i'
           );
-          if (!e) return true;
-          const str = String(title).toLowerCase();
-          const eNum = parseInt(e, 10);
-          return str.includes(`episode ${e}`) ||
-            str.includes(`e${e.toString().padStart(2, '0')}`) ||
-            str.includes(`e${e}`) ||
-            (eNum && str.includes(`episode ${eNum}`));
+          return epRegex.test(title);
         };
 
         // Query each matching post for streams
@@ -2259,18 +2435,23 @@ class ExtensionManager {
             }
           };
 
+          const rawPostLink = matchingPost.link || matchingPost.url || '';
+          const absolutePostLink = (rawPostLink && !rawPostLink.startsWith('http://') && !rawPostLink.startsWith('https://'))
+            ? `${providerBaseUrl.replace(/\/+$/, '')}/${rawPostLink.replace(/^\/+/, '')}`
+            : rawPostLink;
+
           // 1. Fetch metadata first to extract all quality & download links (480p, 720p, 1080p, 4K)
           if (module.meta?.getMeta) {
             try {
               const detailMeta = await withTimeout(
                 module.meta.getMeta({
-                  link: matchingPost.link,
-                  url: matchingPost.link,
+                  link: absolutePostLink,
+                  url: absolutePostLink,
                   provider: provider.value,
                   providerValue: provider.value,
                   providerContext,
                 }),
-                20000, `${provider.display_name}::getMeta`
+                12000, `${provider.display_name}::getMeta`
               );
 
               if (detailMeta?.linkList?.length > 0) {
@@ -2280,9 +2461,14 @@ class ExtensionManager {
 
                   for (const seasonEntry of activeSeasons) {
                     if (Array.isArray(seasonEntry.directLinks) && seasonEntry.directLinks.length > 0) {
-                      const targetEps = seasonEntry.directLinks.filter(e => e && matchEpisode(e.title || '', episode));
-                      for (const ep of (targetEps.length > 0 ? targetEps : seasonEntry.directLinks)) {
-                        addTarget({ link: ep.link, quality: seasonEntry.quality || 'HD', title: ep.title });
+                      let targetEps = seasonEntry.directLinks.filter(e => e && matchEpisode(e.title || e.name || '', episode));
+                      // If no title matched by regex but array length matches episode index (e.g. array of 10 episodes and episode is 1)
+                      if (targetEps.length === 0 && Number(episode) > 0 && seasonEntry.directLinks.length >= Number(episode)) {
+                        const indexedEp = seasonEntry.directLinks[Number(episode) - 1];
+                        if (indexedEp) targetEps = [indexedEp];
+                      }
+                      for (const ep of targetEps) {
+                        addTarget({ link: ep.link, quality: seasonEntry.quality || ep.quality || 'HD', title: ep.title || ep.name });
                       }
                     } else if (seasonEntry.episodesLink && module.episodes?.getEpisodes) {
                       try {
@@ -2294,12 +2480,16 @@ class ExtensionManager {
                             providerValue: provider.value,
                             providerContext,
                           }),
-                          20000, `${provider.display_name}::getEpisodes`
+                          12000, `${provider.display_name}::getEpisodes`
                         );
                         if (Array.isArray(episodesList)) {
-                          const targetEps = episodesList.filter(e => e && matchEpisode(e.title || '', episode));
-                          for (const ep of (targetEps.length > 0 ? targetEps : episodesList)) {
-                            addTarget({ link: ep.link, quality: seasonEntry.quality || 'HD', title: ep.title });
+                          let targetEps = episodesList.filter(e => e && matchEpisode(e.title || e.name || '', episode));
+                          if (targetEps.length === 0 && Number(episode) > 0 && episodesList.length >= Number(episode)) {
+                            const indexedEp = episodesList[Number(episode) - 1];
+                            if (indexedEp) targetEps = [indexedEp];
+                          }
+                          for (const ep of targetEps) {
+                            addTarget({ link: ep.link, quality: seasonEntry.quality || ep.quality || 'HD', title: ep.title || ep.name });
                           }
                         }
                       } catch (_) {}
@@ -2327,34 +2517,61 @@ class ExtensionManager {
             }
           }
 
-          // 2. Always include main post link as primary/fallback target
-          addTarget({ link: matchingPost.link, quality: postDetails.quality || 'HD', title: matchingPost.title });
+          // 2. Only include main post link as fallback for movies or direct-embed providers
+          if (streamType !== 'series' || streamTargets.length === 0) {
+            const pVal = (provider.value || '').toLowerCase();
+            const isEmbedProvider = pVal === 'ridomovies' || pVal === 'autoembed' || pVal === 'torrentio';
+            if (streamType !== 'series' || isEmbedProvider) {
+              addTarget({ link: matchingPost.link, quality: postDetails.quality || 'HD', title: matchingPost.title });
+            }
+          }
 
           if (streamTargets.length === 0 || abortSignal?.aborted) continue;
 
           let resolvedStreams = [];
 
-          // 3. Resolve stream mirrors with bounded concurrency (top 4 quality targets, max 2 concurrent)
+          // 3. Resolve stream mirrors with bounded concurrency (up to 6 quality targets, max 2 concurrent)
           const safeSignal = abortSignal || { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
-          const activeTargets = streamTargets.slice(0, 4);
+          const activeTargets = streamTargets.slice(0, 6);
           const TARGET_CONCURRENCY = 2;
           const targetExecuting = new Set();
           for (const target of activeTargets) {
             if (abortSignal?.aborted) break;
             const p = (async () => {
               try {
+                let streamLinkParam = target.link;
+                const pVal = (provider.value || '').toLowerCase();
+                const matchedImdb = (matchingPost.link || target.link || '').match(/(tt\d+)/i) || (imdbId || '').match(/(tt\d+)/i);
+                const effectiveImdb = matchedImdb ? matchedImdb[1] : (imdbId || '');
+
+                if (pVal === 'torrentio') {
+                  streamLinkParam = effectiveImdb || target.link;
+                } else if (pVal === 'ridomovies' || pVal === 'autoembed') {
+                  streamLinkParam = JSON.stringify({
+                    title: metaName,
+                    imdbId: effectiveImdb,
+                    tmdbId: meta.tmdbId || meta.tmdb_id || meta.id || '',
+                    type: streamType === 'series' ? 'series' : 'movie',
+                    season: String(season || '1'),
+                    episode: String(episode || '1'),
+                  });
+                }
+
                 const subStreams = await withTimeout(
                   module.stream.getStream({
-                    link: target.link,
-                    url: target.link,
-                    id: target.link,
+                    link: streamLinkParam,
+                    url: streamLinkParam,
+                    id: streamLinkParam,
                     type: streamType === 'series' ? 'series' : 'movie',
                     season: Number(season) || 1,
                     episode: Number(episode) || 1,
                     signal: safeSignal,
+                    providerValue: provider.value,
+                    provider: provider.value,
+                    isDownload: false,
                     providerContext,
                   }),
-                  25000, `${provider.display_name}::getStream`
+                  30000, `${provider.display_name}::getStream`
                 );
                 if (Array.isArray(subStreams) && subStreams.length > 0) {
                   resolvedStreams.push(...subStreams);
@@ -2376,21 +2593,34 @@ class ExtensionManager {
             .filter(s => s && typeof s === 'object' && (s.link || s.url || s.file || s.stream))
             .map((stream) => {
               const streamUrl = stream.link || stream.url || stream.file || stream.stream;
-              const quality = stream.quality
-                ? normalizeQuality(String(stream.quality))
-                : (postDetails.quality || 'HD');
+              let rawQuality = stream.quality || '';
+              if (!rawQuality) {
+                const combinedForQuality = `${stream.title || ''} ${stream.server || ''} ${matchingPost.title || ''}`;
+                const matchQ = combinedForQuality.match(/\b(4k|2160p|1080p|720p|480p)\b/i);
+                if (matchQ) {
+                  rawQuality = matchQ[1].toUpperCase();
+                }
+              }
+              const quality = rawQuality ? normalizeQuality(String(rawQuality)) : (postDetails.quality || 'HD');
 
-              const size = (stream.size && typeof stream.size === 'string' && stream.size.trim())
+              let size = (stream.size && typeof stream.size === 'string' && stream.size.trim())
                 ? stream.size.trim()
-                : (parsePostTitleDetails(stream.title || matchingPost.title || '', quality).size || null);
+                : (parsePostTitleDetails(`${stream.title || ''} ${matchingPost.title || ''}`, quality).size || null);
 
-              const languages = Array.isArray(stream.languages) && stream.languages.length > 0
-                ? stream.languages
-                : postDetails.languages;
+              const parsedPostLangs = postDetails.languages || [];
+              const streamLangs = Array.isArray(stream.languages) ? stream.languages : [];
+              const languages = streamLangs.length > 0 ? streamLangs : parsedPostLangs;
 
-              const title = (stream.title && stream.title.trim())
-                ? stream.title.trim()
-                : (matchingPost.title || `${metaName} - ${quality} [${provider.display_name}]`);
+              let title = (stream.title && stream.title.trim()) ? stream.title.trim() : '';
+              if (!title || title.toLowerCase() === metaName.toLowerCase() || title.length < 10) {
+                if (matchingPost.title && matchingPost.title.length > title.length) {
+                  title = matchingPost.title;
+                } else if (streamType === 'series' && season && episode) {
+                  title = `${metaName} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')} [${quality}]`;
+                } else {
+                  title = `${metaName} [${quality}]`;
+                }
+              }
 
               return {
                 addonName: provider.display_name,
@@ -2420,6 +2650,8 @@ class ExtensionManager {
         console.log(`[ExtensionManager] ${provider.display_name}: finished -- total ${streamResults.length} stream(s) accumulated`);
       } catch (err) {
         console.warn(`[ExtensionManager] ${provider.display_name} failed:`, err?.message || err);
+      } finally {
+        this.loadedModules.delete(provider.value);
       }
     };
 
@@ -2536,8 +2768,8 @@ class ExtensionManager {
 
     console.log(`[ExtensionManager] Launching ${providersToRun.length} providers (${tier1Providers.length} Tier-1 primary first) in high-speed dynamic worker pool...`);
     
-    // Dynamic Worker Pool with safe concurrency 3 to eliminate Android memory pressure
-    const CONCURRENCY_LIMIT = 3;
+    // Dynamic Worker Pool — 15 concurrent (Vega parity: all providers fire in parallel)
+    const CONCURRENCY_LIMIT = 15;
     const executing = new Set();
     for (let i = 0; i < providersToRun.length; i++) {
       if (abortSignal?.aborted) break;
@@ -2601,6 +2833,10 @@ class ExtensionManager {
     }
 
     return singleResults;
+  }
+
+  async getStreamForProvider(providerValue, targetPostLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null) {
+    return this.getProviderStream({ ...meta, targetPostLink, targetProvider: providerValue }, providerValue, streamType, season, episode, abortSignal, onStreamFound);
   }
 
   /**
@@ -2673,6 +2909,212 @@ class ExtensionManager {
       console.warn(`[ExtensionManager] getProviderMeta error (${providerValue}):`, e?.message || e);
       return null;
     }
+  }
+
+  /**
+   * PHASE 1 — Fast source discovery (Vega architecture).
+   * Runs ONLY getSearchPosts across all providers in parallel (concurrency=15, 6s timeout).
+   * NO getMeta, NO getStream. Results arrive fast (2-4s typically).
+   *
+   * Calls onSourceFound(sourceCard) for each provider match as it arrives.
+   * SourceCard shape: { providerValue, providerName, postLink, postTitle, quality, languages, size }
+   */
+  async getProviderPosts(meta, streamType = 'movie', abortSignal = null, onSourceFound = null) {
+    if (!meta) return [];
+
+    if (!this.isInitialized || this.installedProviders.length === 0) {
+      await this.initialize();
+    }
+
+    let effectiveMeta = { ...meta };
+    let metaName = effectiveMeta.name || effectiveMeta.title || '';
+
+    if (!metaName && (effectiveMeta.id || effectiveMeta.imdb_id || effectiveMeta.imdbId)) {
+      try {
+        const idToResolve = effectiveMeta.id || effectiveMeta.imdb_id || effectiveMeta.imdbId;
+        const resolved = await fetchMetaDetail(streamType || 'movie', idToResolve);
+        if (resolved?.name || resolved?.title) {
+          effectiveMeta = { ...resolved, ...effectiveMeta, name: resolved.name || resolved.title };
+          metaName = effectiveMeta.name;
+        }
+      } catch (_) {}
+    }
+
+    // TMDB → IMDB resolution
+    const hasImdb = typeof effectiveMeta.imdbId === 'string' && effectiveMeta.imdbId.startsWith('tt');
+    const hasImdbAlt = typeof effectiveMeta.imdb_id === 'string' && effectiveMeta.imdb_id.startsWith('tt');
+    if (!hasImdb && !hasImdbAlt) {
+      const numericId = effectiveMeta.tmdbId || effectiveMeta.tmdb_id ||
+        (String(effectiveMeta.id || '').match(/^\d+$/) ? String(effectiveMeta.id) : '');
+      if (numericId) {
+        try {
+          const res = await withTimeout(
+            axios.get(`https://api.themoviedb.org/3/${streamType === 'series' ? 'tv' : 'movie'}/${numericId}/external_ids`, {
+              params: { api_key: '4ef0d7355d9ffb5151e987764708ce96' }, timeout: 6000,
+            }),
+            7000, 'tmdb-ext-ids-p1'
+          );
+          const extImdb = res?.data?.imdb_id;
+          if (extImdb && extImdb.startsWith('tt')) {
+            effectiveMeta = { ...effectiveMeta, imdbId: extImdb, imdb_id: extImdb };
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!metaName) return [];
+
+    // Load cached domain/urls registries
+    let urlsJson = null, domains = null;
+    try {
+      const [u, d] = await Promise.all([
+        AsyncStorage.getItem('@adm_provider_urls_json_v1').then(v => { try { return v ? JSON.parse(v) : null; } catch { return null; } }),
+        AsyncStorage.getItem('@adm_provider_domains_v1').then(v => { try { return v ? JSON.parse(v) : null; } catch { return null; } }),
+      ]);
+      urlsJson = u; domains = d;
+    } catch (_) {}
+
+    const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const metaNameNoQuotes = metaName.replace(/[''\""]/g, '').trim();
+    const queryYear = (String(effectiveMeta?.year || '').match(/\b(19\d{2}|20\d{2})\b/) || [])[1] || '';
+    const titleWithYear = queryYear ? `${cleanMetaName} ${queryYear}` : cleanMetaName;
+    const shortMetaName = cleanMetaName.split(' ').slice(0, 3).join(' ');
+    const rawImdb = effectiveMeta.imdbId || effectiveMeta.imdb_id || '';
+    const imdbId = typeof rawImdb === 'string' && rawImdb.startsWith('tt') ? rawImdb : '';
+    const tmdbId = effectiveMeta.tmdbId || effectiveMeta.tmdb_id ||
+      (String(effectiveMeta.id || '').match(/^\d+$/) ? String(effectiveMeta.id) : '') || '';
+
+    const allSourceCards = [];
+
+    const runProviderPostsOnly = async (provider) => {
+      if (abortSignal?.aborted || this.isProviderDisabled(provider.value)) return;
+      const module = await this.getOrCompileProviderModule(provider.value);
+      if (!module || !module.posts?.getSearchPosts) return;
+      if (abortSignal?.aborted) return;
+
+      // Resolve base URL from cache
+      let providerBaseUrl = '';
+      try {
+        const lv = (provider.value || '').toLowerCase();
+        if (urlsJson) {
+          const k = Object.keys(urlsJson).find(k2 => k2.toLowerCase() === lv);
+          if (k) providerBaseUrl = urlsJson[k]?.url || urlsJson[k] || '';
+        }
+        if (!providerBaseUrl && domains) {
+          const k = Object.keys(domains).find(k2 => k2.toLowerCase() === lv);
+          if (k) providerBaseUrl = domains[k]?.url || domains[k] || '';
+        }
+      } catch (_) {}
+
+      const minCtx = {
+        _currentProviderBaseUrl: providerBaseUrl,
+        axios,
+        cheerio: { load: (html, opts) => cheerio.load(html, opts) },
+        getBaseUrl: async () => providerBaseUrl,
+        commonHeaders: { 'User-Agent': CLEAN_ANDROID_UA },
+        Crypto: createCryptoShim(),
+        crypto: createCryptoShim(),
+      };
+
+      const makeArgs = (q) => ({
+        searchQuery: q, filter: q, query: q, search: q,
+        imdbId, tmdbId,
+        type: streamType === 'series' ? 'series' : 'movie',
+        page: 1, providerValue: provider.value, signal: abortSignal, providerContext: minCtx,
+      });
+
+      let posts = [];
+      const tried = new Set();
+      for (const q of [metaName, metaNameNoQuotes, cleanMetaName, titleWithYear, shortMetaName]) {
+        if (!q || tried.has(q) || abortSignal?.aborted) continue;
+        tried.add(q);
+        try {
+          const found = await withTimeout(module.posts.getSearchPosts(makeArgs(q)), 6000, `${provider.display_name}::p1-posts`);
+          if (Array.isArray(found) && found.length > 0) { posts = found; break; }
+        } catch (_) {}
+      }
+
+      if (!posts.length || abortSignal?.aborted) return;
+
+      // Title matching
+      const words = cleanMetaName.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+      let bestPost = null, bestScore = 0;
+      posts.forEach(p => {
+        const t = p.title || p.name || '';
+        if (!t) return;
+        const vr = isExactTitleAndYearMatch(effectiveMeta, t, streamType);
+        let score = vr.match ? (vr.score || 100) : (vr.score >= 50 ? vr.score : (words.length > 0 && words.every(w => t.toLowerCase().includes(w)) ? 70 : 0));
+        
+        // If searching a series with specific season, boost posts matching that season
+        if (streamType === 'series' && effectiveMeta.season && score > 0) {
+          const sNum = Number(effectiveMeta.season);
+          const sPad = String(sNum).padStart(2, '0');
+          const sRegex = new RegExp(`(\\bseason[\\s._-]*0?${sNum}\\b|\\bs0?${sNum}\\b|\\bs${sPad}\\b|complete|all\\s+seasons)`, 'i');
+          if (sRegex.test(t)) {
+            score += 40;
+          } else if (/\b(season\s*\d+|s\d{2})\b/i.test(t)) {
+            score -= 60; // Penalize wrong season posts
+          }
+        }
+
+        if (score > bestScore) { bestScore = score; bestPost = p; }
+      });
+      if (!bestPost || bestScore <= 0) return;
+
+      let postLink = bestPost.link || bestPost.url || '';
+      if (postLink && !postLink.startsWith('http://') && !postLink.startsWith('https://')) {
+        postLink = `${providerBaseUrl.replace(/\/+$/, '')}/${postLink.replace(/^\/+/, '')}`;
+      }
+
+      const postDetails = parsePostTitleDetails(bestPost.title || '');
+      const sourceCard = {
+        providerValue: provider.value,
+        providerName: provider.display_name,
+        postLink,
+        postTitle: bestPost.title || bestPost.name || metaName,
+        quality: postDetails.quality || 'HD',
+        languages: postDetails.languages || [],
+        size: postDetails.size || null,
+        isTorrent: false,
+        isProvider: true,
+      };
+
+      allSourceCards.push(sourceCard);
+      if (onSourceFound && !abortSignal?.aborted) onSourceFound(sourceCard);
+      console.log(`[ExtensionManager] Phase1 ✓ ${provider.display_name}: "${bestPost.title}"`);
+    };
+
+    const activeInstalled = this.installedProviders.filter(p => p && !this.isProviderDisabled(p.value));
+    const executing = new Set();
+    for (const provider of activeInstalled) {
+      if (abortSignal?.aborted) break;
+      const p = Promise.resolve()
+        .then(() => runProviderPostsOnly(provider))
+        .catch(err => console.warn(`[ExtensionManager] Phase1 ${provider.display_name}:`, err?.message))
+        .finally(() => executing.delete(p));
+      executing.add(p);
+      if (executing.size >= 15) await Promise.race(executing);
+    }
+    await Promise.allSettled(Array.from(executing));
+
+    console.log(`[ExtensionManager] Phase1 done: ${allSourceCards.length} source cards`);
+    return allSourceCards;
+  }
+
+  /**
+   * PHASE 2 — On-demand stream extraction.
+   * Called when user taps a source card. Runs getMeta + getStream for ONE provider.
+   * Returns array of playable { url, quality, title, languages, size } stream objects.
+   */
+  async getStreamForProvider(providerValue, postLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null) {
+    if (!this.isInitialized || this.installedProviders.length === 0) {
+      await this.initialize();
+    }
+    // Delegate to getStreamLinks with targetProvider and targetPostLink set — exact matching & fast execution
+    return this.getStreamLinks(
+      { ...meta, targetProvider: providerValue, targetPostLink: postLink },
+      streamType, season, episode, abortSignal, null
+    );
   }
 }
 

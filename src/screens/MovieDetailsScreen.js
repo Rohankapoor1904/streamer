@@ -109,7 +109,8 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const { item, type } = route.params || {};
   const [meta, setMeta] = useState(item);
   const [isTransitionFinished, setIsTransitionFinished] = useState(false);
-  const [streams, setStreams] = useState([]);
+  const [streams, setStreams] = useState([]);       // addon/torrent streams (have URLs already)
+  const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
   const [loadingStreams, setLoadingStreams] = useState(false);
   const [playTrailerOnBanner, setPlayTrailerOnBanner] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
@@ -272,19 +273,18 @@ const queueStreams = (newStreams, signal) => {
     if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
     pendingStreamBatchRef.current.push(...newStreams);
     if (streamFlushTimerRef.current) return;
-    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 16);
+    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 100);
   };
 
-  // Load streams inline for movies so details page shows sources below metadata
+  // 2-PHASE STREAM LOADING (Vega architecture)
+  // Phase 1: load source cards fast (getSearchPosts only) — fires immediately on page open
+  // Phase 2: load actual streams — fires when user taps a source card
   useEffect(() => {
     if (mediaType !== 'series' && itemId) {
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      const task = InteractionManager.runAfterInteractions(() => {
-        void loadMovieStreams(controller.signal);
-      });
+      void loadProviderSources(controller.signal);
       return () => {
-        task.cancel();
         controller.abort();
         if (streamFlushTimerRef.current) {
           clearTimeout(streamFlushTimerRef.current);
@@ -295,10 +295,12 @@ const queueStreams = (newStreams, signal) => {
     }
   }, [itemId]);
 
-  const loadMovieStreams = async (signal) => {
+  const loadProviderSources = async (signal) => {
     try {
       setLoadingStreams(true);
       setStreams([]);
+      setSources([]);
+
       const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
       const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
       (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -309,53 +311,77 @@ const queueStreams = (newStreams, signal) => {
 
       if (signal?.aborted) return;
 
-      const addStream = (newStreams) => {
-        queueStreams(newStreams, signal);
+      // Addon streams (Torrentio etc.) — already have URLs, add directly
+      const addStream = (newStreams) => queueStreams(newStreams, signal);
+
+      let queryMeta = {
+        name: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Movie',
+        year: meta?.year || item?.year || meta?.releaseInfo || item?.release_date?.slice?.(0, 4) || '',
+        imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || '',
+        id: itemId,
+        type: 'movie',
+        ...(typeof meta === 'object' ? meta : {}),
+        ...(typeof item === 'object' ? item : {}),
       };
 
-      let queryMeta = (meta && (meta.name || meta.title))
-        ? meta
-        : (item && (item.name || item.title) ? item : null);
-
-      if (!queryMeta?.name && itemId) {
+      if (!queryMeta?.name || queryMeta.name === 'Movie' && itemId) {
         try {
           const resolved = await fetchMetaDetail(mediaType || 'movie', itemId);
           if (resolved?.name || resolved?.title) {
-            queryMeta = resolved;
+            queryMeta = { ...queryMeta, ...resolved };
             setMeta(resolved);
           }
         } catch (_) {}
       }
 
-      if (!queryMeta) {
-        queryMeta = { name: item?.name || item?.title || route.params?.title || 'Movie', id: itemId, type: 'movie' };
-      }
-
-      // Standard Stremio-compatible addon search (Torrentio, etc.)
-      const searchPromise = searchAllAddons(
+      // PHASE 1A: Stremio addons (Torrentio, YTS etc.) — stream URLs come back immediately
+      const addonPromise = searchAllAddons(
         effectiveAddons, 'movie', itemId,
         null, null, addStream, signal
-      );
+      ).catch(err => console.warn('[MovieDetailsScreen] Addon search error:', err?.message));
 
-      // Site scraper providers
-      let scrapersPromise = Promise.resolve([]);
-      if (!signal?.aborted) {
-        scrapersPromise = extensionManager.getStreamLinks(queryMeta, 'movie', null, null, signal, addStream)
-          .catch(err => {
-            console.warn('[MovieDetailsScreen] Provider search error:', err?.message || err);
-            return [];
-          });
-      }
+      // PHASE 1B: Site scrapers — only getSearchPosts, returns Source Cards fast (2-4s)
+      const addSource = (sourceCard) => {
+        if (signal?.aborted) return;
+        setSources(prev => {
+          if (prev.some(s => s.providerValue === sourceCard.providerValue)) return prev;
+          return [...prev, sourceCard];
+        });
+      };
+      const scraperPostsPromise = extensionManager.getProviderPosts(queryMeta, 'movie', signal, addSource)
+        .catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
-      await Promise.allSettled([searchPromise, scrapersPromise]);
+      await Promise.allSettled([addonPromise, scraperPostsPromise]);
     } catch (e) {
-      console.warn('loadMovieStreams error', e?.message || e);
+      console.warn('loadProviderSources error', e?.message || e);
     } finally {
-      if (!signal?.aborted) {
-        setLoadingStreams(false);
-      }
+      if (!signal?.aborted) setLoadingStreams(false);
     }
   };
+
+  // PHASE 2: When user taps a provider source card, open dedicated StreamList page for that provider
+  const handleSourceTap = useCallback((source) => {
+    const streamType = item?.type || meta?.type || route.params?.type || 'movie';
+    navigation.navigate('StreamList', {
+      meta: {
+        ...(typeof meta === 'object' ? meta : {}),
+        ...(typeof item === 'object' ? item : {}),
+        name: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Media',
+        year: meta?.year || item?.year || meta?.releaseInfo || item?.release_date?.slice?.(0, 4) || '',
+        imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || '',
+        id: itemId,
+        type: streamType,
+      },
+      streamType,
+      id: itemId,
+      targetProvider: source.providerValue,
+      targetProviderName: source.providerName,
+      targetPostLink: source.postLink,
+      targetPostTitle: source.postTitle,
+    });
+  }, [meta, item, itemId, route.params, navigation]);
 
   const genres = (meta.genres || meta.genre || []).slice(0, 4);
 
@@ -1000,6 +1026,8 @@ const queueStreams = (newStreams, signal) => {
                 <InlineStreamList
                   meta={meta}
                   streams={streams}
+                  sources={sources}
+                  onSourceTap={handleSourceTap}
                   loadingStreams={loadingStreams}
                   navigation={navigation}
                   addDownload={addDownload}

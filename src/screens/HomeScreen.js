@@ -47,7 +47,7 @@ export default function HomeScreen() {
   const [url, setUrl] = useState('');
   const [activeSegment, setActiveSegment] = useState('queue'); // 'queue' or 'finished'
   const { theme: contextTheme } = useTheme();
-  const theme = contextTheme || (settings.darkMode ? darkTheme : lightTheme);
+  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
 
   // Enable LayoutAnimation on Android

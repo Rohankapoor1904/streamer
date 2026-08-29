@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Stremio Addon Manager
  * Handles fetching manifests and querying multiple addons for stream results.
  */
@@ -781,11 +781,12 @@ export const INBUILT_DEFAULT_ADDON = {
 
         const initialStreams = [];
         settled.forEach(({ source, results }) => {
+            const providerName = source.name ? (source.name.includes('Torrentio') ? 'Torrentio' : source.name) : 'Streamer';
             results.forEach(s => {
                 initialStreams.push({
                     ...s,
-                    addonName: 'Streamer',
-                    addonId: 'inapp.streamer',
+                    addonName: providerName,
+                    addonId: `addon.${providerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
                     sourceLabel: source.name,
                     // Prefix the source name so users can see where each stream comes from
                     name: s.name ? `[${source.name}] ${s.name}` : source.name,
@@ -846,8 +847,8 @@ export const INBUILT_DEFAULT_ADDON = {
                             ytsJson.data.movies.forEach(movie => {
                                 (movie.torrents || []).forEach(t => {
                                     out.push({
-                                        addonName: 'Streamer',
-                                        addonId: 'inapp.streamer',
+                                        addonName: 'YTS',
+                                        addonId: 'inapp.yts',
                                         sourceLabel: 'YTS',
                                         name: `[YTS] ${t.quality}`,
                                         title: `${movie.title_long || movie.title} ${t.quality}`,
@@ -864,62 +865,60 @@ export const INBUILT_DEFAULT_ADDON = {
                     }
                 }));
 
-                // 2. APIBay Fallback
+                // 2. ThePirateBay (APIBay) Fallback
                 fallbackPromises.push(runFallback('APIBay fallback', async (out) => {
-                    const apibayUrl = `https://apibay.org/q.php?q=${q}`;
+                    const apibayUrl = `https://apibay.org/q.php?q=${q}&cat=200`;
                     const apibayRes = await fetch(apibayUrl, { headers: { 'Accept': 'application/json' }, signal });
                     if (apibayRes && apibayRes.ok) {
                         const apibayJson = await apibayRes.json();
-                        if (Array.isArray(apibayJson)) {
-                            apibayJson.forEach(item => {
-                                if (!item || !item.info_hash) return;
+                        if (Array.isArray(apibayJson) && apibayJson.length > 0 && apibayJson[0].name !== 'No results returned') {
+                            apibayJson.slice(0, 10).forEach(item => {
                                 out.push({
-                                    addonName: 'Streamer',
-                                    addonId: 'inapp.streamer',
-                                    sourceLabel: 'APIBay',
-                                    name: item.name || 'TPB',
-                                    title: item.name || item.title || 'Torrent',
+                                    addonName: 'ThePirateBay',
+                                    addonId: 'inapp.piratebay',
+                                    sourceLabel: 'PirateBay',
+                                    name: `[TPB] ${item.name}`,
+                                    title: item.name,
                                     isTorrent: true,
                                     infoHash: item.info_hash,
                                     fileIdx: null,
                                     trackers: [],
-                                    size: item.size ? `${(Number(item.size) / (1024*1024)).toFixed(2)} MB` : '',
-                                    seeders: item.seeders != null ? Number(item.seeders) : null,
-                                    quality: '',
+                                    size: item.size ? `${(Number(item.size) / (1024 * 1024 * 1024)).toFixed(2)} GB` : '',
+                                    seeders: Number(item.seeders) || 0,
                                 });
                             });
                         }
                     }
                 }));
 
-                // 3. TorrentAPI Fallback
-                fallbackPromises.push(runFallback('TorrentAPI fallback', async (out) => {
+                // 3. RARBG API Fallback
+                fallbackPromises.push(runFallback('RARBG fallback', async (out) => {
                     const tokenRes = await fetch('https://torrentapi.org/pubapi_v2.php?get_token=get_token&app_id=adm', { headers: { 'Accept': 'application/json' }, signal });
                     if (tokenRes && tokenRes.ok) {
                         const tokenJson = await tokenRes.json();
-                        const token = tokenJson && tokenJson.token ? tokenJson.token : null;
-                        if (token && !signal?.aborted) {
-                            const searchUrl = `https://torrentapi.org/pubapi_v2.php?mode=search&search_string=${q}&token=${encodeURIComponent(token)}&app_id=adm&format=json`;
+                        if (tokenJson && tokenJson.token) {
+                            const searchUrl = `https://torrentapi.org/pubapi_v2.php?mode=search&search_imdb=${q}&token=${tokenJson.token}&format=json_extended&app_id=adm`;
                             const searchRes = await fetch(searchUrl, { headers: { 'Accept': 'application/json' }, signal });
                             if (searchRes && searchRes.ok) {
                                 const searchJson = await searchRes.json();
                                 if (searchJson && Array.isArray(searchJson.torrent_results)) {
-                                    searchJson.torrent_results.forEach(t => {
-                                        if (!t || !t.hash) return;
-                                        out.push({
-                                            addonName: 'Streamer',
-                                            addonId: 'inapp.streamer',
-                                            sourceLabel: 'TorrentAPI',
-                                            name: t.filename || t.title || 'TorrentAPI',
-                                            title: t.filename || t.title || 'Torrent',
-                                            isTorrent: true,
-                                            infoHash: t.hash,
-                                            fileIdx: null,
-                                            trackers: [],
-                                            size: t.size ? `${(Number(t.size) / (1024*1024)).toFixed(2)} MB` : '',
-                                            seeders: t.seeders != null ? Number(t.seeders) : null,
-                                            quality: '',
-                                        });
+                                    searchJson.torrent_results.slice(0, 10).forEach(item => {
+                                        const hash = item.download ? item.download.match(/btih:([a-f0-9]+)/i)?.[1] : null;
+                                        if (hash) {
+                                            out.push({
+                                                addonName: 'RARBG',
+                                                addonId: 'inapp.rarbg',
+                                                sourceLabel: 'RARBG',
+                                                name: `[RARBG] ${item.title}`,
+                                                title: item.title,
+                                                isTorrent: true,
+                                                infoHash: hash,
+                                                fileIdx: null,
+                                                trackers: [],
+                                                size: item.size ? `${(Number(item.size) / (1024 * 1024 * 1024)).toFixed(2)} GB` : '',
+                                                seeders: Number(item.seeders) || 0,
+                                            });
+                                        }
                                     });
                                 }
                             }
@@ -929,55 +928,46 @@ export const INBUILT_DEFAULT_ADDON = {
 
                 // 4. 1337x Fallback
                 fallbackPromises.push(runFallback('1337x fallback', async (out) => {
-                    const searchPage = `https://1337x.to/search/${encodeURIComponent(query)}/1/`;
+                    const searchPage = `https://1337x.to/search/${q}/1/`;
                     const spRes = await fetch(searchPage, { headers: { 'Accept': 'text/html' }, signal });
                     if (spRes && spRes.ok) {
                         const html = await spRes.text();
-                        const matches = [...html.matchAll(/<a href="(\/torrent\/\d+\/[^"]+)"/g)];
-                        const seen = new Set();
-                        for (let i = 0; i < Math.min(matches.length, 8); i++) {
-                            if (signal?.aborted) break;
-                            const rel = matches[i][1];
-                            if (seen.has(rel)) continue;
-                            seen.add(rel);
-                            try {
-                                const pageUrl = `https://1337x.to${rel}`;
-                                const pRes = await fetch(pageUrl, { headers: { 'Accept': 'text/html' }, signal });
-                                if (!pRes.ok) continue;
-                                const pHtml = await pRes.text();
-                                const magMatch = pHtml.match(/magnet:\?xt=urn:btih:([A-Fa-f0-9]{40,})/);
-                                const titleMatch = pHtml.match(/<title>([^<]+)<\/title>/);
-                                const seedMatch = pHtml.match(/Seeders<\/li>\s*<li[^>]*>(\d+)/i) || pHtml.match(/Seeders.*?(\d+)/i);
-                                const sizeMatch = pHtml.match(/Size<\/li>\s*<li[^>]*>([^<]+)/i) || pHtml.match(/Size.*?([\d\.]+\s*(GB|MB))/i);
-                                if (magMatch) {
+                        const linkMatch = html.match(/href="\/torrent\/(\d+)\/([^"]+)\/"/);
+                        if (linkMatch) {
+                            const pageUrl = `https://1337x.to/torrent/${linkMatch[1]}/${linkMatch[2]}/`;
+                            const pRes = await fetch(pageUrl, { headers: { 'Accept': 'text/html' }, signal });
+                            if (pRes && pRes.ok) {
+                                const phtml = await pRes.text();
+                                const magnet = phtml.match(/href="(magnet:\?[^"]+)"/)?.[1];
+                                const hash = magnet ? magnet.match(/btih:([a-f0-9]+)/i)?.[1] : null;
+                                if (hash) {
                                     out.push({
-                                        addonName: 'Streamer', addonId: 'inapp.streamer', sourceLabel: '1337x',
-                                        name: titleMatch ? titleMatch[1].trim() : rel,
-                                        title: titleMatch ? titleMatch[1].trim() : rel,
+                                        addonName: '1337x',
+                                        addonId: 'inapp.1337x',
+                                        sourceLabel: '1337x',
+                                        name: `[1337x] ${linkMatch[2].replace(/-/g, ' ')}`,
+                                        title: linkMatch[2].replace(/-/g, ' '),
                                         isTorrent: true,
-                                        infoHash: magMatch[1],
+                                        infoHash: hash,
                                         fileIdx: null,
                                         trackers: [],
-                                        size: sizeMatch ? sizeMatch[1] : '',
-                                        seeders: seedMatch ? Number(seedMatch[1]) : null,
+                                        size: '',
                                     });
                                 }
-                            } catch (inner) { /* ignore individual page errors */ }
-                            // be polite and yield to event loop
-                            await new Promise(r => setTimeout(r, Platform.isTV ? 450 : 350));
+                            }
                         }
                     }
                 }));
 
-                // 5. Nyaa Fallback
+                // 5. Nyaa Anime Fallback
                 fallbackPromises.push(runFallback('Nyaa fallback', async (out) => {
-                    const nUrl = `https://nyaa.si/?f=0&c=0_0&q=${encodeURIComponent(query)}&s=seeders&o=desc`;
+                    const nUrl = `https://nyaa.si/?f=0&c=0_0&q=${q}&s=seeders&o=desc`;
                     const nRes = await fetch(nUrl, { headers: { 'Accept': 'text/html' }, signal });
                     if (nRes && nRes.ok) {
                         const nHtml = await nRes.text();
                         const rowMatches = [...nHtml.matchAll(/<a href="(\/view\/\d+)"[^>]*>([\s\S]*?)<\/a>/g)];
                         const ids = new Set();
-                        for (let i = 0; i < Math.min(rowMatches.length, 10); i++) {
+                        for (let i = 0; i < Math.min(rowMatches.length, 6); i++) {
                             if (signal?.aborted) break;
                             const rel = rowMatches[i][1];
                             if (ids.has(rel)) continue;
@@ -993,7 +983,7 @@ export const INBUILT_DEFAULT_ADDON = {
                                 const sizeMatch = pHtml.match(/Size:\s*<span[^>]*>([^<]+)<\/span>/i) || pHtml.match(/Size.*?([\d\.]+\s*(GB|MB))/i);
                                 if (magMatch) {
                                     out.push({
-                                        addonName: 'Streamer', addonId: 'inapp.streamer', sourceLabel: 'Nyaa',
+                                        addonName: 'Nyaa', addonId: 'inapp.nyaa', sourceLabel: 'Nyaa',
                                         name: titleMatch ? titleMatch[1].trim() : rel,
                                         title: titleMatch ? titleMatch[1].trim() : rel,
                                         isTorrent: true,
@@ -1005,7 +995,6 @@ export const INBUILT_DEFAULT_ADDON = {
                                     });
                                 }
                             } catch (_) { /* ignore */ }
-                            // be polite and yield to event loop
                             await new Promise(r => setTimeout(r, Platform.isTV ? 400 : 300));
                         }
                     }

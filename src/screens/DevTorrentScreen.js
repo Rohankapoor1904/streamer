@@ -22,7 +22,7 @@ export default function DevTorrentScreen() {
   const nav = useNavigation();
   const { settings } = useDownloads();
   const { theme: contextTheme } = useTheme();
-  const theme = contextTheme || (settings.darkMode ? darkTheme : lightTheme);
+  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
 
   const [infoHash, setInfoHash] = useState('');
   const [host, setHost] = useState(DEFAULT_HOST);

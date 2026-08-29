@@ -297,10 +297,12 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
       <Text style={[styles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>{stream.title}</Text>
 
       <View style={styles.streamFooter}>
-        <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-          <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
-          <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size || '?'}</Text>
-        </View>
+        {stream.size && stream.size !== '?' ? (
+          <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
+            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size}</Text>
+          </View>
+        ) : null}
         {/* Seeder count badge */}
         {seederLabel && (
           <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
@@ -322,8 +324,71 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
   );
 });
 
+// Phase 1 Source Card for StreamListScreen (Vega Architecture)
+const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
+  const qColor = getQualityColor(source.quality);
+  return (
+    <AnimatedCard
+      style={[
+        styles.streamCard,
+        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.28)', opacity: isLoading ? 0.6 : 1 },
+      ]}
+      onPress={() => onTap(source)}
+      animation="slideUp"
+      delay={index * 35}
+    >
+      <View style={styles.streamHeader}>
+        <View style={[styles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
+          {isLoading
+            ? <ActivityIndicator size={10} color="#fff" />
+            : <Ionicons name="server-outline" size={12} color="#fff" />}
+        </View>
+        <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
+          {source.providerName}
+        </Text>
+        {source.quality && source.quality !== 'Unknown' && (
+          <View style={[styles.qualityBadge, qColor
+            ? { backgroundColor: qColor + '22', borderColor: qColor + '44' }
+            : { backgroundColor: theme.colors.chipNeutral }]}>
+            <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
+              {source.quality}
+            </Text>
+          </View>
+        )}
+        <View style={[styles.streamPill, { backgroundColor: 'rgba(167,139,250,0.12)' }]}>
+          <Text style={[styles.streamPillText, { color: '#A78BFA' }]}>
+            {isLoading ? 'Loading...' : 'Tap to load'}
+          </Text>
+        </View>
+      </View>
+
+      <Text style={[styles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+        {source.postTitle}
+      </Text>
+
+      <View style={styles.streamFooter}>
+        {source.size && (
+          <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
+            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{source.size}</Text>
+          </View>
+        )}
+        {Array.isArray(source.languages) && source.languages.length > 0 && (
+          <View style={{ flexDirection: 'row', gap: 4 }}>
+            {source.languages.slice(0, 3).map((flag, idx) => (
+              <View key={`series-srcflag-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+    </AnimatedCard>
+  );
+});
+
 const StreamListScreen = ({ route, navigation }) => {
-  const { meta, streamType, id, season, episode } = route.params || {};
+  const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle } = route.params || {};
   const { settings, addons, addDownload } = useDownloads();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
@@ -333,8 +398,10 @@ const StreamListScreen = ({ route, navigation }) => {
   }, [meta?.name]);
 
   const [streams, setStreams] = useState([]);
+  const [sources, setSources] = useState([]);
   const [loadingStreams, setLoadingStreams] = useState(true);
-  const [activeAddonTab, setActiveAddonTab] = useState('All');
+  const [loadingSourceId, setLoadingSourceId] = useState(null);
+  const [activeAddonTab, setActiveAddonTab] = useState(targetProviderName || 'All');
   const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
   const pendingStreamBatchRef = useRef([]);
   const streamFlushTimerRef = useRef(null);
@@ -421,12 +488,13 @@ const StreamListScreen = ({ route, navigation }) => {
     const normalized = newStreams.map(s => normalizeStreamForUI(s));
     pendingStreamBatchRef.current.push(...normalized);
     if (streamFlushTimerRef.current) return;
-    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 16);
+    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 100);
   }, [flushQueuedStreams]);
 
   const loadStreams = useCallback(async (signal) => {
     setLoadingStreams(true);
     setStreams([]);
+    setSources([]);
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
     const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
     (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -437,41 +505,76 @@ const StreamListScreen = ({ route, navigation }) => {
 
     if (signal?.aborted) return;
 
-    // Shared dedup-aware stream callback for both addon search and site scrapers
+    // Shared dedup-aware stream callback for addon search
     const addStream = (newStreams) => {
       if (signal?.aborted) return;
       queueStreams(newStreams, signal);
     };
 
     try {
-      let effectiveMeta = meta && (meta.name || meta.title) ? meta : null;
-      if (!effectiveMeta && id) {
+      let effectiveMeta = {
+        name: meta?.name || meta?.title || 'Media',
+        year: meta?.year || meta?.releaseInfo || '',
+        imdbId: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || '',
+        id,
+        type: streamType,
+        season,
+        episode,
+        ...(typeof meta === 'object' ? meta : {}),
+      };
+
+      if (!effectiveMeta?.name || effectiveMeta.name === 'Media' && id) {
         try {
           const resolved = await fetchMetaDetail(streamType || 'movie', id);
           if (resolved?.name || resolved?.title) {
-            effectiveMeta = resolved;
+            effectiveMeta = { ...effectiveMeta, ...resolved };
           }
         } catch (_) {}
       }
-      if (!effectiveMeta) {
-        effectiveMeta = { name: meta?.name || 'Movie', id, type: streamType };
+
+      // PHASE 1A: Priority stream resolution if user specifically clicked a provider card
+      let priorityStreamPromise = Promise.resolve([]);
+      if (targetProvider) {
+        priorityStreamPromise = extensionManager.getStreamForProvider(
+          targetProvider,
+          targetPostLink || null,
+          { ...effectiveMeta, targetProvider, targetPostLink, targetPostTitle },
+          streamType,
+          season,
+          episode,
+          signal
+        ).then(fetched => {
+          if (Array.isArray(fetched) && fetched.length > 0) {
+            queueStreams(fetched, signal);
+          }
+          return fetched;
+        }).catch(err => {
+          console.warn('[StreamListScreen] targetProvider stream error:', err?.message);
+          return [];
+        });
       }
 
-      // Standard Stremio-compatible addon search
-      const searchPromise = searchAllAddons(effectiveAddons, streamType, id, season, episode, addStream, signal);
+      // PHASE 1B: Stremio-compatible addon search (Torrentio, YTS, etc.)
+      const searchPromise = searchAllAddons(effectiveAddons, streamType, id, season, episode, addStream, signal)
+        .catch(err => console.warn('[StreamListScreen] Addon search error:', err?.message));
 
-      // Site scraper providers
-      let scrapersPromise = Promise.resolve([]);
-      if (!signal?.aborted) {
-        scrapersPromise = extensionManager.getStreamLinks(effectiveMeta, streamType, season, episode, signal, addStream)
-          .catch(err => {
-            console.warn('[StreamListScreen] Provider search error:', err?.message || err);
-            return [];
-          });
-      }
+      // PHASE 1C: Site scraper fast discovery (getSearchPosts only, 2-3s)
+      const addSource = (sourceCard) => {
+        if (signal?.aborted) return;
+        setSources(prev => {
+          if (prev.some(s => s.providerValue === sourceCard.providerValue)) return prev;
+          return [...prev, sourceCard];
+        });
+      };
 
-      // Await BOTH standard addons and background site scrapers before completing
-      await Promise.allSettled([searchPromise, scrapersPromise]);
+      const scrapersPromise = extensionManager.getProviderPosts(effectiveMeta, streamType, signal, addSource)
+        .catch(err => {
+          console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
+          return [];
+        });
+
+      await Promise.allSettled([priorityStreamPromise, searchPromise, scrapersPromise]);
     } catch (e) {
       console.warn('[StreamListScreen] loadStreams error:', e?.message || e);
     } finally {
@@ -480,6 +583,53 @@ const StreamListScreen = ({ route, navigation }) => {
       }
     }
   }, [addons, settings, queueStreams, meta, streamType, id, season, episode]);
+
+  // PHASE 2: When user taps a provider source card, extract streams for THAT provider & episode
+  const handleSourceTap = useCallback(async (source) => {
+    if (loadingSourceId) return;
+    setLoadingSourceId(source.providerValue);
+    try {
+      let effectiveMeta = {
+        name: meta?.name || meta?.title || 'Media',
+        year: meta?.year || meta?.releaseInfo || '',
+        imdbId: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || '',
+        id,
+        type: streamType,
+        season,
+        episode,
+        targetProvider: source.providerValue,
+        ...(typeof meta === 'object' ? meta : {}),
+      };
+
+      const fetchedStreams = await extensionManager.getStreamForProvider(
+        source.providerValue,
+        source.postLink,
+        effectiveMeta,
+        streamType,
+        season,
+        episode
+      );
+
+      if (!fetchedStreams || fetchedStreams.length === 0) {
+        Alert.alert('No Streams Found', `Could not extract playable streams from ${source.providerName || 'this source'}.`);
+        return;
+      }
+
+      // Add to streams state so they appear in the UI
+      queueStreams(fetchedStreams);
+
+      // Switch active tab to this provider so the user immediately sees the extracted streams
+      if (source.providerName) {
+        setActiveAddonTab(source.providerName);
+      }
+    } catch (e) {
+      console.warn('[StreamListScreen] handleSourceTap error:', e?.message || e);
+      Alert.alert('Playback Error', 'Failed to extract stream for this source.');
+    } finally {
+      setLoadingSourceId(null);
+    }
+  }, [loadingSourceId, meta, id, streamType, season, episode, queueStreams]);
 
   const handlePlay = useCallback(async (stream) => {
     // Abort loading immediately to free up network and JS thread for VLC/gateway warm-up
@@ -526,11 +676,11 @@ const StreamListScreen = ({ route, navigation }) => {
           // Asynchronously check and restart the gateway if it went down
           verifyAndRestartPolling().catch(() => {});
         }
-        // Navigate immediately â€” no waiting, no overlay.
+        // Navigate immediately — no waiting, no overlay.
         navigation.navigate('Player', {
           url: streamUrl,
-          title: stream.title || stream.name || meta.name || 'Torrent Stream',
-          mediaTitle: meta.name || 'Torrent Stream',
+          title: stream.title || stream.name || meta?.name || 'Torrent Stream',
+          mediaTitle: meta?.name || 'Torrent Stream',
           poster: meta?.poster || '',
           background: meta?.background || '',
           id: meta?.id || id,
@@ -538,6 +688,8 @@ const StreamListScreen = ({ route, navigation }) => {
           episode: episode,
           mediaType: streamType || meta?.type,
           meta: meta,
+          availableStreams: sortStreams(streams),
+          targetProvider: stream.addonId?.replace('provider.', '') || targetProvider || null,
         });
       } else if (stream.url) {
         const playableUrl = await resolvePlayableUrl(stream.url);
@@ -548,7 +700,7 @@ const StreamListScreen = ({ route, navigation }) => {
         navigation.navigate('Player', {
           url: playableUrl,
           title: stream.title || stream.name || 'Streaming Video',
-          mediaTitle: meta.name || 'Streaming Video',
+          mediaTitle: meta?.name || 'Streaming Video',
           poster: meta?.poster || '',
           background: meta?.background || '',
           id: meta?.id || id,
@@ -557,6 +709,8 @@ const StreamListScreen = ({ route, navigation }) => {
           mediaType: streamType || meta?.type,
           meta: meta,
           headers: stream.headers || null,
+          availableStreams: sortStreams(streams),
+          targetProvider: stream.addonId?.replace('provider.', '') || targetProvider || null,
         });
       } else {
         Alert.alert('Stream Not Playable', 'The addon cannot provide a playable link for this stream.');
@@ -565,7 +719,7 @@ const StreamListScreen = ({ route, navigation }) => {
       console.error('handlePlay error:', error);
       Alert.alert('Playback Error', error?.message || 'An unexpected error occurred while trying to play this stream.');
     }
-  }, [navigation, meta, id, season, episode, streamType]);
+  }, [navigation, meta, id, season, episode, streamType, targetProvider, streams, sortStreams]);
 
   const handleLongPress = useCallback((stream) => {
     Vibration.vibrate(20);
@@ -674,8 +828,16 @@ const StreamListScreen = ({ route, navigation }) => {
     );
   };
 
+  const uniqueAddons = ['All', ...new Set([
+    ...sources.map((s) => s.providerName || s.providerValue || 'Provider'),
+    ...streams.map((s) => s.addonName || s.addonId || 'Unknown')
+  ])];
+
+  const filteredSources = activeAddonTab === 'All'
+    ? sources
+    : sources.filter(s => (s.providerName || s.providerValue) === activeAddonTab);
+
   const displayStreams = activeAddonTab === 'All' ? streams : streams.filter((s) => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
-  const uniqueAddons = ['All', ...new Set(streams.map((s) => s.addonName || s.addonId || 'Unknown'))];
 
   const renderItem = useCallback(({ item, index }) => (
     <StreamCardItem
@@ -698,9 +860,11 @@ const StreamListScreen = ({ route, navigation }) => {
             <Text style={[styles.headerSubtitle, { color: theme.colors.textSecondary }]}>
               {streamType === 'series' ? `Season ${season} • Episode ${episode}` : (meta.year ? `${meta.year} • Movie` : 'Movie')}
             </Text>
-            {streams.length > 0 && (
+            {(streams.length > 0 || sources.length > 0) && (
               <View style={{ backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '800' }}>{streams.length} Sources</Text>
+                <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '800' }}>
+                  {streams.length + sources.length} Sources
+                </Text>
               </View>
             )}
           </View>
@@ -711,15 +875,17 @@ const StreamListScreen = ({ route, navigation }) => {
       </View>
 
       <View style={styles.streamsSection}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.addonTabs} contentContainerStyle={{ paddingHorizontal: 16 }}>
-          {uniqueAddons.map((addonName) => (
-            <TouchableOpacity key={addonName}
-              style={[styles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
-              onPress={() => setActiveAddonTab(addonName)}>
-              <Text style={[styles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+        {uniqueAddons.length > 1 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.addonTabs} contentContainerStyle={{ paddingHorizontal: 16 }}>
+            {uniqueAddons.map((addonName) => (
+              <TouchableOpacity key={addonName}
+                style={[styles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
+                onPress={() => setActiveAddonTab(addonName)}>
+                <Text style={[styles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        )}
 
         <FlashList
           style={styles.streamsList}
@@ -728,20 +894,36 @@ const StreamListScreen = ({ route, navigation }) => {
           renderItem={renderItem}
           keyExtractor={(item, index) => `${item.addonId || item.addonName || 'stream'}-${item.url || item.infoHash || ''}-${index}`}
           estimatedItemSize={95}
+          ListHeaderComponent={
+            filteredSources.length > 0 ? (
+              <View style={{ marginBottom: 10 }}>
+                {filteredSources.map((source, idx) => (
+                  <SourceCardItem
+                    key={`series-source-${source.providerValue}`}
+                    source={source}
+                    index={idx}
+                    theme={theme}
+                    onTap={handleSourceTap}
+                    isLoading={loadingSourceId === source.providerValue}
+                  />
+                ))}
+              </View>
+            ) : null
+          }
           ListFooterComponent={
             loadingStreams ? (
-              <View style={[styles.loadingWrapper, { marginVertical: displayStreams.length > 0 ? 15 : 30 }]}>
+              <View style={[styles.loadingWrapper, { marginVertical: (displayStreams.length + filteredSources.length) > 0 ? 15 : 30 }]}>
                 <ActivityIndicator size="large" color={theme.colors.primary} />
                 <Text style={[styles.loadingStatusText, { color: theme.colors.textSecondary, marginTop: 10, fontSize: 13, textAlign: 'center', fontWeight: '600' }]}>
-                  {displayStreams.length > 0
-                    ? `Searching additional sources... Found ${displayStreams.length} stream links`
+                  {(displayStreams.length + filteredSources.length) > 0
+                    ? `Searching additional sources... Found ${displayStreams.length + filteredSources.length} sources`
                     : 'Searching addons & providers...'}
                 </Text>
               </View>
             ) : null
           }
           ListEmptyComponent={
-            !loadingStreams && displayStreams.length === 0 ? (
+            !loadingStreams && displayStreams.length === 0 && filteredSources.length === 0 ? (
               <View style={styles.noStreamsWrap}>
                 <Ionicons name="cloud-offline-outline" size={48} color={theme.colors.textSecondary} style={{ opacity: 0.5 }} />
                 <Text style={[styles.noStreams, { color: theme.colors.textSecondary }]}>

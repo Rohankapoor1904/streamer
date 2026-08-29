@@ -38,7 +38,7 @@ const AddonLogo = memo(({ uri, isCommunity, theme }) => {
 export default function AddonsScreen() {
   const { settings, addons, addAddon, removeAddon, refreshAddons, providers, installProvider, uninstallProvider, toggleProvider, enableAllProviders, syncProviders } = useDownloads();
   const { theme: contextTheme, isDark: themeIsDark } = useTheme();
-  const theme = contextTheme || (settings.darkMode ? darkTheme : lightTheme);
+  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const isDark = themeIsDark;
 
   const [newAddonUrl, setNewAddonUrl] = useState('');
