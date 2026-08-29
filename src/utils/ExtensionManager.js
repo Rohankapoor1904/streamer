@@ -122,10 +122,170 @@ const jsBtoa = (input) => {
   return output;
 };
 
+/**
+ * Hermes-compatible async→generator transpiler.
+ *
+ * Hermes's `new Function()` rejects code containing native `async/await` syntax.
+ * Provider `.js` files downloaded from the manifest server may contain raw async
+ * functions. This transformer converts them to __awaiter + function* patterns
+ * (identical to TypeScript's ES5 `target: es5` output) so Hermes can execute them.
+ *
+ * Supported transformations:
+ *  1. `async function name(...)  { ... }`  → `function name(...) { return __awaiter(this,arguments,void 0,function*(){...}); }`
+ *  2. `async function(...)  { ... }`        → `function() { return __awaiter(this,arguments,void 0,function*(){...}); }`
+ *  3. `async (...)  => { ... }`             → `((...) => __awaiter(this, void 0, void 0, function*() { ... }))`
+ *  4. `async (...) => expr`                 → `((...) => __awaiter(this, void 0, void 0, function*() { return expr; }))`
+ *  5. `await expr` → `yield expr` (inside generator bodies)
+ *  6. Injects __awaiter + __generator polyfills at the top of the module.
+ */
+const ASYNC_POLYFILLS = `
+var __awaiter = (this && this.__awaiter) || function(thisArg, _arguments, P, generator) {
+  function adopt(value) { return value instanceof P ? value : new P(function(resolve) { resolve(value); }); }
+  return new (P || (P = Promise))(function(resolve, reject) {
+    function fulfilled(value) { try { step(generator.next(value)); } catch(e) { reject(e); } }
+    function rejected(value) { try { step(generator["throw"](value)); } catch(e) { reject(e); } }
+    function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+    step((generator = generator.apply(thisArg, _arguments || [])).next());
+  });
+};
+var __generator = (this && this.__generator) || function(thisArg, body) {
+  var _ = { label: 0, sent: function() { if (t[0] & 1) throw t[1]; return t[1]; }, trys: [], ops: [] }, f, y, t, g;
+  return g = { next: verb(0), "throw": verb(1), "return": verb(2) }, typeof Symbol === "function" && (g[Symbol.iterator] = function() { return this; }), g;
+  function verb(n) { return function(v) { return step([n, v]); }; }
+  function step(op) {
+    if (f) throw new TypeError("Generator is already executing.");
+    while (_) try {
+      if (f = 1, y && (t = op[0] & 2 ? y["return"] : op[0] ? y["throw"] || ((t = y["return"]) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t;
+      if (y = 0, t) op = [op[0] & 2, t.value];
+      switch (op[0]) {
+        case 0: case 1: t = op; break;
+        case 4: _.label++; return { value: op[1], done: false };
+        case 5: _.label++; y = op[1]; op = [0]; continue;
+        case 7: op = _.ops.pop(); _.trys.pop(); continue;
+        default:
+          if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) { _ = 0; continue; }
+          if (op[0] === 3 && (!t || (op[1] > t[0] && op[1] < t[3]))) { _.label = op[1]; break; }
+          if (op[0] === 6 && _.label < t[1]) { _.label = t[1]; t = op; break; }
+          if (t && _.label < t[2]) { _.label = t[2]; _.ops.push(op); break; }
+          if (t[2]) _.ops.pop();
+          _.trys.pop(); continue;
+      }
+      op = body.call(thisArg, _);
+    } catch(e) { op = [6, e]; y = 0; } finally { f = t = 0; }
+    if (op[0] & 5) throw op[1]; return { value: op[2] ? op[1] : void 0, done: true };
+  }
+};
+`;
+
+/**
+ * Hermes-compatible async→generator source transpiler.
+ *
+ * Hermes's new Function() rejects code containing native async/await syntax.
+ * This transpiler converts all async patterns to __awaiter + function* generator
+ * patterns (identical to TypeScript ES5 target output) using recursive brace tracking.
+ *
+ * Handles:
+ *  - `async function name(params) { body }` → `function name(params) { return __awaiter(..., function*() { body }); }`
+ *  - `async (params) => { body }` → `(params) => __awaiter(..., function*() { body })`
+ *  - Nested async functions (recursive processing of body)
+ *  - `await expr` → `yield expr`
+ */
+function transpileAsyncToGenerator(code) {
+  if (typeof code !== 'string') return code;
+  if (!code.includes('async')) return code;
+  try {
+    // Phase 1: Replace await → yield
+    let result = code.replace(/\bawait\b(\s*)/g, function(m, ws) { return 'yield' + (ws || ' '); });
+
+    // Phase 2: Recursively transform async function declarations and async arrow functions
+    let changed = true;
+    let iterations = 0;
+    while (changed && iterations < 30) {
+      changed = false;
+      iterations++;
+
+      // Transform `async function name(params) {`
+      const namedRe = /\basync\s+function\s*(\w*)\s*(\([^)]*\))\s*\{/g;
+      let match;
+      while ((match = namedRe.exec(result)) !== null) {
+        const openPos = match.index + match[0].length - 1;
+        const closePos = _findMatchingBrace(result, openPos);
+        if (closePos === -1) continue;
+
+        const name = match[1];
+        const params = match[2];
+        const body = result.slice(openPos + 1, closePos);
+        const transpiledBody = transpileAsyncToGenerator(body);
+        const header = name
+          ? 'function ' + name + params + ' { return __awaiter(this, arguments, void 0, function*() {'
+          : 'function' + params + ' { return __awaiter(this, arguments, void 0, function*() {';
+        const footer = '}); }';
+
+        result = result.slice(0, match.index) + header + transpiledBody + footer + result.slice(closePos + 1);
+        changed = true;
+        break;
+      }
+      if (changed) continue;
+
+      // Transform `async (params) => {` or `async name => {`
+      const arrowRe = /\basync\s+(\([^)]*\)|[\w$]+)\s*=>\s*\{/g;
+      while ((match = arrowRe.exec(result)) !== null) {
+        const openPos = match.index + match[0].length - 1;
+        const closePos = _findMatchingBrace(result, openPos);
+        if (closePos === -1) continue;
+
+        const params = match[1];
+        const normalizedParams = params.startsWith('(') ? params : ('(' + params + ')');
+        const body = result.slice(openPos + 1, closePos);
+        const transpiledBody = transpileAsyncToGenerator(body);
+        const header = normalizedParams + ' => __awaiter(this, void 0, void 0, function*() {';
+        const footer = '})';
+
+        result = result.slice(0, match.index) + header + transpiledBody + footer + result.slice(closePos + 1);
+        changed = true;
+        break;
+      }
+    }
+
+    return result;
+  } catch (e) {
+    console.warn('[transpileAsync] Transform failed, using original code:', e && e.message);
+    return code;
+  }
+}
+
+/**
+ * Finds the index of the closing `}` that matches the opening `{` at openPos.
+ * Skips string literals and comments to avoid false matches.
+ */
+function _findMatchingBrace(code, openPos) {
+  let depth = 0;
+  for (let i = openPos; i < code.length; i++) {
+    const c = code[i];
+    if (c === '{') { depth++; }
+    else if (c === '}') { depth--; if (depth === 0) return i; }
+    else if (c === '"' || c === "'" || c === '`') {
+      const q = c;
+      i++;
+      while (i < code.length && code[i] !== q) { if (code[i] === '\\') i++; i++; }
+    } else if (c === '/' && code[i + 1] === '/') {
+      while (i < code.length && code[i] !== '\n') i++;
+    } else if (c === '/' && code[i + 1] === '*') {
+      i += 2;
+      while (i < code.length - 1 && !(code[i] === '*' && code[i + 1] === '/')) i++;
+      i++;
+    }
+  }
+  return -1;
+}
+
+
+
 const PROVIDERS_KEY = '@adm_installed_providers_v1';
 const ACTIVE_SOURCE_KEY = '@adm_active_provider_source_v1';
 const PROVIDER_SOURCES_KEY = '@adm_provider_sources_v1';
 const DISABLED_PROVIDERS_KEY = '@adm_disabled_providers_v1';
+
 
 const DEFAULT_SOURCE = {
   author: 'vega-org',
@@ -417,7 +577,6 @@ const DEFAULT_MANIFEST = [
   { value: 'ogomovies', display_name: 'Ogomovies', version: '1.0.0', type: 'global', disabled: false },
   { value: 'a111477', display_name: 'A.111477', version: '1.0.0', type: 'global', disabled: false },
   { value: 'vadapav', display_name: 'VadaPav', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'moviesApi', display_name: 'MoviesApi', version: '1.0.0', type: 'english', disabled: false },
   { value: 'moviezwap', display_name: 'MoviezWap', version: '1.0.0', type: 'global', disabled: false },
   { value: 'showbox', display_name: 'ShowBox', version: '1.0.0', type: 'global', disabled: false },
   { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.0.0', type: 'global', disabled: false },
@@ -446,7 +605,9 @@ class ExtensionManager {
     this.sources = [DEFAULT_SOURCE];
     this.installedProviders = [];
     this.disabledProviders = new Set();
-    this.loadedModules = new Map(); // providerValue → { catalog, posts, meta, stream, episodes }
+    this.rawProviderFiles = new Map(); // providerValue → { posts, stream, catalog, meta, episodes } (raw string storage, <2MB)
+    this.loadedModules = new Map(); // LRU Cache: providerValue → compiled modules (max 6 active in RAM)
+    this.MAX_ACTIVE_COMPILED_MODULES = 6;
     this.isInitialized = false;
     this.isSyncing = false;
     this._providerListeners = [];
@@ -516,13 +677,13 @@ class ExtensionManager {
         await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
       }
 
-      // Load installed modules from disk cache immediately so the engine is ready in 0ms
+      // Index installed providers from disk cache without compiling all into RAM
       await this.loadInstalledModules();
       this.isInitialized = true;
       this._notifyProvidersUpdated();
-      console.log(`[ExtensionManager] Initialized. Loaded ${this.installedProviders.length} providers. Active compiled modules: ${this.loadedModules.size}.`);
+      console.log(`[ExtensionManager] Initialized. Indexed ${this.installedProviders.length} providers. Active compiled modules in RAM: ${this.loadedModules.size}.`);
 
-      // Trigger high-speed parallel background sync for all manifest providers (non-blocking)
+      // Trigger high-speed background sync for all manifest providers (non-blocking)
       this.syncManifestProviders().catch(e => {
         console.warn('[ExtensionManager] Background manifest sync error:', e?.message || e);
       });
@@ -647,12 +808,25 @@ class ExtensionManager {
       const exportsVarMatch = patchedCode.match(/(?:var|,)\s*(\w+_exports)\s*=\s*\{\}/);
       const exportsVarName = exportsVarMatch ? exportsVarMatch[1] : null;
 
+      // Transpile async/await → __awaiter + function* for Hermes compatibility
+      // Hermes's new Function() cannot parse native async/await syntax
+      const hasAsync = patchedCode.includes('async ') || patchedCode.includes('async(');
+      if (hasAsync) {
+        patchedCode = transpileAsyncToGenerator(patchedCode);
+        console.log('[evaluateModule] Transpiled async→generator for Hermes compatibility');
+      }
+
+      // Inject polyfills (__awaiter, __generator) at the top of the module code
+      // so they are available even in providers that define their own variable names
+      const finalCode = ASYNC_POLYFILLS + patchedCode;
+
       const moduleObj = { exports: {} };
       const result = {};
 
       const evalFunc = new Function(
         'module',
         'exports',
+        'require',
         'console',
         'atob',
         'btoa',
@@ -661,10 +835,17 @@ class ExtensionManager {
         'global',
         'providerGlobal',
         'providerContext',
-        patchedCode + (exportsVarName
+        '__awaiter',
+        '__generator',
+        'Crypto',
+        'crypto',
+        'cheerio',
+        'axios',
+        finalCode + (exportsVarName
           ? '\ntry { result.value = (typeof ' + exportsVarName + ' !== \'undefined\' && Object.keys(' + exportsVarName + ').length > 0) ? ' + exportsVarName + ' : module.exports; } catch(_){ result.value = module.exports; }'
           : '\nresult.value = Object.keys(module.exports).length > 0 ? module.exports : exports;')
       );
+
 
       // Build providerContext so provider code (stream.js, meta.js, posts.js)
       // can call providerContext.openWebView / providerContext.axios / etc.
@@ -797,15 +978,34 @@ class ExtensionManager {
               },
             },
             data: res.data,
-            text: async () => typeof res.data === 'string' ? res.data : JSON.stringify(res.data),
-            json: async () => typeof res.data === 'object' ? res.data : JSON.parse(res.data),
+            text: async () => {
+              try {
+                return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+              } catch (_) {
+                return '';
+              }
+            },
+            json: async () => {
+              try {
+                if (typeof res.data === 'object' && res.data !== null) return res.data;
+                if (typeof res.data === 'string') {
+                  const trimmed = res.data.trim();
+                  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                    return JSON.parse(trimmed);
+                  }
+                }
+                return {};
+              } catch (_) {
+                return {};
+              }
+            },
           };
         } catch (err) {
           if (err.response) {
             return {
               ok: err.response.status >= 200 && err.response.status < 300,
               status: err.response.status,
-              url: err.response.config.url,
+              url: err.response.config?.url || input,
               headers: {
                 get: (name) => {
                   if (!err.response.headers) return null;
@@ -817,19 +1017,118 @@ class ExtensionManager {
                   return Array.isArray(v) ? v.join('; ') : v;
                 },
               },
-              text: async () => typeof err.response.data === 'string' ? err.response.data : JSON.stringify(err.response.data),
-              json: async () => typeof err.response.data === 'object' ? err.response.data : JSON.parse(err.response.data),
+              data: err.response.data,
+              text: async () => {
+                try {
+                  return typeof err.response.data === 'string' ? err.response.data : JSON.stringify(err.response.data);
+                } catch (_) {
+                  return '';
+                }
+              },
+              json: async () => {
+                try {
+                  if (typeof err.response.data === 'object' && err.response.data !== null) return err.response.data;
+                  if (typeof err.response.data === 'string') {
+                    const trimmed = err.response.data.trim();
+                    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                      return JSON.parse(trimmed);
+                    }
+                  }
+                  return {};
+                } catch (_) {
+                  return {};
+                }
+              },
             };
           }
-          console.warn('[ExtensionManager] customFetch fallback to native fetch:', err?.message || err);
-          return fetch(input, init);
+          try {
+            const nativeRes = await fetch(input, init);
+            return {
+              ok: nativeRes.ok,
+              status: nativeRes.status,
+              url: nativeRes.url || input,
+              headers: nativeRes.headers || { get: () => null },
+              text: async () => { try { return await nativeRes.text(); } catch (_) { return ''; } },
+              json: async () => {
+                try {
+                  const t = await nativeRes.text();
+                  const trimmed = (t || '').trim();
+                  return (trimmed.startsWith('{') || trimmed.startsWith('[')) ? JSON.parse(trimmed) : {};
+                } catch (_) {
+                  return {};
+                }
+              },
+            };
+          } catch (_) {
+            return {
+              ok: false,
+              status: 500,
+              url: input,
+              headers: { get: () => null },
+              text: async () => '',
+              json: async () => ({}),
+            };
+          }
         }
       };
 
       const providerCtx = buildProviderContext(customFetch);
+
+      const customRequire = (moduleName) => {
+        if (moduleName === 'cheerio') return cheerio;
+        if (moduleName === 'axios') return providerCtx.axios;
+        if (moduleName === 'crypto-js') return CryptoJS;
+        if (moduleName === 'crypto') return providerCtx.Crypto;
+        return {};
+      };
+
+      // __awaiter polyfill — same signature as TypeScript's emitted helper
+      const awaiter = (thisArg, _arguments, P, generator) => {
+        function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+        return new (P || (P = Promise))(function (resolve, reject) {
+          function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+          function rejected(value) { try { step(generator['throw'](value)); } catch (e) { reject(e); } }
+          function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+          step((generator = generator.apply(thisArg, _arguments || [])).next());
+        });
+      };
+
+      // __generator polyfill — TypeScript's ES5 generator emulation
+      const generatorHelper = (thisArg, body) => {
+        let _ = { label: 0, sent: function() { if (t[0] & 1) throw t[1]; return t[1]; }, trys: [], ops: [] };
+        let f, y, t, g;
+        g = { next: verb(0), 'throw': verb(1), 'return': verb(2) };
+        if (typeof Symbol === 'function') g[Symbol.iterator] = function() { return this; };
+        return g;
+        function verb(n) { return function(v) { return step([n, v]); }; }
+        function step(op) {
+          if (f) throw new TypeError('Generator is already executing.');
+          while (_) try {
+            if (f = 1, y && (t = op[0] & 2 ? y['return'] : op[0] ? y['throw'] || ((t = y['return']) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t;
+            if (y = 0, t) op = [op[0] & 2, t.value];
+            switch (op[0]) {
+              case 0: case 1: t = op; break;
+              case 4: _.label++; return { value: op[1], done: false };
+              case 5: _.label++; y = op[1]; op = [0]; continue;
+              case 7: op = _.ops.pop(); _.trys.pop(); continue;
+              default:
+                if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) { _ = 0; continue; }
+                if (op[0] === 3 && (!t || (op[1] > t[0] && op[1] < t[3]))) { _.label = op[1]; break; }
+                if (op[0] === 6 && _.label < t[1]) { _.label = t[1]; t = op; break; }
+                if (t && _.label < t[2]) { _.label = t[2]; _.ops.push(op); break; }
+                if (t[2]) _.ops.pop();
+                _.trys.pop(); continue;
+            }
+            op = body.call(thisArg, _);
+          } catch(e) { op = [6, e]; y = 0; } finally { f = t = 0; }
+          if (op[0] & 5) throw op[1]; return { value: op[2] ? op[1] : void 0, done: true };
+        }
+      };
+
       evalFunc(
         moduleObj,
         moduleObj.exports,
+        customRequire,
         console,
         jsAtob,
         jsBtoa,
@@ -837,8 +1136,15 @@ class ExtensionManager {
         result,
         global,
         providerGlobal,
-        providerCtx
+        providerCtx,
+        awaiter,
+        generatorHelper,
+        providerCtx.Crypto,
+        providerCtx.Crypto,
+        cheerio,
+        providerCtx.axios
       );
+
 
       const exported = result.value;
       if (exported && typeof exported === 'object') {
@@ -856,69 +1162,132 @@ class ExtensionManager {
   }
 
   /**
-   * Loads installed providers from local cache/AsyncStorage into memory.
+   * Loads and compiles a provider module on-demand with LRU cache eviction (max 6 active modules in RAM).
+   */
+  async getOrCompileProviderModule(providerValue) {
+    if (!providerValue) return null;
+    if (this.loadedModules.has(providerValue)) {
+      const mod = this.loadedModules.get(providerValue);
+      // Refresh LRU order
+      this.loadedModules.delete(providerValue);
+      this.loadedModules.set(providerValue, mod);
+      return mod;
+    }
+
+    let rawFiles = this.rawProviderFiles.get(providerValue);
+    if (!rawFiles) {
+      try {
+        const cachedStr = await AsyncStorage.getItem(`@adm_provider_cache_${providerValue}`);
+        if (cachedStr) {
+          rawFiles = JSON.parse(cachedStr);
+          if (rawFiles && typeof rawFiles === 'object') {
+            this.rawProviderFiles.set(providerValue, rawFiles);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!rawFiles || typeof rawFiles !== 'object') return null;
+
+    const requiredFiles = ['posts', 'stream'];
+    const hasAllRequired = requiredFiles.every(f => rawFiles[f] && typeof rawFiles[f] === 'string');
+    if (!hasAllRequired) return null;
+
+    try {
+      const compiled = {};
+      const providerGlobalObj = {};
+      for (const [fileKey, code] of Object.entries(rawFiles)) {
+        if (code && typeof code === 'string') {
+          try {
+            compiled[fileKey] = this.evaluateModule(code, providerGlobalObj);
+          } catch (evalErr) {
+            if (fileKey === 'posts' || fileKey === 'stream') {
+              throw evalErr;
+            }
+            console.warn(`[ExtensionManager] Optional file ${fileKey}.js failed evaluation for ${providerValue}:`, evalErr?.message || evalErr);
+          }
+        }
+      }
+
+      if (compiled.posts && compiled.stream) {
+        compiled.__providerGlobal__ = providerGlobalObj;
+        
+        // Evict oldest module if at capacity to keep RAM low
+        if (this.loadedModules.size >= this.MAX_ACTIVE_COMPILED_MODULES) {
+          const oldestKey = this.loadedModules.keys().next().value;
+          this.loadedModules.delete(oldestKey);
+        }
+
+        this.loadedModules.set(providerValue, compiled);
+        return compiled;
+      }
+    } catch (e) {
+      console.warn(`[ExtensionManager] Error compiling provider ${providerValue}:`, e?.message || e);
+    }
+    return null;
+  }
+
+  /**
+   * Loads installed providers metadata from local cache/AsyncStorage into memory index.
    */
   async loadInstalledModules() {
-    for (const provider of this.installedProviders) {
-      try {
-        const cacheKey = `@adm_provider_cache_${provider.value}`;
-        const cachedStr = await AsyncStorage.getItem(cacheKey);
-        let cachedFiles = cachedStr ? JSON.parse(cachedStr) : null;
+    if (!this.installedProviders || this.installedProviders.length === 0) return;
 
-        // Self-healing: if cache is empty or has missing core scraper files (posts & stream), re-download it!
-        const requiredFiles = ['posts', 'stream'];
-        const hasAllRequired = cachedFiles && requiredFiles.every(f => cachedFiles[f] && typeof cachedFiles[f] === 'string');
+    try {
+      const keys = this.installedProviders.map(p => `@adm_provider_cache_${p.value}`);
+      const pairs = await AsyncStorage.multiGet(keys);
+      let indexedCount = 0;
 
-        if (!hasAllRequired) {
-          console.log(`[ExtensionManager] Provider ${provider.display_name} has missing/corrupted cache. Attempting self-healing install...`);
-          try {
-            await this.installProvider(provider);
-            const freshStr = await AsyncStorage.getItem(cacheKey);
-            cachedFiles = freshStr ? JSON.parse(freshStr) : null;
-          } catch (installErr) {
-            console.warn(`[ExtensionManager] Self-healing install failed for ${provider.display_name}:`, installErr?.message || installErr);
-            continue;
-          }
-        }
+      for (let i = 0; i < this.installedProviders.length; i++) {
+        const provider = this.installedProviders[i];
+        const cacheEntry = pairs[i];
+        const cachedStr = cacheEntry ? cacheEntry[1] : null;
 
-        if (cachedFiles) {
-          const compiled = {};
-          // Each provider gets its own providerGlobal so URL caches are isolated
-          const providerGlobalObj = {};
-          for (const [fileKey, code] of Object.entries(cachedFiles)) {
-            if (code) {
-              try {
-                compiled[fileKey] = this.evaluateModule(code, providerGlobalObj);
-              } catch (evalErr) {
-                if (fileKey === 'posts' || fileKey === 'stream') {
-                  throw evalErr;
-                }
-                console.warn(`[ExtensionManager] Optional file ${fileKey}.js failed evaluation for ${provider.value}:`, evalErr?.message || evalErr);
-              }
+        if (!cachedStr) continue;
+
+        try {
+          const cachedFiles = JSON.parse(cachedStr);
+          if (cachedFiles && typeof cachedFiles === 'object') {
+            if (cachedFiles.posts && cachedFiles.stream) {
+              this.rawProviderFiles.set(provider.value, cachedFiles);
+              indexedCount++;
             }
           }
-          if (compiled.posts && compiled.stream) {
-            compiled.__providerGlobal__ = providerGlobalObj;
-            this.loadedModules.set(provider.value, compiled);
-          }
-        }
-      } catch (e) {
-        console.error(`[ExtensionManager] Failed to load provider module ${provider.value}:`, e);
+        } catch (_) {}
       }
+
+      console.log(`[ExtensionManager] Indexed ${indexedCount}/${this.installedProviders.length} providers from disk cache into memory (lazy compilation enabled).`);
+    } catch (e) {
+      console.error('[ExtensionManager] Failed to load provider modules from cache:', e);
     }
   }
 
   /**
-   * Fetches latest manifest from active source.
+   * Fetches manifest from active source with disk-cache fallback.
    */
-  async fetchManifest(source = this.activeSource) {
+  async fetchManifest(source = this.activeSource, force = false) {
+    const activeSrc = source || this.activeSource || DEFAULT_SOURCE;
+    const cacheKey = `@adm_manifest_cache_${activeSrc.author || 'default'}`;
+
+    if (!force) {
+      try {
+        const cached = await AsyncStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        }
+      } catch (_) {}
+    }
+
     try {
-      const manifestUrl = `${source.url}/manifest.json`;
+      const manifestUrl = `${activeSrc.url}/manifest.json`;
       console.log('[ExtensionManager] Fetching manifest:', manifestUrl);
       const response = await axios.get(manifestUrl, { timeout: 10000 });
       if (!response.data || !Array.isArray(response.data)) throw new Error('Invalid manifest structure');
-      return response.data
-        .filter(item => item && item.value)
+      const list = response.data
+        .filter(item => item && item.value && item.value !== 'moviesApi')
         .map(item => ({
           value: item.value,
           display_name: item.display_name,
@@ -926,11 +1295,22 @@ class ExtensionManager {
           icon: item.icon || '',
           type: item.type || 'global',
           disabled: item.disabled || false,
-          source: source,
+          source: activeSrc,
         }));
+
+      // Cache the manifest to disk
+      await AsyncStorage.setItem(cacheKey, JSON.stringify(list));
+      return list;
     } catch (e) {
-      console.error('[ExtensionManager] Fetching manifest failed:', e);
-      throw e;
+      console.warn('[ExtensionManager] Fetching manifest failed, falling back to cache/defaults:', e?.message || e);
+      try {
+        const cached = await AsyncStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        }
+      } catch (_) {}
+      return DEFAULT_MANIFEST.map(p => ({ ...p, source: activeSrc }));
     }
   }
 
@@ -958,28 +1338,14 @@ class ExtensionManager {
       })
     );
 
-    const compiled = {};
-    // Each provider gets its own providerGlobal so URL caches are isolated
-    const providerGlobalObj = {};
-    for (const [fileKey, code] of Object.entries(downloadedCodes)) {
-      try {
-        compiled[fileKey] = this.evaluateModule(code, providerGlobalObj);
-      } catch (evalErr) {
-        if (fileKey === 'posts' || fileKey === 'stream') {
-          throw evalErr;
-        }
-        console.warn(`[ExtensionManager] Optional file ${fileKey}.js failed evaluation during install for ${provider.value}:`, evalErr?.message || evalErr);
-      }
+    if (!downloadedCodes.posts || !downloadedCodes.stream) {
+      throw new Error(`Provider ${provider.display_name} missing required posts/stream files`);
     }
-
-    if (!compiled.posts || !compiled.stream) {
-      throw new Error(`Provider ${provider.display_name} compiled without required posts/stream endpoints`);
-    }
-
-    compiled.__providerGlobal__ = providerGlobalObj;
 
     const cacheKey = `@adm_provider_cache_${provider.value}`;
     await AsyncStorage.setItem(cacheKey, JSON.stringify(downloadedCodes));
+    this.rawProviderFiles.set(provider.value, downloadedCodes);
+    this.loadedModules.delete(provider.value); // Recompile on-demand when accessed
 
     const index = this.installedProviders.findIndex(p => p.value === provider.value);
     const updatedProvider = { ...provider, source: provider.source || this.activeSource };
@@ -989,8 +1355,7 @@ class ExtensionManager {
       this.installedProviders.push(updatedProvider);
     }
     await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
-    this.loadedModules.set(provider.value, compiled);
-    console.log(`[ExtensionManager] Installed provider: ${provider.display_name} (${Object.keys(compiled).filter(k => !k.startsWith('__')).join(', ')})`);
+    console.log(`[ExtensionManager] Installed provider: ${provider.display_name}`);
   }
 
   /**
@@ -1000,8 +1365,102 @@ class ExtensionManager {
     this.installedProviders = this.installedProviders.filter(p => p.value !== providerValue);
     await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
     await AsyncStorage.removeItem(`@adm_provider_cache_${providerValue}`);
+    this.rawProviderFiles.delete(providerValue);
     this.loadedModules.delete(providerValue);
     console.log(`[ExtensionManager] Uninstalled provider: ${providerValue}`);
+  }
+
+  /**
+   * Get category / genre catalog filters from provider's catalog.js
+   */
+  async getCatalog(providerValue) {
+    if (!this.isInitialized) await this.initialize();
+    const module = await this.getOrCompileProviderModule(providerValue);
+    if (!module?.catalog) return [];
+    try {
+      const catObj = module.catalog;
+      const catalogs = catObj.catalog || catObj.genres || catObj.default || [];
+      return Array.isArray(catalogs) ? catalogs : [];
+    } catch (e) {
+      console.warn(`[ExtensionManager] getCatalog error for ${providerValue}:`, e?.message || e);
+      return [];
+    }
+  }
+
+  /**
+   * Get movie/show cards from provider's posts.js
+   */
+  async getPosts({ filter = '', page = 1, providerValue, signal = null }) {
+    if (!this.isInitialized) await this.initialize();
+    const module = await this.getOrCompileProviderModule(providerValue);
+    if (!module?.posts?.getPosts) return [];
+    try {
+      const providerContext = this._lastProviderContext || {};
+      const posts = await withTimeout(
+        module.posts.getPosts({ filter, page, providerValue, signal, providerContext }),
+        15000,
+        `${providerValue}::getPosts`
+      );
+      if (!Array.isArray(posts)) return [];
+      return posts.map(p => ({
+        ...p,
+        provider: providerValue,
+        type: p.type || 'movie',
+        poster: p.image || p.poster || '',
+        name: p.title || p.name || '',
+      }));
+    } catch (e) {
+      console.warn(`[ExtensionManager] getPosts error for ${providerValue}:`, e?.message || e);
+      return [];
+    }
+  }
+
+  /**
+   * Search movies/shows within a specific provider
+   */
+  async getSearchPosts({ searchQuery = '', page = 1, providerValue, signal = null }) {
+    if (!this.isInitialized) await this.initialize();
+    const module = await this.getOrCompileProviderModule(providerValue);
+    if (!module?.posts?.getSearchPosts) return [];
+    try {
+      const providerContext = this._lastProviderContext || {};
+      const posts = await withTimeout(
+        module.posts.getSearchPosts({ searchQuery, page, providerValue, signal, providerContext }),
+        15000,
+        `${providerValue}::getSearchPosts`
+      );
+      if (!Array.isArray(posts)) return [];
+      return posts.map(p => ({
+        ...p,
+        provider: providerValue,
+        type: p.type || 'movie',
+        poster: p.image || p.poster || '',
+        name: p.title || p.name || '',
+      }));
+    } catch (e) {
+      console.warn(`[ExtensionManager] getSearchPosts error for ${providerValue}:`, e?.message || e);
+      return [];
+    }
+  }
+
+  /**
+   * Concurrently search across top active providers with controlled memory footprint
+   */
+  async searchAllProvidersPosts({ searchQuery = '', page = 1, signal = null }) {
+    if (!this.isInitialized) await this.initialize();
+    const topProviders = ['moviesdrive', 'vegamovies', 'hdhub4u', 'cinewood'];
+    const activeProviders = this.installedProviders.filter(p => topProviders.includes(p.value) && !this.isProviderDisabled(p.value));
+    const results = [];
+    for (const provider of activeProviders) {
+      if (signal?.aborted) break;
+      try {
+        const posts = await this.getSearchPosts({ searchQuery, page, providerValue: provider.value, signal });
+        if (Array.isArray(posts) && posts.length > 0) {
+          results.push(...posts);
+        }
+      } catch (_) {}
+    }
+    return results;
   }
 
   /**
@@ -1420,13 +1879,8 @@ class ExtensionManager {
         console.log(`[ExtensionManager] Skipping ${provider.display_name}: provider is marked disabled`);
         return;
       }
-      const module = this.loadedModules.get(provider.value);
-      if (!module) {
-        console.log(`[ExtensionManager] Skipping ${provider.display_name}: module not loaded in memory`);
-        return;
-      }
-      if (!module.stream || !module.posts) {
-        console.log(`[ExtensionManager] Skipping ${provider.display_name}: module has missing stream/posts endpoints`);
+      const module = await this.getOrCompileProviderModule(provider.value);
+      if (!module || !module.stream || !module.posts) {
         return;
       }
 
@@ -1836,8 +2290,8 @@ class ExtensionManager {
 
     console.log(`[ExtensionManager] Launching ${providersToRun.length} providers (${tier1Providers.length} Tier-1 primary first) in high-speed dynamic worker pool...`);
     
-    // Dynamic Worker Pool with concurrency 12: fast providers resolve immediately and next providers start without stalling
-    const CONCURRENCY_LIMIT = 12;
+    // Dynamic Worker Pool with safe concurrency 4 to eliminate Android memory pressure
+    const CONCURRENCY_LIMIT = 4;
     const executing = new Set();
     for (let i = 0; i < providersToRun.length; i++) {
       if (abortSignal?.aborted) break;
@@ -1863,13 +2317,21 @@ class ExtensionManager {
   }
 
   /**
-   * Directly queries a specific provider (by providerValue or display_name) for stream links.
-   * Matches vega-app-main's providerManager.getStream pattern.
+   * Directly queries a specific provider for stream links.
+   * Supports both:
+   * 1. High-level query: getProviderStream(meta, providerValue, streamType, season, episode, abortSignal, onStreamFound)
+   * 2. Direct link query: getProviderStream({ providerValue, link, type, signal })
    */
-  async getProviderStream(meta, providerValue, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null) {
-    if (!meta || !providerValue) return [];
+  async getProviderStream(metaOrOptions, providerValue, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null) {
+    if (!metaOrOptions) return [];
 
-    const targetVal = String(providerValue).toLowerCase().trim();
+    // Check for object signature { providerValue, link, type, signal }
+    if (typeof metaOrOptions === 'object' && metaOrOptions.link && metaOrOptions.providerValue) {
+      return this.getRawProviderStream(metaOrOptions);
+    }
+
+    const meta = metaOrOptions;
+    const targetVal = String(providerValue || meta.targetProvider || '').toLowerCase().trim();
     const provider = this.installedProviders.find(p =>
       (p.value || '').toLowerCase() === targetVal ||
       (p.display_name || '').toLowerCase() === targetVal
@@ -1887,13 +2349,32 @@ class ExtensionManager {
     };
 
     try {
-      // Execute stream extraction specifically targeting this provider
       await this.getStreamLinks({ ...meta, targetProvider: provider.value }, streamType, season, episode, abortSignal, callback);
     } catch (e) {
       console.warn(`[ExtensionManager] getProviderStream error for ${provider.display_name}:`, e?.message || e);
     }
 
     return singleResults;
+  }
+
+  /**
+   * Direct single-provider stream lookup matching vega-app-main ProviderManager.getStream
+   */
+  async getRawProviderStream({ providerValue, link, type, signal }) {
+    if (!this.isInitialized) await this.initialize();
+    const module = this.loadedModules.get(providerValue);
+    if (!module || !module.stream?.getStream) return [];
+    try {
+      const streams = await withTimeout(
+        module.stream.getStream({ link, type, signal, providerContext: this._lastProviderContext || {} }),
+        5000,
+        `${providerValue}::getProviderStream`
+      );
+      return Array.isArray(streams) ? streams : [];
+    } catch (e) {
+      console.warn(`[ExtensionManager] getProviderStream error (${providerValue}):`, e?.message || e);
+      return [];
+    }
   }
 
   /**
@@ -1926,26 +2407,6 @@ class ExtensionManager {
     await AsyncStorage.setItem(PROVIDER_SOURCES_KEY, JSON.stringify(this.sources));
     if (this.activeSource.author === author) {
       await this.setActiveSource(DEFAULT_SOURCE);
-    }
-  }
-
-  /**
-   * Direct single-provider stream lookup matching vega-app-main ProviderManager.getStream
-   */
-  async getProviderStream({ providerValue, link, type, signal }) {
-    if (!this.isInitialized) await this.initialize();
-    const module = this.loadedModules.get(providerValue);
-    if (!module || !module.stream?.getStream) return [];
-    try {
-      const streams = await withTimeout(
-        module.stream.getStream({ link, type, signal, providerContext: this._lastProviderContext || {} }),
-        5000,
-        `${providerValue}::getProviderStream`
-      );
-      return Array.isArray(streams) ? streams : [];
-    } catch (e) {
-      console.warn(`[ExtensionManager] getProviderStream error (${providerValue}):`, e?.message || e);
-      return [];
     }
   }
 
