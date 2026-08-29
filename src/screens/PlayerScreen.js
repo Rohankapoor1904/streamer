@@ -692,7 +692,7 @@ export default function PlayerScreen() {
             }
 
             const errMessage = actualGatewayOffline
-                ? 'The local torrent gateway is not running.\n\nTo stream torrents, configure a Debrid service (e.g. Real-Debrid) in Settings. With a Debrid key, Torrentio returns instant direct links instead of torrent hashes.'
+                ? 'The local torrent gateway is not running.\n\nTorrent streams are played through the built-in gateway. If it is not starting, try force-quitting and reopening the app.'
                 : isGatewayUrl
                     ? 'VLC could not play this torrent stream. The torrent may have no seeders or the connection timed out. Try retrying or opening in an external player.'
                     : 'VLC could not play this stream. Try opening in an external player.';
@@ -2623,13 +2623,10 @@ export default function PlayerScreen() {
                                 // Gateway error â€” show Settings shortcut, skip external player button
                                 <TouchableOpacity
                                     style={[styles.retryButton, { backgroundColor: '#A78BFA', marginTop: 12 }]}
-                                    onPress={() => {
-                                        handleClose();
-                                        setTimeout(() => navigation.navigate('Settings'), 80);
-                                    }}
+                                    onPress={handleClose}
                                 >
-                                    <Ionicons name="settings-outline" size={16} color="#001019" />
-                                    <Text style={styles.retryLabel}>Configure Debrid in Settings</Text>
+                                    <Ionicons name="refresh-outline" size={16} color="#001019" />
+                                    <Text style={styles.retryLabel}>Try Again</Text>
                                 </TouchableOpacity>
                             ) : (
                                 <TouchableOpacity

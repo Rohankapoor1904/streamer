@@ -786,7 +786,7 @@ export default function AddonsScreen() {
                       const result = await addAddon(newAddonUrl.trim());
                     const ok = result?.success ?? result === true;
                     if (ok && result?.partial) {
-                      Alert.alert('Installed (offline)', 'Addon URL saved as a placeholder â€” manifest fetch failed. The app will retry fetching the manifest later.');
+                      Alert.alert('Installed (offline)', 'Addon URL saved as a placeholder — manifest fetch failed. The app will retry fetching the manifest later.');
                       setNewAddonUrl('');
                     } else if (ok) {
                       // Silently installed

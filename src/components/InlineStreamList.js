@@ -423,7 +423,7 @@ const InlineStreamList = ({
       {isGatewayConnecting && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.65)', zIndex: 99, alignItems: 'center', justifyContent: 'center' }}>
           <ActivityIndicator size="large" color="#A78BFA" />
-          <Text style={{ color: '#fff', marginTop: 14, fontSize: 15, fontWeight: '600' }}>Starting gatewayâ€¦</Text>
+          <Text style={{ color: '#fff', marginTop: 14, fontSize: 15, fontWeight: '600' }}>Starting gateway…</Text>
           <Text style={{ color: '#aaa', marginTop: 6, fontSize: 13 }}>Connecting to local torrent server (up to ~35 s on first launch)</Text>
         </View>
       )}

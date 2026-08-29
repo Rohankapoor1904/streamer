@@ -93,7 +93,7 @@ class ErrorBoundary extends React.Component {
           {/* Error detail (dev only) */}
           {__DEV__ && this.state.error ? (
             <View style={styles.devBox}>
-              <Text style={styles.devTitle}>Dev mode â€” error detail</Text>
+              <Text style={styles.devTitle}>Dev mode — error detail</Text>
               <Text style={styles.devText} selectable>{errorMessage}</Text>
               {this.state.errorInfo?.componentStack ? (
                 <Text style={styles.devStack} selectable numberOfLines={12}>

@@ -427,8 +427,6 @@ const StreamListScreen = ({ route, navigation }) => {
   const loadStreams = useCallback(async (signal) => {
     setLoadingStreams(true);
     setStreams([]);
-    const provider = settings?.debridProvider || '';
-    const apiKey = settings?.debridApiKey || '';
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
     const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
     (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -460,7 +458,7 @@ const StreamListScreen = ({ route, navigation }) => {
       }
 
       // Standard Stremio-compatible addon search
-      const searchPromise = searchAllAddons(effectiveAddons, streamType, id, season, episode, provider, apiKey, addStream, signal);
+      const searchPromise = searchAllAddons(effectiveAddons, streamType, id, season, episode, addStream, signal);
 
       // Site scraper providers
       let scrapersPromise = Promise.resolve([]);
@@ -750,15 +748,11 @@ const StreamListScreen = ({ route, navigation }) => {
                   No sources found.
                 </Text>
                 <Text style={[styles.noStreams, { color: theme.colors.textSecondary, fontSize: 13, marginTop: 8 }]}>
-                  Most stream addons require a Debrid API key (Real-Debrid, AllDebrid, etc.) to return{' '}
-                  <Text style={{ color: '#A3C4A8', fontWeight: '700' }}>Direct</Text> HTTP links.{"\n\n"}
-                  Without a key, you will see{' '}
+                  Addons may return{' '}
                   <Text style={{ color: '#8EAEC6', fontWeight: '700' }}>Torrent</Text> streams (handled by the built-in gateway){' '}
                   or{' '}
                   <Text style={{ color: '#D4A865', fontWeight: '700' }}>Gateway</Text> streams (local server, LAN only).{"\n\n"}
-                  Configure a Debrid key in{" "}
-                  <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>Settings → Debrid Service</Text>
-                  {" "}or install additional addons from the{" "}
+                  Install additional addons from the{' '}
                   <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>Addons</Text> tab.
                 </Text>
               </View>

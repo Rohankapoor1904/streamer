@@ -478,8 +478,6 @@ const queueStreams = (newStreams, signal) => {
     try {
       setLoadingStreams(true);
       setStreams([]);
-      const provider = settings?.debridProvider || '';
-      const apiKey = settings?.debridApiKey || '';
       const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
       const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
       (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -515,7 +513,7 @@ const queueStreams = (newStreams, signal) => {
       // Standard Stremio-compatible addon search (Torrentio, etc.)
       const searchPromise = searchAllAddons(
         effectiveAddons, 'movie', itemId,
-        null, null, provider, apiKey, addStream, signal
+        null, null, addStream, signal
       );
 
       // Site scraper providers

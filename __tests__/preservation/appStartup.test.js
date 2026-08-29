@@ -74,8 +74,9 @@ describe('Preservation: App Startup Behavior', () => {
       expect(appNavigatorCode).toContain('@adm_onboarding_completed');
       
       // Property: Should have timeout protection (added in fix)
-      expect(appNavigatorCode).toContain('timeout') ||
-      expect(appNavigatorCode).toContain('Promise.race');
+      const hasTimeoutProtection = appNavigatorCode.includes('timeout') ||
+                                   appNavigatorCode.includes('Promise.race');
+      expect(hasTimeoutProtection).toBe(true);
     });
   });
 

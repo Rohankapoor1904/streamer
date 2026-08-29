@@ -278,11 +278,10 @@ export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
  * @param {string} id IMDb ID (e.g., tt1234567)
  * @param {number} season (Optional) Season number
  * @param {number} episode (Optional) Episode number
- * @param {string} debridProvider (Optional) Used specifically to inject Real-Debrid into default Torrentio paths if standard Torrentio is installed without it.
- * @param {string} debridApiKey (Optional)
+ * @param {AbortSignal} signal (Optional) Abort signal
  * @returns {Array} Array of stream objects tagged with the addon provider
  */
-export const fetchStreamsFromAddon = async (addon, type, id, season, episode, debridProvider, debridApiKey, signal) => {
+export const fetchStreamsFromAddon = async (addon, type, id, season, episode, signal) => {
     // Hoist queryId and cacheKey before the try block so the outer catch can
     // safely call inflightRequests.delete(cacheKey) without a ReferenceError.
     const queryId = type === 'series' && season && episode
@@ -291,23 +290,8 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, de
     const cacheKey = `${addon.id}:${type}:${queryId}`;
     try {
         if (signal?.aborted) return [];
-        let baseUrl = addon.baseUrl;
+        const baseUrl = addon.baseUrl;
         const gatewayHost = normalizeGatewayHost(addon.gatewayIp);
-
-        // Special injection for Torrentio if a user added the raw URL but has Debrid credentials in Settings.
-        // Strem.fun domains usually support this injection format: torrentio.strem.fun/config1|config2/...
-        if (baseUrl.includes('torrentio.strem.fun') && debridProvider && debridApiKey) {
-            if (!baseUrl.includes(debridProvider)) {
-                const match = baseUrl.match(/torrentio\.strem\.fun\/(.+)$/);
-                if (match && match[1]) {
-                    // Append debrid config to existing config using pipe
-                    baseUrl = `https://torrentio.strem.fun/${match[1]}|${debridProvider}=${debridApiKey}`;
-                } else {
-                    baseUrl = `https://torrentio.strem.fun/${debridProvider}=${debridApiKey}`;
-                }
-            }
-        }
-
         const streamUrl = `${baseUrl}/stream/${type}/${queryId}.json`;
 
         // â”€â”€ Cache check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -493,7 +477,7 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, de
  * Results stream back as they arrive via onStreamFound callback.
  * Global 30-second timeout prevents hanging while still giving slow addons time to respond.
  */
-export const searchAllAddons = async (addonList, type, id, season, episode, debridProvider, debridApiKey, onStreamFound, signal) => {
+export const searchAllAddons = async (addonList, type, id, season, episode, onStreamFound, signal) => {
     // Look up the global Gateway IP from settings before fetching streams
     let gatewayIp = '127.0.0.1';
     try {
@@ -568,8 +552,6 @@ export const searchAllAddons = async (addonList, type, id, season, episode, debr
                         season,
                         episode,
                         gatewayIp,
-                        debridProvider,
-                        debridApiKey,
                         onStreamFound,
                         signal
                     });
@@ -583,7 +565,7 @@ export const searchAllAddons = async (addonList, type, id, season, episode, debr
                     return streams || [];
                 }
 
-                const streams = await fetchStreamsFromAddon({ ...addon, gatewayIp }, type, id, season, episode, debridProvider, debridApiKey, signal);
+                const streams = await fetchStreamsFromAddon({ ...addon, gatewayIp }, type, id, season, episode, signal);
                 if (signal?.aborted) return [];
                 if (streams && streams.length > 0 && onStreamFound && !searchComplete) {
                     totalStreamsFound += streams.length;
@@ -760,42 +742,22 @@ const INBUILT_ADDON_REGISTRY = {};
 export const INBUILT_DEFAULT_ADDON = {
     name: 'Streamer',
     id: 'inapp.streamer',
-    description: 'Multi-source stream aggregator built into the app. Works best with a Debrid service configured in Settings.',
+    description: 'Multi-source stream aggregator built into the app.',
     version: '2.0.0',
-    resolver: async ({ type, id, season, episode, gatewayIp, debridProvider, debridApiKey, onStreamFound, signal }) => {
-        const hasDebrid = !!(debridProvider && debridApiKey);
-
-        // Sources that are ADDITIONAL to those already in DEFAULT_ADDONS.
-        // debrid: true  â†’ only queried when a debrid service is configured.
-        // debrid: false â†’ always queried, return HTTP links or infoHash torrent streams.
+    resolver: async ({ type, id, season, episode, gatewayIp, onStreamFound, signal }) => {
+        // Sources ADDITIONAL to those already in DEFAULT_ADDONS.
+        // Each returns direct HTTP streams or infoHash/torrent streams (playable via
+        // the built-in NodeJS gateway at 127.0.0.1:3045).
         const EXTRA_STREAM_SOURCES = [
-            // â”€â”€ Debrid-required (skipped automatically when no debrid key is set) â”€â”€
-            // These return fast, cached HTTP links via Real-Debrid / AllDebrid / Premiumize.
-            { baseUrl: 'https://jackettio.elfhosted.com', name: 'Jackettio', id: 'inapp.streamer.jackettio', debrid: true },
-            { baseUrl: 'https://annatar.elfhosted.com', name: 'Annatar', id: 'inapp.streamer.annatar', debrid: true },
-            { baseUrl: 'https://zilean.elfhosted.com', name: 'Zilean', id: 'inapp.streamer.zilean', debrid: true },
-
-            // â”€â”€ Always-active sources â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-            // Return direct HTTP streams or infoHash/torrent streams (playable via
-            // the built-in NodeJS gateway at 127.0.0.1:3045).
-            { baseUrl: 'https://stremio.vidsrc.to', name: 'VidSrc', id: 'inapp.streamer.vidsrc', debrid: false },
-            // Torrentio sorted by seeders â€” without debrid returns top-seeded infoHash
-            // streams; with debrid returns instant cached HTTP links.
-            { baseUrl: 'https://torrentio.strem.fun/sort=seeders', name: 'Torrentio (Top Seeds)', id: 'inapp.streamer.torrentio_seeds', debrid: false },
+            { baseUrl: 'https://stremio.vidsrc.to', name: 'VidSrc', id: 'inapp.streamer.vidsrc' },
+            // Torrentio sorted by seeders returns top-seeded infoHash streams.
+            { baseUrl: 'https://torrentio.strem.fun/sort=seeders', name: 'Torrentio (Top Seeds)', id: 'inapp.streamer.torrentio_seeds' },
         ];
-
-        // Skip debrid-only sources when no key is configured
-        const activeSources = EXTRA_STREAM_SOURCES.filter(s => !s.debrid || hasDebrid);
-
-        if (activeSources.length === 0) {
-            console.log('[Streamer] No active sources (debrid required for all available extras).');
-            return [];
-        }
 
         if (signal?.aborted) return [];
 
         // Fetch all sources in parallel for maximum speed
-        const fetchPromises = activeSources.map(source => {
+        const fetchPromises = EXTRA_STREAM_SOURCES.map(source => {
             const descriptor = {
                 baseUrl: source.baseUrl,
                 name: source.name,
@@ -805,8 +767,6 @@ export const INBUILT_DEFAULT_ADDON = {
             return fetchStreamsFromAddon(
                 descriptor,
                 type, id, season, episode,
-                source.debrid ? debridProvider : null,
-                source.debrid ? debridApiKey : null,
                 signal
             )
                 .then(results => ({ source, results: Array.isArray(results) ? results : [] }))

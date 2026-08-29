@@ -167,7 +167,12 @@ function AppContent() {
 
     const checkOnboardingStatus = async () => {
         try {
-            const completed = await AsyncStorage.getItem(ONBOARDING_COMPLETED_KEY);
+            // Timeout guard: if AsyncStorage hangs, fall back to onboarding
+            // instead of leaving the spinner on screen indefinitely.
+            const completed = await Promise.race([
+                AsyncStorage.getItem(ONBOARDING_COMPLETED_KEY),
+                new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+            ]);
             setShowOnboarding(completed !== 'true');
         } catch (error) {
             console.error('Error checking onboarding status:', error);
