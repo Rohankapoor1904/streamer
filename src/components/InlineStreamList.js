@@ -133,8 +133,6 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
       onPress={handlePress}
       onLongPress={handleLongPress}
       delayLongPress={2000}
-      animation="slideUp"
-      delay={index * 40}
     >
       <View style={localStyles.streamHeader}>
         <View style={[localStyles.playIconContainer, { backgroundColor: playIconBg }]}>
@@ -218,8 +216,6 @@ const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) =
         { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.25)', opacity: isLoading ? 0.6 : 1 },
       ]}
       onPress={() => onTap(source)}
-      animation="slideUp"
-      delay={index * 35}
     >
       <View style={localStyles.streamHeader}>
         <View style={[localStyles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
@@ -347,7 +343,7 @@ const InlineStreamList = ({
           poster: meta?.poster || '',
           background: meta?.background || '',
           id: meta?.id || meta?.imdb_id,
-          availableStreams: sortedStreams,
+          availableStreams: streams,
           meta: meta,
         });
       } else if (stream.url) {
@@ -361,7 +357,7 @@ const InlineStreamList = ({
           background: meta?.background || '',
           id: meta?.id || meta?.imdb_id,
           headers: stream.headers || null,
-          availableStreams: sortedStreams,
+          availableStreams: streams,
           meta: meta,
         });
       } else {
@@ -371,7 +367,7 @@ const InlineStreamList = ({
       console.error('handlePlay error:', error);
       Alert.alert('Playback Error', error?.message || 'An unexpected error occurred while trying to play this stream.');
     }
-  }, [navigation, meta]);
+  }, [navigation, meta, streams]);
 
   const handleLongPress = useCallback((stream) => {
     Vibration.vibrate(20);

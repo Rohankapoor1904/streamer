@@ -42,6 +42,7 @@ export default function HomeScreen() {
     resumeDownload,
     cancelDownload,
     clearCompleted,
+    saveFileToMediaLibrary,
     settings,
   } = useDownloads();
   const [url, setUrl] = useState('');
@@ -243,29 +244,58 @@ export default function HomeScreen() {
     );
   }, [theme, pauseDownload, resumeDownload, cancelDownload]);
 
+  const handleSaveToGallery = useCallback(async (item) => {
+    if (!item?.fileUri) return;
+    try {
+      if (saveFileToMediaLibrary) {
+        const publicUri = await saveFileToMediaLibrary(item.fileUri, item.filename);
+        if (publicUri) {
+          Alert.alert('Saved to Gallery', 'Video clip has been saved to your phone\'s Gallery ("Streamer" album).');
+          return;
+        }
+      }
+      Alert.alert('Permission Needed', 'Please grant media gallery permissions to export this clip.');
+    } catch (e) {
+      Alert.alert('Save Error', e?.message || 'Failed to save to gallery.');
+    }
+  }, [saveFileToMediaLibrary]);
+
   const renderCompletedItem = useCallback(({ item }) => {
     if (!item) return null;
+    const isItemClip = Boolean(item.isClip);
+    const itemFilename = item.filename || item.title || 'video_file.mp4';
+    const totalItemBytes = item.totalBytes || item.totalSize || item.downloadedBytes || 0;
+    const itemDate = item.timestamp || item.addedAt || item.completedAt || Date.now();
+
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : theme.colors.border }]}>
         <View style={styles.cardHeader}>
-          <View style={[styles.fileIconWrap, { backgroundColor: theme.colors.successLight }]}>
+          <View style={[styles.fileIconWrap, { backgroundColor: isItemClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight }]}>
             <Ionicons
-              name={isVideo(item.filename) ? 'videocam' : 'document'}
+              name={isItemClip ? 'cut' : isVideo(itemFilename) ? 'videocam' : 'document'}
               size={16}
-              color={theme.colors.success}
+              color={isItemClip ? '#E50914' : theme.colors.success}
             />
           </View>
           <View style={styles.cardTitleWrap}>
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
-              {item.filename}
+              {itemFilename}
             </Text>
             <View style={styles.metaInline}>
+              {isItemClip ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(229,9,20,0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, marginRight: 6 }}>
+                  <Ionicons name="timer-outline" size={10} color="#E50914" />
+                  <Text style={{ fontSize: 10, color: '#E50914', fontWeight: '700' }}>
+                    {item.clipDuration || 'Clip'} ({item.startTimeFormatted || '00:00'} - {item.endTimeFormatted || '00:30'})
+                  </Text>
+                </View>
+              ) : null}
               <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
-                {formatBytes(item.totalSize)}
+                {formatBytes(totalItemBytes)}
               </Text>
               <Text style={[styles.metaDot, { color: theme.colors.textSecondary }]}>•</Text>
               <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
-                {timeAgo(item.addedAt)}
+                {timeAgo(itemDate)}
               </Text>
             </View>
           </View>
@@ -276,7 +306,7 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.actionRow}>
-          {isVideo(item.filename) && (
+          {(isVideo(itemFilename) || isItemClip) && (
             <TouchableOpacity
               style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
               onPress={() => handlePlay(item)}
@@ -285,6 +315,17 @@ export default function HomeScreen() {
               <Text style={styles.playBtnText}>Play</Text>
             </TouchableOpacity>
           )}
+
+          {isItemClip && (
+            <TouchableOpacity
+              style={[styles.actionBtn, { backgroundColor: 'rgba(16,185,129,0.15)' }]}
+              onPress={() => handleSaveToGallery(item)}
+            >
+              <Ionicons name="images-outline" size={14} color="#10B981" />
+              <Text style={[styles.actionBtnText, { color: '#10B981' }]}>Gallery</Text>
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
             onPress={() => handleShare(item.fileUri)}
@@ -307,7 +348,7 @@ export default function HomeScreen() {
         </View>
       </View>
     );
-  }, [theme, handlePlay, handleShare, handleShowInfo, handleDelete]);
+  }, [theme, handlePlay, handleSaveToGallery, handleShare, handleShowInfo, handleDelete]);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>

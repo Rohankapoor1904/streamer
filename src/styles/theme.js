@@ -288,7 +288,9 @@ export const typography = {
 
 export const timeAgo = (timestamp) => {
   if (!timestamp) return '';
-  const s = Math.floor((Date.now() - timestamp) / 1000);
+  const time = typeof timestamp === 'number' ? timestamp : new Date(timestamp).getTime();
+  if (isNaN(time) || time <= 0) return '';
+  const s = Math.floor((Date.now() - time) / 1000);
   if (s < 60) return 'just now';
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
@@ -296,5 +298,5 @@ export const timeAgo = (timestamp) => {
   if (h < 24) return `${h}h ago`;
   const d = Math.floor(h / 24);
   if (d < 7) return `${d}d ago`;
-  return new Date(timestamp).toLocaleDateString();
+  return new Date(time).toLocaleDateString();
 };

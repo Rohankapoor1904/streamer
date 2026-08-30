@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import * as Network from 'expo-network';
@@ -1914,11 +1914,49 @@ export const DownloadProvider = ({ children }) => {
     setProviders([...extensionManager.installedProviders]);
   };
 
+  const addClipDownload = async (clipData) => {
+    if (!clipData || !clipData.fileUri) return;
+    const newDownload = {
+      id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      filename: clipData.filename,
+      url: clipData.fileUri,
+      fileUri: clipData.fileUri,
+      publicUri: clipData.publicUri || null,
+      status: 'Completed',
+      progress: 100,
+      totalBytes: clipData.size || 0,
+      totalSize: clipData.size || 0,
+      downloadedBytes: clipData.size || 0,
+      isClip: true,
+      clipDuration: clipData.clipDuration || '00:30',
+      durationSec: clipData.durationSec || 30,
+      startTimeFormatted: clipData.startTimeFormatted || '00:00',
+      endTimeFormatted: clipData.endTimeFormatted || '00:30',
+      startTime: clipData.startTime || 0,
+      endTime: clipData.endTime || 30,
+      timestamp: Date.now(),
+      addedAt: Date.now(),
+      completedAt: new Date().toISOString(),
+    };
+
+    setDownloads((prev) => {
+      const next = [newDownload, ...prev];
+      // Persist immediately with the updated array (saveData() has stale closure,
+      // so we write directly to AsyncStorage to ensure the clip is saved)
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+
+    return newDownload;
+  };
+
   return (
     <DownloadContext.Provider
       value={{
         downloads,
         addDownload,
+        addClipDownload,
+        saveFileToMediaLibrary,
         pauseDownload,
         resumeDownload,
         cancelDownload,

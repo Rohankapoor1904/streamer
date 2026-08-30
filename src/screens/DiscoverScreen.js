@@ -568,10 +568,8 @@ const DiscoverScreen = ({ navigation }) => {
         });
     }, [catalogData, sortBy]);
 
-    const renderGridItem = useCallback(({ item, index }) => (
+    const renderGridItem = useCallback(({ item }) => (
         <AnimatedCard
-            animation="scale"
-            delay={Math.min(240, (index % 12) * 45)}
             style={{ flex: 1, marginHorizontal: 6, marginBottom: 14 }}
             onPress={() => handleItemPress(item, activeTab)}
         >

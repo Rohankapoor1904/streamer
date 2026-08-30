@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -19,13 +19,30 @@ import { useNavigation } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 
 export default function CompletedScreen() {
-  const { downloads, clearCompleted, cancelDownload, settings } = useDownloads();
+  const { downloads, clearCompleted, cancelDownload, saveFileToMediaLibrary, settings } = useDownloads();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
+  const [filterType, setFilterType] = useState('all'); // 'all' | 'full' | 'clips'
+
   const completedDownloads = useMemo(
     () => downloads.filter((d) => d.status === 'Completed'),
     [downloads]
+  );
+
+  const displayedDownloads = useMemo(() => {
+    if (filterType === 'clips') {
+      return completedDownloads.filter((d) => d.isClip);
+    }
+    if (filterType === 'full') {
+      return completedDownloads.filter((d) => !d.isClip);
+    }
+    return completedDownloads;
+  }, [completedDownloads, filterType]);
+
+  const clipsCount = useMemo(
+    () => completedDownloads.filter((d) => d.isClip).length,
+    [completedDownloads]
   );
 
   const handleShowInfo = async (item) => {
@@ -33,12 +50,12 @@ export default function CompletedScreen() {
       Alert.alert('No Path', 'Could not locate file path.');
       return;
     }
-    const isPublic = item.fileUri.startsWith('content://') || item.fileUri.includes('/DCIM/') || item.fileUri.includes('/Pictures/');
-    const storageLocation = isPublic ? 'Public Storage (Gallery / "Streamer" album)' : 'App Private Storage (Sandbox)';
+    const isPublic = item.fileUri.startsWith('content://') || item.fileUri.includes('/DCIM/') || item.fileUri.includes('/Pictures/') || !!item.publicUri;
+    const storageLocation = isPublic ? 'Public Storage (Gallery / "Streamer" album)' : 'App Storage (clips/)';
     
     Alert.alert(
-      'File Storage Details',
-      `File Name:\n${item.filename}\n\nStorage Area:\n${storageLocation}\n\nAbsolute File Path:\n${item.fileUri}\n\nTo access this file outside the app, you can copy the path below or tap "Share" to save it to your device's Files app.`,
+      item.isClip ? 'Video Clip Details' : 'File Storage Details',
+      `File Name:\n${item.filename}\n\nStorage Area:\n${storageLocation}\n\nAbsolute Path:\n${item.fileUri}\n\n${item.isClip ? `Clip Duration: ${item.clipDuration || '30s'}\nTimeframe: ${item.startTimeFormatted || '00:00'} to ${item.endTimeFormatted || '00:30'}` : ''}`,
       [
         { text: 'OK' },
         {
@@ -54,6 +71,22 @@ export default function CompletedScreen() {
         }
       ]
     );
+  };
+
+  const handleSaveToGallery = async (item) => {
+    if (!item.fileUri) return;
+    try {
+      if (saveFileToMediaLibrary) {
+        const publicUri = await saveFileToMediaLibrary(item.fileUri, item.filename);
+        if (publicUri) {
+          Alert.alert('Saved to Gallery', 'Video clip has been saved to your phone\'s Gallery ("Streamer" album).');
+          return;
+        }
+      }
+      Alert.alert('Permission Needed', 'Please grant media gallery permissions to export this clip.');
+    } catch (e) {
+      Alert.alert('Save Error', e?.message || 'Failed to save to gallery.');
+    }
   };
 
   const handleShare = async (fileUri) => {
@@ -87,13 +120,13 @@ export default function CompletedScreen() {
   };
 
   const renderItem = ({ item }) => (
-    <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+    <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: item.isClip ? 'rgba(229,9,20,0.3)' : theme.colors.border }]}>
       <View style={styles.cardHeader}>
-        <View style={[styles.iconWrap, { backgroundColor: theme.colors.successLight }]}>
+        <View style={[styles.iconWrap, { backgroundColor: item.isClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight }]}>
           <Ionicons
-            name={isVideo(item.filename) ? 'videocam' : 'document'}
+            name={item.isClip ? 'cut' : isVideo(item.filename) ? 'videocam' : 'document'}
             size={16}
-            color={theme.colors.success}
+            color={item.isClip ? '#E50914' : theme.colors.success}
           />
         </View>
         <View style={styles.titleWrap}>
@@ -101,12 +134,20 @@ export default function CompletedScreen() {
             {item.filename}
           </Text>
           <View style={styles.metaInline}>
+            {item.isClip ? (
+              <View style={styles.clipBadge}>
+                <Ionicons name="timer-outline" size={10} color="#E50914" />
+                <Text style={styles.clipBadgeText}>
+                  {item.clipDuration || 'Clip'} ({item.startTimeFormatted || '00:00'} - {item.endTimeFormatted || '00:30'})
+                </Text>
+              </View>
+            ) : null}
             <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
-              {formatBytes(item.totalSize)}
+              {formatBytes(item.totalBytes || item.totalSize || 0)}
             </Text>
             <Text style={[styles.metaDot, { color: theme.colors.textSecondary }]}>•</Text>
             <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
-              {timeAgo(item.addedAt)}
+              {timeAgo(item.timestamp || item.addedAt)}
             </Text>
           </View>
         </View>
@@ -117,15 +158,24 @@ export default function CompletedScreen() {
       </View>
 
       <View style={styles.actions}>
-        {isVideo(item.filename) && (
+        <TouchableOpacity
+          style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
+          onPress={() => handlePlay(item)}
+        >
+          <Ionicons name="play" size={14} color="#fff" />
+          <Text style={styles.playBtnText}>Play</Text>
+        </TouchableOpacity>
+
+        {item.isClip && (
           <TouchableOpacity
-            style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
-            onPress={() => handlePlay(item)}
+            style={[styles.actionBtn, { backgroundColor: 'rgba(16,185,129,0.15)' }]}
+            onPress={() => handleSaveToGallery(item)}
           >
-            <Ionicons name="play" size={14} color="#fff" />
-            <Text style={styles.playBtnText}>Play</Text>
+            <Ionicons name="images-outline" size={14} color="#10B981" />
+            <Text style={[styles.actionBtnText, { color: '#10B981' }]}>Gallery</Text>
           </TouchableOpacity>
         )}
+
         <TouchableOpacity
           style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
           onPress={() => handleShare(item.fileUri)}
@@ -160,67 +210,212 @@ export default function CompletedScreen() {
             {completedDownloads.length} file{completedDownloads.length !== 1 ? 's' : ''}
           </Text>
         </View>
-        {!!completedDownloads.length && (
-          <TouchableOpacity style={[styles.clearBtn, { backgroundColor: theme.colors.errorLight }]} onPress={clearCompleted}>
+        {completedDownloads.length > 0 && (
+          <TouchableOpacity onPress={clearCompleted} style={styles.clearBtn}>
             <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
-            <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
+            <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear</Text>
           </TouchableOpacity>
         )}
       </View>
 
-      <FlatList
-        data={completedDownloads}
-        renderItem={renderItem}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.list}
-        ListEmptyComponent={(
-          <View style={styles.emptyWrap}>
-            <View style={[styles.emptyIcon, { backgroundColor: theme.colors.chipNeutral }]}>
-              <Ionicons name="checkmark-done-outline" size={36} color={theme.colors.textSecondary} />
-            </View>
-            <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No completed downloads</Text>
-            <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-              Finished files will appear here.
+      {/* Filter Tabs */}
+      {clipsCount > 0 && (
+        <View style={styles.filterRow}>
+          <TouchableOpacity
+            style={[styles.filterChip, filterType === 'all' && { backgroundColor: theme.colors.primary }]}
+            onPress={() => setFilterType('all')}
+          >
+            <Text style={[styles.filterChipText, filterType === 'all' ? { color: '#fff' } : { color: theme.colors.textSecondary }]}>
+              All ({completedDownloads.length})
             </Text>
-          </View>
-        )}
-      />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.filterChip, filterType === 'clips' && { backgroundColor: '#E50914' }]}
+            onPress={() => setFilterType('clips')}
+          >
+            <Text style={[styles.filterChipText, filterType === 'clips' ? { color: '#fff' } : { color: theme.colors.textSecondary }]}>
+              ✂️ Clips ({clipsCount})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.filterChip, filterType === 'full' && { backgroundColor: theme.colors.primary }]}
+            onPress={() => setFilterType('full')}
+          >
+            <Text style={[styles.filterChipText, filterType === 'full' ? { color: '#fff' } : { color: theme.colors.textSecondary }]}>
+              Full Downloads ({completedDownloads.length - clipsCount})
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {displayedDownloads.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="checkmark-done-circle-outline" size={48} color={theme.colors.border} />
+          <Text style={[styles.emptyText, { color: theme.colors.textSecondary }]}>
+            {filterType === 'clips' ? 'No trimmed video clips yet.' : 'No completed downloads yet.'}
+          </Text>
+        </View>
+      ) : (
+        <FlatList
+          data={displayedDownloads}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          contentContainerStyle={styles.list}
+        />
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: {
+    flex: 1,
+  },
   headerWrap: {
-    marginHorizontal: 16, marginTop: 8,
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    marginBottom: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
-  title: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
-  subtitle: { marginTop: 2, fontSize: 14 },
+  title: {
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  subtitle: {
+    fontSize: 13,
+    marginTop: 2,
+  },
   clearBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
   },
-  clearBtnText: { fontSize: 13, fontWeight: '700' },
-  list: { padding: 16, paddingBottom: 100 },
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 12 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
-  iconWrap: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  titleWrap: { flex: 1 },
-  filename: { fontSize: 15, fontWeight: '700', marginBottom: 3 },
-  metaInline: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  metaText: { fontSize: 13 },
-  metaDot: { fontSize: 12 },
-  doneChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, gap: 3 },
-  doneChipText: { fontSize: 11, fontWeight: '700' },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
-  actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12 },
-  actionBtnText: { fontSize: 14, fontWeight: '700' },
-  playBtn: { paddingHorizontal: 16 },
-  playBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
-  emptyWrap: { marginTop: 40, alignItems: 'center' },
-  emptyIcon: { width: 80, height: 80, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
-  emptyTitle: { fontSize: 18, fontWeight: '700' },
-  emptySubtitle: { marginTop: 6, fontSize: 13 },
+  clearBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  filterRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    gap: 8,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  list: {
+    paddingHorizontal: 16,
+    paddingBottom: 24,
+    gap: 12,
+  },
+  card: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 14,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  iconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  titleWrap: {
+    flex: 1,
+    marginRight: 8,
+  },
+  filename: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  metaInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 2,
+    gap: 4,
+  },
+  clipBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(229,9,20,0.12)',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+    marginRight: 4,
+  },
+  clipBadgeText: {
+    color: '#E50914',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  metaText: {
+    fontSize: 11,
+  },
+  metaDot: {
+    fontSize: 11,
+  },
+  doneChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  doneChipText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  actionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  playBtn: {
+    paddingHorizontal: 12,
+  },
+  playBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  actionBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  emptyState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  emptyText: {
+    fontSize: 14,
+  },
 });

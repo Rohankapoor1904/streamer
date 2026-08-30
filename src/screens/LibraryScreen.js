@@ -170,27 +170,40 @@ export default function LibraryScreen() {
 
   const renderDownloadItem = ({ item }) => {
     if (!item) return null;
+    const isItemClip = Boolean(item.isClip);
+    const itemFilename = item.filename || item.title || 'video_file.mp4';
+    const totalItemBytes = item.totalBytes || item.totalSize || item.downloadedBytes || 0;
+    const itemDate = item.timestamp || item.addedAt || item.completedAt || Date.now();
+
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : theme.colors.border }]}>
         <View style={styles.cardHeader}>
-          <View style={[styles.iconWrap, { backgroundColor: theme.colors.successLight }]}>
+          <View style={[styles.iconWrap, { backgroundColor: isItemClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight }]}>
             <Ionicons
-              name={isVideo(item.filename) ? 'videocam' : 'document'}
+              name={isItemClip ? 'cut' : isVideo(itemFilename) ? 'videocam' : 'document'}
               size={16}
-              color={theme.colors.success}
+              color={isItemClip ? '#E50914' : theme.colors.success}
             />
           </View>
           <View style={styles.titleWrap}>
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
-              {item.filename}
+              {itemFilename}
             </Text>
             <View style={styles.metaInline}>
+              {isItemClip ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(229,9,20,0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, marginRight: 6 }}>
+                  <Ionicons name="timer-outline" size={10} color="#E50914" />
+                  <Text style={{ fontSize: 10, color: '#E50914', fontWeight: '700' }}>
+                    {item.clipDuration || 'Clip'} ({item.startTimeFormatted || '00:00'} - {item.endTimeFormatted || '00:30'})
+                  </Text>
+                </View>
+              ) : null}
               <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
-                {formatBytes(item.totalSize)}
+                {formatBytes(totalItemBytes)}
               </Text>
               <Text style={[styles.metaDot, { color: theme.colors.textSecondary }]}>•</Text>
               <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
-                {timeAgo(item.addedAt)}
+                {timeAgo(itemDate)}
               </Text>
             </View>
           </View>
@@ -201,7 +214,7 @@ export default function LibraryScreen() {
         </View>
 
         <View style={styles.actions}>
-          {isVideo(item.filename) && (
+          {(isVideo(itemFilename) || isItemClip) && (
             <TouchableOpacity
               style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
               onPress={() => handlePlay(item)}

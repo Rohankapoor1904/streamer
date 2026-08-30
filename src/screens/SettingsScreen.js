@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, TextInput, KeyboardAvoidingView, Platform, Modal, ActivityIndicator } from 'react-native';
-import * as FileSystem from 'expo-file-system';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -9,7 +8,7 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { getAllLogs, exportLogsAsText, clearLogs } from '../utils/logger';
 import { clearContinueList } from '../utils/continueWatching';
-
+import * as FileSystem from 'expo-file-system/legacy';
 
 import { Image } from 'expo-image';
 

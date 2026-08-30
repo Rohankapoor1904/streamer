@@ -163,6 +163,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
   const mediaType = meta?.type || item?.type || type || 'movie';
+  const isSeries = mediaType === 'series' || mediaType === 'tv';
   const itemId = meta?.id || meta?.imdb_id || item?.id || item?.imdb_id;
   const isLiked = likedItems && itemId ? likedItems.some(x => x.id === itemId) : false;
 
@@ -280,7 +281,7 @@ const queueStreams = (newStreams, signal) => {
   // Phase 1: load source cards fast (getSearchPosts only) — fires immediately on page open
   // Phase 2: load actual streams — fires when user taps a source card
   useEffect(() => {
-    if (mediaType !== 'series' && itemId) {
+    if (itemId && !isSeries) {
       const controller = new AbortController();
       abortControllerRef.current = controller;
       void loadProviderSources(controller.signal);
@@ -293,7 +294,7 @@ const queueStreams = (newStreams, signal) => {
         pendingStreamBatchRef.current = [];
       };
     }
-  }, [itemId]);
+  }, [itemId, isSeries]);
 
   const loadProviderSources = async (signal) => {
     try {
@@ -320,7 +321,7 @@ const queueStreams = (newStreams, signal) => {
         imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
         tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || '',
         id: itemId,
-        type: 'movie',
+        type: mediaType || 'movie',
         ...(typeof meta === 'object' ? meta : {}),
         ...(typeof item === 'object' ? item : {}),
       };
@@ -337,7 +338,7 @@ const queueStreams = (newStreams, signal) => {
 
       // PHASE 1A: Stremio addons (Torrentio, YTS etc.) — stream URLs come back immediately
       const addonPromise = searchAllAddons(
-        effectiveAddons, 'movie', itemId,
+        effectiveAddons, mediaType || 'movie', itemId,
         null, null, addStream, signal
       ).catch(err => console.warn('[MovieDetailsScreen] Addon search error:', err?.message));
 
@@ -349,7 +350,7 @@ const queueStreams = (newStreams, signal) => {
           return [...prev, sourceCard];
         });
       };
-      const scraperPostsPromise = extensionManager.getProviderPosts(queryMeta, 'movie', signal, addSource)
+      const scraperPostsPromise = extensionManager.getProviderPosts(queryMeta, mediaType || 'movie', signal, addSource)
         .catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
       await Promise.allSettled([addonPromise, scraperPostsPromise]);
@@ -362,7 +363,7 @@ const queueStreams = (newStreams, signal) => {
 
   // PHASE 2: When user taps a provider source card, open dedicated StreamList page for that provider
   const handleSourceTap = useCallback((source) => {
-    const streamType = item?.type || meta?.type || route.params?.type || 'movie';
+    const streamType = mediaType || item?.type || meta?.type || route.params?.type || 'movie';
     navigation.navigate('StreamList', {
       meta: {
         ...(typeof meta === 'object' ? meta : {}),
@@ -940,8 +941,6 @@ const queueStreams = (newStreams, signal) => {
                         return (
                           <AnimatedCard
                             key={`ep-container-${ep.episode}`}
-                            animation="slideUp"
-                            delay={Math.min(index * 45, 450)}
                             style={[
                               styles.episodeCard,
                               {
@@ -1020,9 +1019,8 @@ const queueStreams = (newStreams, signal) => {
                 </View>
               )}
 
-              {/* Big Play Button for Movies removed: inline sources are shown below */}
-
-              {mediaType !== 'series' && (
+              {/* Inline sources and streams for movies only (series streams are loaded on episode click) */}
+              {!isSeries && (
                 <InlineStreamList
                   meta={meta}
                   streams={streams}

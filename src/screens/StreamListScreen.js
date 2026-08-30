@@ -242,8 +242,6 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
       onPress={handlePress}
       onLongPress={handleLongPress}
       delayLongPress={2000}
-      animation="slideUp"
-      delay={index * 40}
     >
       <View style={styles.streamHeader}>
         <View style={[styles.playIconContainer, { backgroundColor: playIconBg }]}>
@@ -334,8 +332,6 @@ const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) =
         { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.28)', opacity: isLoading ? 0.6 : 1 },
       ]}
       onPress={() => onTap(source)}
-      animation="slideUp"
-      delay={index * 35}
     >
       <View style={styles.streamHeader}>
         <View style={[styles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
