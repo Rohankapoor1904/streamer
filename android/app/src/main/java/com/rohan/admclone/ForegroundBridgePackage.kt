@@ -7,7 +7,11 @@ import com.facebook.react.uimanager.ViewManager
 
 class ForegroundBridgePackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-    return listOf(ForegroundBridgeModule(reactContext))
+    return listOf(
+      ForegroundBridgeModule(reactContext),
+      VideoTrimmerModule(reactContext),
+      AppStorageModule(reactContext)
+    )
   }
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()

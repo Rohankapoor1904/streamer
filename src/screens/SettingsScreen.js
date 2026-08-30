@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, TextInput, KeyboardAvoidingView, Platform, Modal, ActivityIndicator } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, TextInput, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -144,21 +144,28 @@ export default function SettingsScreen() {
   const computeCacheSize = async () => {
     let total = 0;
     try {
-      // 1. Recursive FileSystem cache directory (expo-image, http cache, etc.)
-      const cacheDir = FileSystem.cacheDirectory;
-      if (cacheDir) {
-        total += await getDirectorySizeRecursive(cacheDir);
+      // 1. Check Native Android AppStorage module first for OS-level accuracy
+      if (Platform.OS === 'android' && NativeModules?.AppStorage?.getTotalStorageSize) {
+        try {
+          const nativeStorage = await NativeModules.AppStorage.getTotalStorageSize();
+          if (nativeStorage && typeof nativeStorage.totalBytes === 'number' && nativeStorage.totalBytes > 0) {
+            total = nativeStorage.totalBytes;
+          }
+        } catch (_) {}
       }
 
-      // 2. Document directory temporary streaming buffers
-      const docDir = FileSystem.documentDirectory;
-      if (docDir) {
-        const docEntries = await FileSystem.readDirectoryAsync(docDir).catch(() => []);
-        for (const name of docEntries) {
-          if (name.startsWith('tmp_') || name.startsWith('cache_') || name.endsWith('.tmp') || name.startsWith('hls_')) {
-            const entryUri = docDir.endsWith('/') ? `${docDir}${name}` : `${docDir}/${name}`;
-            total += await getDirectorySizeRecursive(entryUri);
-          }
+      // 2. If total is not populated by native module, calculate via FileSystem recursively
+      if (total === 0) {
+        // A. FileSystem cache directory (expo-image, http cache, etc.)
+        const cacheDir = FileSystem.cacheDirectory;
+        if (cacheDir) {
+          total += await getDirectorySizeRecursive(cacheDir);
+        }
+
+        // B. Document directory (all clips, downloaded files, and streaming temp buffers)
+        const docDir = FileSystem.documentDirectory;
+        if (docDir) {
+          total += await getDirectorySizeRecursive(docDir);
         }
       }
 
@@ -193,7 +200,20 @@ export default function SettingsScreen() {
 
   const clearCache = async () => {
     try {
-      // 1. Native image disk and memory caches
+      let freedBytes = 0;
+
+      // 1. Native AppStorage clean if available on Android
+      //    Returns { success, freedBytes } reflecting the true cleared size.
+      if (Platform.OS === 'android' && NativeModules?.AppStorage?.clearAppCache) {
+        try {
+          const clearResult = await NativeModules.AppStorage.clearAppCache(true);
+          if (clearResult && typeof clearResult.freedBytes === 'number') {
+            freedBytes += clearResult.freedBytes;
+          }
+        } catch (_) {}
+      }
+
+      // 2. Native image disk and memory caches
       try {
         if (Image && Image.clearDiskCache) {
           await Image.clearDiskCache();
@@ -203,7 +223,7 @@ export default function SettingsScreen() {
         }
       } catch (_) {}
 
-      // 2. Clear FileSystem.cacheDirectory
+      // 3. Clear FileSystem.cacheDirectory
       const cacheDir = FileSystem.cacheDirectory;
       if (cacheDir) {
         const entries = await FileSystem.readDirectoryAsync(cacheDir).catch(() => []);
@@ -215,13 +235,19 @@ export default function SettingsScreen() {
         }));
       }
 
-      // 3. Clear temporary files in document directory
+      // 4. Clear temporary files and clips in document directory
       const docDir = FileSystem.documentDirectory;
       if (docDir) {
         const docEntries = await FileSystem.readDirectoryAsync(docDir).catch(() => []);
         await Promise.all(
           docEntries
-            .filter((name) => name.startsWith('tmp_') || name.startsWith('cache_') || name.endsWith('.tmp') || name.startsWith('hls_'))
+            .filter((name) => 
+              name.startsWith('tmp_') || 
+              name.startsWith('cache_') || 
+              name.endsWith('.tmp') || 
+              name.startsWith('hls_') ||
+              name === 'clips'
+            )
             .map(async (name) => {
               try {
                 const entryUri = docDir.endsWith('/') ? `${docDir}${name}` : `${docDir}/${name}`;
@@ -231,7 +257,7 @@ export default function SettingsScreen() {
         );
       }
 
-      // 4. Torrent gateway cache
+      // 5. Torrent gateway cache
       try {
         const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
         let targetHost = '127.0.0.1';
@@ -246,7 +272,12 @@ export default function SettingsScreen() {
       } catch (_) {}
 
       await computeCacheSize();
-      Alert.alert('Done', 'App cache cleared.');
+      Alert.alert(
+        'Done',
+        freedBytes > 0
+          ? `Cleared ${formatBytes(freedBytes)} of app cache and temporary media.`
+          : 'App cache and temporary media cleared.'
+      );
     } catch (err) {
       Alert.alert('Error', 'Failed to clear cache.');
     }

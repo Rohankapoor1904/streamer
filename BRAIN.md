@@ -208,6 +208,19 @@ npm run type-check  # Run compiler diagnostics check
   * **Fix**: `DownloadContext.js` line 1944 — replaced `saveDownloads(next)` with direct `AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next))` call inside the `setDownloads` callback. Using `saveData()` was also not viable since it captures stale closure state.
   * **Verification**: `Gradle assembleRelease` (`BUILD SUCCESSFUL in 1m 1s`, bundle 3166.32 KB), APK installed via ADB (`Success`).
   * **Files changed**: `src/context/DownloadContext.js` (line 1944)
+- **v1.0.26 — Kotlin Compile Error Fix, VideoTrimmer MediaMuxer Crash & Full Movie Download Fix**:
+  * **Root Cause 1**: `MediaMuxer.OutputFormat.MPEG_4` was referenced instead of `MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4` in `VideoTrimmerModule.kt`, causing `:app:compileDebugKotlin` to fail with `Unresolved reference 'MPEG_4'`.
+  * **Fix 1**: Updated `VideoTrimmerModule.kt` line 162 to use `MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4`.
+  * **Root Cause 2**: `MediaMuxer` (MP4) cannot mux non-supported codecs like AC-3, E-AC-3, or MP3. Passing these codecs to `muxer.addTrack()` crashed the muxer with `IllegalArgumentException` (no message -> "unknown error"). Also, the 256KB buffer fallback was too small for 4K I-frames.
+  * **Fix 2**: Restricted `isMuxableAudio()` to only allow natively supported MP4 codecs (AAC, Opus, AMR). Unsupported audio now safely results in silent clips rather than crashing. Increased fallback buffer size to 5MB. Added robust `e.toString()` fallback for native exceptions.
+  * **Root Cause 3**: The native `VideoTrimmer` performed two passes on HTTP torrent streams (one for video, one for audio). The backward seek between passes thrashed the `MediaExtractor` cache and forced the torrent engine to re-download the entire movie from the beginning, consuming massive bandwidth.
+  * **Fix 3**: Rewrote the core `remuxClip` loop in `VideoTrimmerModule.kt` to use a **single-pass multiplexed read**. Both tracks are selected before extraction, and `extractor.sampleTrackIndex` dynamically routes frames to the correct muxer track in one forward pass. This completely eliminates backward seek thrashing on HTTP streams.
+  * **Verification**: `.\gradlew.bat compileDebugKotlin` (`BUILD SUCCESSFUL in 38s`), `npm test` (13 suites, 214 tests passing).
+- **v1.0.25 Release — Native Video Trimmer with Keyframe Seeking & Accurate App Storage Calculation**:
+  * **Fixes & Enhancements**:
+    1. **Native Video Trimming with MediaExtractor & MediaMuxer**: Created `VideoTrimmerModule.kt` implementing Android `MediaExtractor` and `MediaMuxer` with `SEEK_TO_PREVIOUS_SYNC` keyframe alignment, timestamp rebasing ($PTS - PTS_0 \ge 0$), strictly monotonic sample timestamp enforcement, and audio/video track synchronization. Output MP4 contains fresh `moov`/`mvhd` atoms matching exact trimmed duration, fixing the full movie duration bug and eliminating the 2-3s blank screen playback bug.
+    2. **Accurate OS-Level Storage Calculation & Safe Deletion**: Created `AppStorageModule.kt` to recursively compute app storage across `cacheDir`, `codeCacheDir`, `externalCacheDirs`, `filesDir`, `noBackupFilesDir`, and custom `clips` media folders. Updated `SettingsScreen.js` `computeCacheSize` and `clearCache` to reflect the complete app footprint and safely purge temporary chunks and clips.
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (13 test suites, 214 tests passing).
 - **v1.0.24 Release — "Something went wrong" Fix & Cache Calculation**:
 
   * **Fixes**:

@@ -58,6 +58,22 @@ jest.mock('expo-brightness', () => ({
 jest.mock('expo-file-system', () => ({
   getInfoAsync: jest.fn(),
   documentDirectory: '/mock/documents/',
+  cacheDirectory: '/mock/cache/',
+  readDirectoryAsync: jest.fn(() => Promise.resolve([])),
+  deleteAsync: jest.fn(() => Promise.resolve()),
+  StorageAccessFramework: {
+    requestDirectoryPermissionsAsync: jest.fn(),
+  },
+}));
+
+jest.mock('expo-file-system/legacy', () => ({
+  getInfoAsync: jest.fn(),
+  documentDirectory: '/mock/documents/',
+  cacheDirectory: '/mock/cache/',
+  readDirectoryAsync: jest.fn(() => Promise.resolve([])),
+  deleteAsync: jest.fn(() => Promise.resolve()),
+  makeDirectoryAsync: jest.fn(() => Promise.resolve()),
+  createDownloadResumable: jest.fn(),
   StorageAccessFramework: {
     requestDirectoryPermissionsAsync: jest.fn(),
   },

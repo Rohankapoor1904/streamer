@@ -2528,11 +2528,12 @@ export default function PlayerScreen() {
     })();
 
     // Compose libVLC options for the active stream, injecting its Referer/User-Agent.
-    const vlcInitOptions = buildVlcInitOptions(activeHeaders);
+    const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
+    const vlcInitOptions = isNetworkStream ? buildVlcInitOptions(activeHeaders) : [];
 
     return (
         <View style={styles.container}>
-            {/* Video surface â€” style changes based on contentFit */}
+            {/* Video surface — style changes based on contentFit */}
             <View style={[
                 styles.videoWrap,
                 contentFit === 'cover' && styles.videoWrapCover,
@@ -2543,10 +2544,7 @@ export default function PlayerScreen() {
                         key={audioUrl + '::' + retryKey}
                         source={{
                             uri: audioUrl,
-                            // isNetwork:true â†’ LibVLC uses Uri constructor (required for HTTP streams).
-                            // Without this the native layer falls back to the file-path Media constructor
-                            // which silently fails on all http/https URLs.
-                            isNetwork: true,
+                            isNetwork: isNetworkStream,
                             initType: 2,
                             initOptions: vlcInitOptions,
                         }}

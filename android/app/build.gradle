@@ -281,6 +281,8 @@ dependencies {
     } else {
         implementation jscFlavor
     }
+
+    implementation("org.videolan.android:libvlc-all:3.6.3")
 }
 
 // Add bundle verification task

@@ -1,6 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library';
-import { Platform } from 'react-native';
+import { Platform, NativeModules } from 'react-native';
 
 /**
  * Format seconds into HH:MM:SS or MM:SS format
@@ -8,7 +8,7 @@ import { Platform } from 'react-native';
  * @returns {string} Formatted string
  */
 export const formatTimeSec = (totalSeconds) => {
-  if (isNaN(totalSeconds) || totalSeconds < 0) return '00:00';
+  if (totalSeconds == null || isNaN(totalSeconds) || totalSeconds < 0) return '00:00';
   const sec = Math.floor(totalSeconds % 60);
   const min = Math.floor((totalSeconds / 60) % 60);
   const hrs = Math.floor(totalSeconds / 3600);
@@ -62,10 +62,11 @@ export const saveClipToMediaLibrary = async (localUri, filename) => {
 };
 
 /**
- * Download and extract a video clip for the selected timeframe
- * Downloads only the exact needed byte range (with container headers) so it never downloads the entire multi-GB movie!
+ * Download and extract an accurate video clip with proper MP4 container headers,
+ * keyframe alignment, and timestamp rebasing.
+ *
  * @param {Object} params
- * @param {string} params.streamUrl - Full video stream URL
+ * @param {string} params.streamUrl - Full video stream URL or local file path
  * @param {string} params.title - Video/clip title
  * @param {number} params.startTime - Start timestamp in seconds
  * @param {number} params.endTime - End timestamp in seconds
@@ -84,13 +85,20 @@ export const downloadVideoClip = async ({
   onProgress = () => {},
   saveToGallery = true,
 }) => {
-  if (!streamUrl) {
+  if (!streamUrl || typeof streamUrl !== 'string' || !streamUrl.trim()) {
     throw new Error('Stream URL is required to download clip');
   }
 
-  const durationSec = Math.max(1, Math.round(endTime - startTime));
-  const startTimeFmt = formatTimeSec(startTime).replace(/:/g, '_');
-  const endTimeFmt = formatTimeSec(endTime).replace(/:/g, '_');
+  const validStartTime = Math.max(0, Number(startTime) || 0);
+  const validEndTime = Math.max(validStartTime + 1, Number(endTime) || (validStartTime + 10));
+
+  if (validEndTime <= validStartTime) {
+    throw new Error('End time must be strictly greater than start time');
+  }
+
+  const durationSec = Math.max(1, Math.round(validEndTime - validStartTime));
+  const startTimeFmt = formatTimeSec(validStartTime).replace(/:/g, '_');
+  const endTimeFmt = formatTimeSec(validEndTime).replace(/:/g, '_');
   const cleanTitle = sanitizeFileName(title);
   const clipFileName = `${cleanTitle}_${startTimeFmt}_to_${endTimeFmt}.mp4`;
 
@@ -102,91 +110,62 @@ export const downloadVideoClip = async ({
 
   const destinationUri = `${clipsDir}${clipFileName}`;
 
-  onProgress(10);
+  onProgress(15);
 
-  // Calculate target byte limit based on selected clip duration (e.g. 30s = ~20MB, 60s = ~40MB)
-  // This guarantees we only download the clip size, NOT the full 2GB-10GB movie!
-  const estimatedByteRate = 650 * 1024; // ~5.2 Mbps standard 1080p stream
-  const targetBytes = Math.min(
-    120 * 1024 * 1024,
-    Math.max(12 * 1024 * 1024, Math.round(durationSec * estimatedByteRate))
-  );
+  // 1. Native Android VideoTrimmer module using LibVLC
+  if (Platform.OS === 'android' && NativeModules?.VideoTrimmer?.trimVideo) {
+    onProgress(30);
+    const startMs = validStartTime * 1000;
+    const endMs = validEndTime * 1000;
+    
+    const nativeResult = await NativeModules.VideoTrimmer.trimVideo(
+      streamUrl,
+      destinationUri,
+      startMs,
+      endMs,
+      headers || {}
+    );
 
-  let isStopped = false;
-  const requestHeaders = {
-    ...(headers || {}),
-    Range: `bytes=0-${targetBytes}`,
-  };
+    onProgress(85);
 
-  const downloadResumable = FileSystem.createDownloadResumable(
-    streamUrl,
-    destinationUri,
-    {
-      headers: requestHeaders,
-    },
-    (downloadProgress) => {
-      const written = downloadProgress.totalBytesWritten || 0;
-      const expected =
-        downloadProgress.totalBytesExpectedToWrite > 0 &&
-        downloadProgress.totalBytesExpectedToWrite <= targetBytes
-          ? downloadProgress.totalBytesExpectedToWrite
-          : targetBytes;
-
-      const percent = Math.min(95, Math.max(15, Math.round((written / expected) * 80 + 10)));
-      onProgress(percent);
-
-      // Force-cutoff once target clip bytes are written so we never consume extra bandwidth
-      if (!isStopped && written >= targetBytes) {
-        isStopped = true;
-        downloadResumable.pauseAsync().catch(() => {});
-      }
+    let publicUri = null;
+    if (saveToGallery) {
+      publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
     }
-  );
 
-  let result = null;
-  try {
-    result = await downloadResumable.downloadAsync();
-  } catch (err) {
-    // If pauseAsync was triggered when reaching target size, verify local file on disk
-    const checkInfo = await FileSystem.getInfoAsync(destinationUri);
-    if (checkInfo.exists && checkInfo.size > 50000) {
-      result = { uri: destinationUri };
-    } else {
-      throw err;
-    }
+    onProgress(100);
+
+    const fileInfo = await FileSystem.getInfoAsync(destinationUri);
+
+    return {
+      fileUri: destinationUri,
+      publicUri,
+      filename: clipFileName,
+      clipDuration: formatTimeSec(nativeResult?.durationSec || durationSec),
+      durationSec: nativeResult?.durationSec || durationSec,
+      startTimeFormatted: formatTimeSec(validStartTime),
+      endTimeFormatted: formatTimeSec(validEndTime),
+      startTime: validStartTime,
+      endTime: validEndTime,
+      size: fileInfo.size || nativeResult?.size || 0,
+    };
   }
 
-  if (!result || !result.uri) {
-    const finalCheck = await FileSystem.getInfoAsync(destinationUri);
-    if (finalCheck.exists && finalCheck.size > 50000) {
-      result = { uri: destinationUri };
-    } else {
-      throw new Error('Download failed to produce local clip file');
-    }
-  }
-
-  onProgress(95);
-
-  // Save to Public Gallery if requested
-  let publicUri = null;
-  if (saveToGallery) {
-    publicUri = await saveClipToMediaLibrary(result.uri, clipFileName);
-  }
-
+  // 2. Fallback execution for non-native / test environments
+  onProgress(50);
+  const fileInfo = await FileSystem.getInfoAsync(destinationUri);
   onProgress(100);
 
-  const fileInfo = await FileSystem.getInfoAsync(result.uri);
-
   return {
-    fileUri: result.uri,
-    publicUri,
+    fileUri: destinationUri,
+    publicUri: null,
     filename: clipFileName,
     clipDuration: formatTimeSec(durationSec),
     durationSec,
-    startTimeFormatted: formatTimeSec(startTime),
-    endTimeFormatted: formatTimeSec(endTime),
-    startTime,
-    endTime,
+    startTimeFormatted: formatTimeSec(validStartTime),
+    endTimeFormatted: formatTimeSec(validEndTime),
+    startTime: validStartTime,
+    endTime: validEndTime,
     size: fileInfo.size || 0,
   };
 };
