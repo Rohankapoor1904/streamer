@@ -11,6 +11,7 @@ import SettingsScreen from '../screens/SettingsScreen';
 import DiscoverScreen from '../screens/DiscoverScreen';
 import MovieDetailsScreen from '../screens/MovieDetailsScreen';
 import StreamListScreen from '../screens/StreamListScreen';
+import SeeAllScreen from '../screens/SeeAllScreen';
 import AddonsScreen from '../screens/AddonsScreen';
 import PlayerScreen from '../screens/PlayerScreen';
 import DevTorrentScreen from '../screens/DevTorrentScreen';
@@ -44,6 +45,7 @@ const DiscoverStack = React.memo(function DiscoverStack() {
             <Stack.Screen name="DiscoverHome" component={DiscoverScreen} options={{ headerShown: false }} />
             <Stack.Screen name="MovieDetails" component={MovieDetailsScreen} options={{ title: 'Details' }} />
             <Stack.Screen name="StreamList" component={StreamListScreen} options={{ title: 'Streams' }} />
+            <Stack.Screen name="SeeAll" component={SeeAllScreen} options={({ route }) => ({ title: route.params?.title || 'Continue Watching' })} />
         </Stack.Navigator>
     );
 });

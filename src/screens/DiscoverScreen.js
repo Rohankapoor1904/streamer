@@ -784,7 +784,7 @@ const DiscoverScreen = ({ navigation }) => {
                                     <View style={{ marginTop: 12, marginBottom: 16 }}>
                                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                                             <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>Continue Watching</Text>
-                                            <TouchableOpacity onPress={() => { /* TODO: navigate to See All */ }}>
+                                            <TouchableOpacity onPress={() => navigation.navigate('SeeAll', { title: 'Continue Watching' })}>
                                                 <Text style={{ color: theme.colors.primary, fontWeight: '700', fontSize: 13 }}>SEE ALL ›</Text>
                                             </TouchableOpacity>
                                         </View>
