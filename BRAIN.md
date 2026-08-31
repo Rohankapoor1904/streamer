@@ -700,8 +700,17 @@ npm run type-check  # Run compiler diagnostics check
     5. `fix/extension-manager-sandbox-security-16145253737572702532` (`src/utils/ExtensionManager.js`, `__tests__/unit/extensionManagerSandbox.test.js`): Secure sandbox evaluation context in `evaluateModule` shadowing dangerous host globals.
     6. `feat/see-all-continue-watching-14351269491082765112` (`src/screens/SeeAllScreen.js`, `src/navigation/AppNavigator.js`, `src/screens/DiscoverScreen.js`, `__tests__/unit/SeeAllScreen.test.js`, `__tests__/setup.js`): Added "See All" screen and navigation for Continue Watching.
     7. `jules-14164926850964408028-eff0a31b` (`VideoTrimmerModule.kt`, `InlineStreamList.js`, `MovieDetailsScreen.js`, `PlayerScreen.js`, `ExtensionManager.js`): App UI/UX polish, provider stream extraction alignment with Vega, video trimmer audio/freeze & player desync fixes.
-  * **VERIFICATION RESULTS**:
-    * **TypeScript / Type Check**: `npm run type-check` — 0 errors.
-    * **Unit Tests**: `npm test` — 19 test suites passed, 245 tests passed (100% pass).
-    * **Android Native Compilation**: `cd android && .\gradlew.bat compileDebugKotlin` — `BUILD SUCCESSFUL in 1m 24s`.
+- **v1.0.29 — Video Trimmer Monotonic PTS Fix & Runaway Download Guard (Session 58 - 2026-08-31)**:
+  * **ROOT CAUSE**:
+    1. In `VideoTrimmerModule.kt`, video frames with B-frames produced non-monotonic timestamps (`outTs < lastVideoTsUs`). The video timestamp condition used `==` instead of `<=`, passing lower timestamps to Android's native `MediaMuxer`.
+    2. Android's C++ `MediaMuxer` rejected backwards timestamps with `writeSampleData returned an error` and entered an internal native error state.
+    3. In the exception handler, calling `continue` skipped updating `lastVideoTsUs` and skipped progress emits, freezing the UI at 12% ("Cutting clip…") while `extractor.advance()` continuously downloaded the rest of the stream over HTTP/torrent in an endless loop.
+  * **FIX[1] — Strict Monotonic Presentation Timestamps**: Enforced strictly increasing PTS (`if (lastVideoTsUs >= 0 && outTs <= lastVideoTsUs) { outTs = lastVideoTsUs + 1 }`) for both video and audio tracks.
+  * **FIX[2] — Runaway Download Ceiling Guard**: Added strict sample ceiling (`maxAllowedSamples`) and byte ceiling (`maxAllowedBytes`) calibrated to the requested clip duration, and capped consecutive write errors to 3, immediately releasing the `MediaExtractor` and closing HTTP streaming sockets on errors.
+  * **FIX[3] — User-Friendly Alert & Progress Reset**: Cleaned up error alerts in [VideoTrimModal.js](file:///d:/rohan/adm/streamer/src/components/VideoTrimModal.js).
+  * **VERIFICATION**:
+    - `npm run type-check`: Passed with 0 errors.
+    - `npm test`: 19 suites passed, 245 tests passed.
+    - `build_release.ps1`: `BUILD SUCCESSFUL in 1m 17s`.
+    - Installed `app-arm64-v8a-release.apk` (v1.0.29) on connected device `realme GT 6T (c35974e7)` via ADB (`Performing Streamed Install -> Success`).
 
