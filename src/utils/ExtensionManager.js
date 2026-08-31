@@ -1230,6 +1230,10 @@ class ExtensionManager {
    *   the script's internal getBaseUrl() resolves domains without a network round-trip.
    */
   evaluateModule(code, providerGlobal = {}) {
+    if (typeof code !== 'string' || !code.trim()) {
+      throw new Error('[ExtensionManager] Invalid module code provided for evaluation');
+    }
+
     try {
       let patchedCode = code;
 
@@ -1251,6 +1255,82 @@ class ExtensionManager {
       const moduleObj = { exports: {} };
       const result = {};
 
+      // Create isolated sandboxGlobal context to isolate host runtime state
+      const sandboxGlobal = Object.create(null);
+      Object.assign(sandboxGlobal, {
+        console,
+        atob: jsAtob,
+        btoa: jsBtoa,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        parseInt,
+        parseFloat,
+        isNaN,
+        isFinite,
+        encodeURIComponent,
+        decodeURIComponent,
+        encodeURI,
+        decodeURI,
+        Object,
+        Array,
+        String,
+        Number,
+        Boolean,
+        RegExp,
+        Date,
+        Math,
+        JSON,
+        Error,
+        TypeError,
+        RangeError,
+        SyntaxError,
+        Promise,
+        Map,
+        Set,
+        WeakMap,
+        WeakSet,
+        Symbol,
+        Reflect,
+        Proxy,
+        ArrayBuffer,
+        Uint8Array,
+        Int32Array,
+        Float64Array,
+      });
+
+      if (providerGlobal && typeof providerGlobal === 'object') {
+        Object.assign(sandboxGlobal, providerGlobal);
+      }
+
+      // Circular self/global references within sandbox
+      sandboxGlobal.global = sandboxGlobal;
+      sandboxGlobal.globalThis = sandboxGlobal;
+      sandboxGlobal.self = sandboxGlobal;
+      sandboxGlobal.window = sandboxGlobal;
+
+      // Shadow dangerous host globals to prevent scope escape to native modules or runtime storage
+      const shadowedGlobals = [
+        'process',
+        'NativeModules',
+        'AsyncStorage',
+        'document',
+        'location',
+        'XMLHttpRequest',
+        'WebSocket',
+        'Worker',
+        'importScripts',
+        'React',
+        'ReactNative',
+        'expo',
+        'globalThis',
+      ];
+
+      const shadowedValues = shadowedGlobals.map((key) =>
+        key === 'globalThis' ? sandboxGlobal : undefined
+      );
+
       const evalFunc = new Function(
         'module',
         'exports',
@@ -1269,6 +1349,7 @@ class ExtensionManager {
         'crypto',
         'cheerio',
         'axios',
+        ...shadowedGlobals,
         finalCode + (exportsVarName
           ? '\ntry { result.value = (typeof ' + exportsVarName + ' !== \'undefined\' && Object.keys(' + exportsVarName + ').length > 0) ? ' + exportsVarName + ' : module.exports; } catch(_){ result.value = module.exports; }'
           : '\nresult.value = Object.keys(module.exports).length > 0 ? module.exports : exports;')
@@ -1624,7 +1705,7 @@ class ExtensionManager {
         jsBtoa,
         customFetch,
         result,
-        global,
+        sandboxGlobal,
         providerGlobal,
         providerCtx,
         awaiter,
@@ -1632,7 +1713,8 @@ class ExtensionManager {
         providerCtx.Crypto,
         providerCtx.Crypto,
         safeCheerio,
-        providerCtx.axios
+        providerCtx.axios,
+        ...shadowedValues
       );
 
 
