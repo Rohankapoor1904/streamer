@@ -714,3 +714,40 @@ npm run type-check  # Run compiler diagnostics check
     - `build_release.ps1`: `BUILD SUCCESSFUL in 1m 17s`.
     - Installed `app-arm64-v8a-release.apk` (v1.0.29) on connected device `realme GT 6T (c35974e7)` via ADB (`Performing Streamed Install -> Success`).
 
+- **v1.0.30 — LibVLC Player-Direct Clip Recording & Remote Seeking Protection (Session 59 - 2026-08-31)**:
+  * **ROOT CAUSE OF BLACK / EMPTY METADATA / NO-AUDIO CLIPS**:
+    1. **Audio Decoders Omitted by AOSP/Qualcomm**: DDP 5.1 Atmos (`audio/eac3`) audio streams in modern web-DL/torrent MKV files (`MULTi.DDP5.1.Atmos.H.265`) cannot be decoded by Android's native `MediaCodec` or `MediaExtractor` due to missing OS-level Dolby licenses. Android's native Matroska parser completely drops the audio track (`trackCount = 1`, video only).
+    2. **Remote MKV Seeking Failure in MediaExtractor**: On large remote network streams (Cloudflare R2 / S3 / BitTorrent), `MediaExtractor.seekTo(startUs)` silently fails because container seek tables (MKV `Cues`) reside at the end of multi-gigabyte files. `extractor.sampleTime` remains pinned at `0L`, capturing the first 2 minutes of the movie (the opening black screen/production logos) up to the 200MB safety ceiling.
+    3. **Missing HEVC Codec Parameter Sets**: Remote `MediaExtractor` returned empty `csd-0` buffers for 4K HEVC (`pos=0 lim=0 cap=0`), resulting in MP4 containers lacking SPS/PPS/VPS header boxes, rendering the clip unplayable (0:0 duration, black screen, no gallery thumbnail).
+  * **FIX[1] — LibVLC Direct Stream Recording Engine**: Integrated `VLCPlayer`'s native LibVLC recording engine (`mMediaPlayer.record(clipsDir)`) into `PlayerScreen.js`. Since LibVLC decodes HEVC 4K, 10-bit HDR, and Dolby Atmos/DDP 5.1 natively with FFmpeg, recordings from the player capture 100% crystal-clear video, full multi-channel audio, correct timestamps, and complete MP4 metadata directly into the phone's Gallery ("Streamer" album).
+  * **FIX[2] — 1-Tap `[● Record]` Button & Scene Recording**: Added a live `[● Record]` / `[● REC 00:08 (Stop)]` toggle button to the player's bottom controls and a floating pulsating recording HUD. In `VideoTrimModal.js`, added a dedicated `[● Record Scene (Full Audio & 4K)]` action that seeks to the selected start time, records through to the end time, and automatically stops and saves to the gallery.
+  * **FIX[3] — Remote Seeking Guard in VideoTrimmerModule.kt**: Added strict validation in `VideoTrimmerModule.kt`: if `startUs > 15s` but `extractor.sampleTime < 2s`, it immediately aborts with a clear, user-friendly prompt to use player recording instead of silently downloading 200MB of black screen.
+  * **VERIFICATION**:
+    - `npm run type-check`: Zero compiler errors (`tsc --noEmit` passed).
+    - `npm test`: All 19 test suites passed, 245 tests passed.
+    - Native build: Gradle compile & release packaging succeeded (`BUILD SUCCESSFUL in 1m 27s`).
+    - Device deployment: Installed `app-arm64-v8a-release.apk` (v1.0.30) on physical test device `realme GT 6T (c35974e7)` via ADB (`Performing Streamed Install -> Success`).
+
+- **v1.0.31 — Robust HTTP MediaDataSource Seeking & HEVC csd-0 Parameter Set Extraction (Session 60 - 2026-08-31)**:
+  * **USER DIRECTIVE**:
+    - Explicitly requested removing separate recording UI/buttons and directly hardening the core Trim function ("muje record function nahi chahiye trim function ko hi robust karo and enhanced karo").
+  * **ROOT CAUSE**:
+    1. Android's native `NuCachedSource2` treats HTTP/HTTPS URLs passed to `MediaExtractor.setDataSource(url)` as non-seekable streaming sources, refusing to load Matroska `Cues` tables located at the end of remote 15GB MKV files. This locked `extractor.sampleTime` at `0L` when seeking into remote streams.
+    2. Android's `MediaExtractor` returned empty `csd-0` buffers for HEVC video (`capacity=0`), causing `MediaMuxer` to generate MP4 files missing VPS, SPS, and PPS headers in the `hvcC` box, resulting in black, unplayable videos with 0:0 duration in phone galleries.
+  * **FIX[1] — Random-Access `HttpMediaDataSource` with 2MB Sliding Cache**:
+    - Implemented a custom `android.media.MediaDataSource` using standard HTTP Range requests (`bytes=$pos-$end`) with a 2MB read-ahead memory cache.
+    - Exposes the full file size via `getSize()`, allowing Android's `MatroskaExtractor` to seek randomly to the end of the file, read EBML `Cues`, and perform instantaneous seeking directly to the requested `startMs` (e.g. 43:49) over HTTP.
+  * **FIX[2] — On-the-Fly HEVC `csd-0` Parameter Set Extraction**:
+    - Created `extractHevcCsd0(buffer, size)` in `VideoTrimmerModule.kt` to inspect the keyframe at the seek point, extract VPS (type 32), SPS (type 33), and PPS (type 34) NAL units, format them with Annex-B start codes, and inject them into `videoFormat` before initializing `MediaMuxer`.
+    - Guarantees the output MP4 container contains standard `hvcC` header boxes with complete video dimensions, profile, and duration for flawless playback and thumbnail generation in Gallery.
+  * **FIX[3] — Reverted Separate Recording UI**:
+    - Removed `[● Record]` button from `PlayerScreen.js` and `VideoTrimModal.js`, restoring the unified single "Download Clip" action.
+  * **VERIFICATION**:
+    - `npm run type-check`: Passed with 0 errors.
+    - `npm test`: 19 suites passed, 245 tests passed.
+    - Kotlin Compilation: `gradlew compileDebugKotlin` BUILD SUCCESSFUL in 29s.
+    - Release Build: `build_release.ps1` BUILD SUCCESSFUL in 1m 16s.
+    - Device Deployment: Installed `app-arm64-v8a-release.apk` on physical device `realme GT 6T (c35974e7)` via ADB (`Performing Streamed Install -> Success`).
+
+
+

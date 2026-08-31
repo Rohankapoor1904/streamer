@@ -67,6 +67,8 @@ import { Image } from 'expo-image';
 import * as DocumentPicker from 'expo-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import * as FileSystem from 'expo-file-system';
+import { saveClipToMediaLibrary, sanitizeFileName, formatTimeSec } from '../utils/videoClipService';
 import VideoTrimModal from '../components/VideoTrimModal';
 
 // --- VLC Player ----------------------------------------------------------------
@@ -497,6 +499,7 @@ export default function PlayerScreen() {
         trimActiveRef.current = Boolean(active);
         setTrimActive(Boolean(active));
     }, []);
+
     const [selectedStreamIndex, setSelectedStreamIndex] = useState(0);
     const hasResumedPastIntro = Boolean(startTime && Number(startTime) > 10);
     const [introSkipped, setIntroSkipped] = useState(hasResumedPastIntro);
