@@ -110,6 +110,18 @@ jest.mock('expo-clipboard', () => ({
   setStringAsync: jest.fn(),
 }));
 
+jest.mock('expo-image', () => ({
+  Image: 'Image',
+}));
+
+jest.mock('@shopify/flash-list', () => {
+  const React = require('react');
+  const { FlatList } = require('react-native');
+  return {
+    FlashList: (props) => React.createElement(FlatList, props),
+  };
+});
+
 jest.mock('nodejs-mobile-react-native', () => ({
   start: jest.fn(),
   channel: {
@@ -132,7 +144,14 @@ jest.mock('@react-navigation/native', () => {
     useRoute: () => ({
       params: {},
     }),
-    useFocusEffect: jest.fn(),
+    useFocusEffect: (cb) => {
+      const React = require('react');
+      React.useEffect(() => {
+        if (typeof cb === 'function') {
+          cb();
+        }
+      }, []);
+    },
   };
 });
 
