@@ -156,33 +156,75 @@ export const exportLogsAsText = async () => {
   }
 };
 
+let customCrashReporter = null;
+
 /**
- * Crash reporting hook - can be integrated with Sentry, Crashlytics, etc.
- * This is a placeholder for future crash reporting integration.
+ * Register a custom crash reporter function.
+ * @param {Function|null} reporter - Function taking (error, context) or null to reset.
+ */
+export const setCrashReporter = (reporter) => {
+  customCrashReporter = typeof reporter === 'function' ? reporter : null;
+};
+
+/**
+ * Get the currently registered custom crash reporter function.
+ * @returns {Function|null}
+ */
+export const getCrashReporter = () => customCrashReporter;
+
+/**
+ * Crash reporting hook - integrates with Sentry, Crashlytics, or a registered custom reporter.
+ * Reports errors to persistent storage and crash reporting service in production.
  * 
- * To integrate:
- * 1. Install crash reporting SDK (e.g., @sentry/react-native)
- * 2. Initialize in App.js with DSN
- * 3. Uncomment and implement the reporting logic below
- * 4. Configure for production builds only
- * 
- * @param {Error} error - Error object to report
+ * @param {Error|string} error - Error object or error message to report
  * @param {Object} context - Additional context for the error
  */
 export const reportCrash = async (error, context = {}) => {
-  // Log to persistent storage
-  await logError(error.message, {
-    stack: error.stack,
-    ...context,
-  });
-  
-  // TODO: Integrate with crash reporting service
-  // Example for Sentry:
-  // if (__DEV__) return; // Only report in production
-  // Sentry.captureException(error, { extra: context });
-  
-  // Example for Crashlytics:
-  // if (__DEV__) return; // Only report in production
-  // crashlytics().recordError(error);
-  // crashlytics().log(JSON.stringify(context));
+  try {
+    const errObj = error instanceof Error ? error : new Error(error ? String(error) : 'Unknown Error');
+
+    // Log to persistent storage first
+    await logError(errObj.message, {
+      stack: errObj.stack,
+      ...context,
+    });
+
+    // Only report to crash services in production mode
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      return;
+    }
+
+    // 1. Custom registered crash reporter
+    if (typeof customCrashReporter === 'function') {
+      await customCrashReporter(errObj, context);
+      return;
+    }
+
+    // 2. Sentry integration (global.Sentry or window.Sentry)
+    const sentryObj = typeof global !== 'undefined' && global.Sentry
+      ? global.Sentry
+      : (typeof window !== 'undefined' && window.Sentry ? window.Sentry : null);
+    if (sentryObj && typeof sentryObj.captureException === 'function') {
+      sentryObj.captureException(errObj, { extra: context });
+      return;
+    }
+
+    // 3. Crashlytics integration (global.crashlytics or window.crashlytics)
+    const crashlyticsFn = typeof global !== 'undefined' && global.crashlytics
+      ? global.crashlytics
+      : (typeof window !== 'undefined' && window.crashlytics ? window.crashlytics : null);
+    if (typeof crashlyticsFn === 'function') {
+      const instance = crashlyticsFn();
+      if (instance) {
+        if (typeof instance.log === 'function') {
+          instance.log(JSON.stringify(context));
+        }
+        if (typeof instance.recordError === 'function') {
+          instance.recordError(errObj);
+        }
+      }
+    }
+  } catch (reportingError) {
+    console.error('Failed to report crash:', reportingError);
+  }
 };
