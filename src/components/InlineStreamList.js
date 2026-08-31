@@ -181,10 +181,12 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
             <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.addonName}</Text>
           </View>
         )}
-        <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-          <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
-          <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size || '?'}</Text>
-        </View>
+        {stream.size ? (
+          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
+            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size}</Text>
+          </View>
+        ) : null}
         {seederLabel && (
           <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
             <Ionicons name="people-outline" size={11} color={theme.colors.textSecondary} />
