@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { logError } from '../utils/logger';
+import { reportCrash } from '../utils/logger';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -29,10 +29,8 @@ class ErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
-    // Fire-and-forget log to AsyncStorage.
-    logError('[ErrorBoundary] Caught error', {
-      error: error?.message || String(error),
-      stack: error?.stack,
+    // Report crash to persistent storage and crash reporting service.
+    reportCrash(error, {
       componentStack: errorInfo?.componentStack,
     }).catch(() => {});
 
