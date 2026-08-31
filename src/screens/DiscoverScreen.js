@@ -429,7 +429,7 @@ const DiscoverScreen = ({ navigation }) => {
         if (!featuredItem || query.trim() || (activeGenre !== 'Default' && activeGenre !== 'Popular')) return null;
 
         return (
-            <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder, borderWidth: 1 }]}>
+            <View style={[styles.heroBanner, { borderColor: 'rgba(255,255,255,0.12)', borderWidth: 1 }]}>
                 {/* Dark skeleton shown while hero image is downloading */}
                 <View style={[styles.heroImage, styles.heroImageSkeleton, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
                     <Ionicons name="film-outline" size={48} color={theme.colors.textTertiary} />
@@ -444,8 +444,15 @@ const DiscoverScreen = ({ navigation }) => {
                         onError={() => setHeroImgError(true)}
                     />
                 )}
+                {/* Top Soft Vignette Gradient */}
                 <LinearGradient
-                    colors={theme.colors.heroGradient}
+                    colors={['rgba(7,9,14,0.7)', 'transparent']}
+                    style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 70 }}
+                />
+                {/* Bottom Rich Gradient Blend */}
+                <LinearGradient
+                    colors={['transparent', 'rgba(7,9,14,0.5)', 'rgba(7,9,14,0.96)']}
+                    locations={[0, 0.45, 1]}
                     style={styles.heroGradient}
                 />
                 <View style={styles.heroContent}>
@@ -1049,15 +1056,15 @@ const styles = StyleSheet.create({
     // Hero Banner
     heroBanner: {
         width: '100%',
-        height: 280,
+        height: 310,
         borderRadius: 24,
         overflow: 'hidden',
         marginBottom: 20,
-        elevation: 10,
+        elevation: 12,
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.35,
-        shadowRadius: 16,
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.45,
+        shadowRadius: 20,
     },
     heroImage: {
         width: '100%',
