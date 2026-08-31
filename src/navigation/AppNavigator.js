@@ -84,46 +84,20 @@ const MainTabs = React.memo(function MainTabs() {
                 },
                 tabBarActiveTintColor: theme.colors.primary,
                 tabBarInactiveTintColor: theme.colors.textSecondary,
+                tabBarActiveBackgroundColor: 'transparent',
                 tabBarActiveIndicatorStyle: {
+                    display: 'none',
                     backgroundColor: 'transparent',
                 },
                 tabBarStyle: {
-                    position: 'absolute',
-                    left: 12,
-                    right: 12,
-                    bottom: Math.max(10, insets.bottom),
-                    backgroundColor: isDark ? 'rgba(13, 16, 26, 0.88)' : 'rgba(255, 255, 255, 0.88)',
-                    borderRadius: 24,
-                    borderWidth: 1,
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)',
+                    backgroundColor: isDark ? theme.colors.surface : '#ffffff',
                     borderTopWidth: 1,
-                    elevation: 12,
-                    shadowColor: '#000',
-                    shadowOffset: { width: 0, height: 6 },
-                    shadowOpacity: isDark ? 0.4 : 0.12,
-                    shadowRadius: 16,
-                    height: 62,
-                    paddingBottom: 6,
+                    borderTopColor: theme.colors.border,
+                    elevation: 8,
+                    height: 58 + (insets.bottom || 0),
+                    paddingBottom: insets.bottom || 6,
                     paddingTop: 6,
                 },
-                tabBarBackground: () => (
-                    <View
-                        style={{
-                            ...StyleSheet.absoluteFillObject,
-                            borderRadius: 24,
-                            overflow: 'hidden',
-                        }}
-                    >
-                        <LinearGradient
-                            colors={[
-                                isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.95)',
-                                isDark ? 'rgba(13, 16, 26, 0.92)' : 'rgba(248, 250, 252, 0.92)',
-                            ]}
-                            locations={[0, 1]}
-                            style={{ height: '100%', width: '100%' }}
-                        />
-                    </View>
-                ),
                 tabBarItemStyle: {
                     paddingVertical: 2,
                 },
