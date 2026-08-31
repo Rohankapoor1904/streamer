@@ -7,6 +7,7 @@ import {
   StyleSheet,
   ActivityIndicator,
   Alert,
+  ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { formatTimeSec, downloadVideoClip } from '../utils/videoClipService';
@@ -139,6 +140,11 @@ const VideoTrimModal = ({
     >
       <View style={styles.overlay}>
         <View style={[styles.container, { backgroundColor: theme?.colors?.cardBackground || '#1E1E24' }]}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+          >
           {/* Header */}
           <View style={styles.header}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
@@ -379,6 +385,7 @@ const VideoTrimModal = ({
               )}
             </>
           )}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -395,11 +402,16 @@ const styles = StyleSheet.create({
   },
   container: {
     width: '100%',
-    maxWidth: 520,
+    maxWidth: 560,
+    maxHeight: '92%',
     borderRadius: 20,
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingVertical: 16,
     borderWidth: 1,
     borderColor: '#2D2D38',
+  },
+  scrollContent: {
+    paddingVertical: 4,
   },
   header: {
     flexDirection: 'row',
@@ -462,12 +474,16 @@ const styles = StyleSheet.create({
   adjustRow: {
     flexDirection: 'row',
     gap: 4,
+    justifyContent: 'center',
+    flexWrap: 'wrap',
   },
   adjustBtn: {
     backgroundColor: 'rgba(255,255,255,0.08)',
-    paddingHorizontal: 6,
-    paddingVertical: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     borderRadius: 6,
+    minWidth: 38,
+    alignItems: 'center',
   },
   adjustBtnText: {
     color: '#E0E0E0',
