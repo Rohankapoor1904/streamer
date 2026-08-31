@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Modal,
   View,
@@ -20,6 +20,7 @@ const VideoTrimModal = ({
   totalDuration = 0,
   headers = {},
   onClipSaved,
+  onDownloadingChange,
   theme,
 }) => {
   const [startTime, setStartTime] = useState(0);
@@ -27,12 +28,18 @@ const VideoTrimModal = ({
   const [saveToGallery, setSaveToGallery] = useState(true);
   const [isDownloading, setIsDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [progressPhase, setProgressPhase] = useState('');
   const [savedResult, setSavedResult] = useState(null);
 
-  // Initialize start & end time relative to current playback position
+  // Initialize start & end time relative to current playback position.
+  // Playback is paused while the modal is open, so the position the player
+  // reports at open time is the one to remember — later position ticks
+  // (e.g. a resumed stream) must NOT reset the user's selection.
+  const openPosRef = useRef(0);
   useEffect(() => {
     if (visible) {
       const pos = Math.max(0, Math.floor(currentPosition || 0));
+      openPosRef.current = pos;
       const maxDur = totalDuration > 0 ? Math.floor(totalDuration) : pos + 600;
       const initialStart = Math.max(0, pos - 15);
       const initialEnd = Math.min(maxDur, initialStart + 30);
@@ -40,9 +47,12 @@ const VideoTrimModal = ({
       setEndTime(initialEnd);
       setIsDownloading(false);
       setProgress(0);
+      setProgressPhase('');
       setSavedResult(null);
     }
-  }, [visible, currentPosition, totalDuration]);
+    // currentPosition/totalDuration intentionally omitted: only re-init on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
 
   const clipDuration = Math.max(1, endTime - startTime);
   const maxLimit = totalDuration > 0 ? Math.floor(totalDuration) : 99999;
@@ -62,7 +72,7 @@ const VideoTrimModal = ({
   // Quick preset handlers
   const applyPreset = (durationSec, offsetFromCurrent = 0) => {
     if (isDownloading) return;
-    const pos = Math.max(0, Math.floor(currentPosition || 0));
+    const pos = openPosRef.current;
     let start = Math.max(0, pos + offsetFromCurrent);
     let end = Math.min(maxLimit, start + durationSec);
     if (end - start < durationSec && start > 0) {
@@ -81,7 +91,9 @@ const VideoTrimModal = ({
 
     try {
       setIsDownloading(true);
-      setProgress(10);
+      if (onDownloadingChange) onDownloadingChange(true);
+      setProgress(2);
+      setProgressPhase('Starting…');
       const result = await downloadVideoClip({
         streamUrl,
         title: videoTitle,
@@ -90,17 +102,29 @@ const VideoTrimModal = ({
         totalDuration,
         headers,
         saveToGallery,
-        onProgress: (p) => setProgress(p),
+        onProgress: (p, phase) => {
+          setProgress(p);
+          if (phase) setProgressPhase(phase);
+        },
       });
 
       setSavedResult(result);
       setIsDownloading(false);
+      if (onDownloadingChange) onDownloadingChange(false);
       if (onClipSaved) {
         onClipSaved(result);
       }
     } catch (err) {
       setIsDownloading(false);
-      Alert.alert('Download Error', err?.message || 'Failed to download video clip. Please check connection and try again.');
+      if (onDownloadingChange) onDownloadingChange(false);
+      setProgress(0);
+      const cancelled = String(err?.message || '').includes('CANCELLED');
+      Alert.alert(
+        cancelled ? 'Trim Cancelled' : 'Download Error',
+        cancelled
+          ? 'The clip download was cancelled.'
+          : (err?.message || 'Failed to download video clip. Please check connection and try again.')
+      );
     }
   };
 
@@ -142,6 +166,26 @@ const VideoTrimModal = ({
               <Text style={styles.successSubtitle}>
                 {savedResult.filename} ({savedResult.clipDuration})
               </Text>
+
+              {savedResult.anchorShifted && savedResult.anchorOffsetSec != null ? (
+                <View style={styles.noticeBadge}>
+                  <Ionicons name="time-outline" size={14} color="#F59E0B" />
+                  <Text style={styles.noticeText}>
+                    {savedResult.anchorOffsetSec > 0
+                      ? `Clip starts ${Math.round(savedResult.anchorOffsetSec)}s after your start time (keyframe limit)`
+                      : `Clip starts ${Math.abs(Math.round(savedResult.anchorOffsetSec))}s before your start time (keyframe limit)`}
+                  </Text>
+                </View>
+              ) : null}
+
+              {savedResult.hasAudio === false ? (
+                <View style={styles.noticeBadge}>
+                  <Ionicons name="volume-mute-outline" size={14} color="#F59E0B" />
+                  <Text style={styles.noticeText}>
+                    This source's audio codec can't be saved — clip is video only
+                  </Text>
+                </View>
+              ) : null}
 
               {savedResult.publicUri && (
                 <View style={styles.galleryBadge}>
@@ -316,8 +360,11 @@ const VideoTrimModal = ({
                   </View>
                   <View style={styles.progressLabelRow}>
                     <ActivityIndicator size="small" color="#E50914" />
-                    <Text style={styles.progressText}>Downloading Clip... {progress}%</Text>
+                    <Text style={styles.progressText} numberOfLines={1}>
+                      {progressPhase || 'Downloading Clip…'} {progress}%
+                    </Text>
                   </View>
+                  <Text style={styles.progressHint}>Keep this screen open — trimming uses the live stream</Text>
                 </View>
               ) : (
                 <TouchableOpacity
@@ -560,6 +607,31 @@ const styles = StyleSheet.create({
     color: '#10B981',
     fontSize: 12,
     fontWeight: '700',
+  },
+  noticeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(245,158,11,0.12)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.3)',
+    marginBottom: 14,
+    alignSelf: 'center',
+  },
+  noticeText: {
+    color: '#F59E0B',
+    fontSize: 11,
+    fontWeight: '600',
+    maxWidth: 380,
+  },
+  progressHint: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 8,
   },
   successActions: {
     flexDirection: 'row',

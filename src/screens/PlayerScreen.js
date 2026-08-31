@@ -483,6 +483,20 @@ export default function PlayerScreen() {
     const [streamsModalOpen, setStreamsModalOpen] = useState(false);
     const [episodesModalOpen, setEpisodesModalOpen] = useState(false);
     const [trimModalOpen, setTrimModalOpen] = useState(false);
+    // TRIM FIX: plain state is stale inside the AppState listener closure
+    // (it captures the value from when playback started, not "now"), so a
+    // ref mirrors the flag for imperative checks.
+    const trimModalOpenRef = useRef(false);
+    const handleTrimModalVisibleChange = useCallback((open) => {
+        setTrimModalOpen(open);
+        trimModalOpenRef.current = Boolean(open);
+    }, []);
+    const [trimActive, setTrimActive] = useState(false);
+    const trimActiveRef = useRef(false);
+    const handleTrimStateChange = useCallback((active) => {
+        trimActiveRef.current = Boolean(active);
+        setTrimActive(Boolean(active));
+    }, []);
     const [selectedStreamIndex, setSelectedStreamIndex] = useState(0);
     const hasResumedPastIntro = Boolean(startTime && Number(startTime) > 10);
     const [introSkipped, setIntroSkipped] = useState(hasResumedPastIntro);
@@ -1122,7 +1136,10 @@ export default function PlayerScreen() {
         const appSub = AppState.addEventListener('change', (nextState) => {
             if (appStateRef.current === 'active' && nextState !== 'active') {
                 setIsPlaying(false);
-                destroyGatewaySession(safeUrl);
+                // TRIM FIX: backgrounding mid-trim would destroy the torrent
+                // session the native trimmer is actively reading from. The
+                // trim finishes from pieces already verified on disk.
+                if (!trimModalOpenRef.current && !trimActiveRef.current) destroyGatewaySession(safeUrl);
                 // FIX[5]: clear the error debounce when app backgrounds so it
                 // never fires on resume and shows a false error card.
                 cancelErrorDebounce();
@@ -1132,7 +1149,9 @@ export default function PlayerScreen() {
 
         return () => {
             appSub?.remove?.();
-            destroyGatewaySession(safeUrl);
+            // TRIM FIX: unmount during an active trim (e.g. hardware back) must
+            // not rip the torrent session out from under the native trimmer.
+            if (!trimActiveRef.current) destroyGatewaySession(safeUrl);
             // FIX[1]: clear ALL timers on unmount â€” including errorDebounceRef
             // which was previously the only one not cleaned up.
             cancelErrorDebounce();
@@ -1164,6 +1183,12 @@ export default function PlayerScreen() {
     // Inactivity gateway cleanup
     useEffect(() => {
         if (!isLocalGatewayStreamUrl(url)) return undefined;
+        // TRIM FIX: while a trim is running, the native trimmer is actively
+        // reading from the gateway URL. Pausing playback (setIsPlaying(false)
+        // when the trim modal opens) must NOT be treated as inactivity — the
+        // old code destroyed the torrent session after 12 s, killing the
+        // trim's data source mid-download and hanging the progress bar.
+        if (trimActiveRef.current || trimModalOpenRef.current) return undefined;
         if (!isPlaying && !isBuffering) {
             if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
             inactivityTimerRef.current = setTimeout(() => destroyGatewaySession(safeUrl), 12000);
@@ -1174,7 +1199,7 @@ export default function PlayerScreen() {
         return () => {
             if (inactivityTimerRef.current) { clearTimeout(inactivityTimerRef.current); inactivityTimerRef.current = null; }
         };
-    }, [isPlaying, isBuffering, url]);
+    }, [isPlaying, isBuffering, url, trimModalOpen, trimActive, safeUrl]);
 
     // Deep Scan effect to query files within torrent gateway
     useEffect(() => {
@@ -2002,6 +2027,13 @@ export default function PlayerScreen() {
     // Close / back
     const handleClose = useCallback(() => {
         if (isClosingRef.current) return;
+        // TRIM FIX: closing the player mid-trim would destroy the torrent
+        // session the native trimmer is reading from. Block exit while a
+        // trim is running so the clip finishes writing correctly.
+        if (trimActiveRef.current) {
+            setIsControlsVisible(false);
+            return;
+        }
         isClosingRef.current = true;
 
         const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
@@ -2048,6 +2080,7 @@ export default function PlayerScreen() {
 
     const cleanupAndNavigateToEpisode = useCallback((targetEp) => {
         if (!targetEp || isClosingRef.current) return;
+        if (trimActiveRef.current) return; // TRIM FIX: don't exit mid-trim
         isClosingRef.current = true;
 
         const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
@@ -2109,6 +2142,7 @@ export default function PlayerScreen() {
     // External player
     const handleExternalPlay = useCallback(async () => {
         if (!safeUrl) return;
+        if (trimActiveRef.current) return; // TRIM FIX: don't kill session mid-trim
         setIsExternalLoading(true);
         setIsPlaying(false);
         cancelErrorDebounce();
@@ -2386,8 +2420,8 @@ export default function PlayerScreen() {
     const onTrimOpenCb     = useCallback(() => {
         setIsPlaying(false);
         setIsControlsVisible(false);
-        setTrimModalOpen(true);
-    }, []);
+        handleTrimModalVisibleChange(true);
+    }, [handleTrimModalVisibleChange]);
 
     const handleSkipIntro = useCallback(() => {
         seekBy(85);
@@ -3591,7 +3625,8 @@ export default function PlayerScreen() {
             {/* Video Trimmer & Clip Downloader Modal */}
             <VideoTrimModal
                 visible={trimModalOpen}
-                onClose={() => setTrimModalOpen(false)}
+                onClose={() => handleTrimModalVisibleChange(false)}
+                onDownloadingChange={handleTrimStateChange}
                 streamUrl={safeUrl || activeStreamUrl || url}
                 videoTitle={displayTitle}
                 currentPosition={currentTime}

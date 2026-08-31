@@ -12,33 +12,40 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
-import kotlin.math.max
 
 /**
  * Trims a video by remuxing (stream-copy) the encoded samples between
  * [startMs, endMs] using MediaExtractor + MediaMuxer — no re-encode, so it is
  * fast and lossless.
  *
- * Why this fixes the two reported bugs (the previous implementation used
- * VLC `:sout` stream-record):
+ * Keyframe-accurate start: a stream-copy cut can only begin on an encoded
+ * keyframe. The keyframe NEAREST the requested start is chosen (the previous
+ * code always cut from the keyframe before start, so clips began up to a
+ * whole GOP — 2-10 s — earlier than the user asked). The chosen anchor offset
+ * is reported back so the UI can show where the clip really begins.
  *
- * 1. Duration/timeline bug: MediaMuxer writes a brand-new MP4 container with
- *    a fresh `moov`/`mvhd` atom computed from the sample timestamps that are
- *    actually written. The output duration is therefore the trimmed length,
- *    not the full movie. VLC `:sout` copy-mode propagated the source
- *    container's original duration metadata.
+ * Audio: audio has no keyframes, so it is cut at exact sample boundaries and
+ * muxed from its own position at the anchor time. Every audio track in the
+ * source is a candidate; codecs MediaMuxer cannot carry (or addTrack rejects
+ * on a given device) fall through to the next candidate instead of failing
+ * the whole trim. `hasAudio` in the result tells JS whether sound made it in.
  *
- * 2. Blank-frames bug: extraction always begins on a real I-frame
- *    (SEEK_TO_PREVIOUS_SYNC) and every written timestamp is rebased so the
- *    first PTS is 0 and strictly monotonic per track. The old mid-GOP cut
- *    produced P/B frames referencing missing reference frames — decoders
- *    render nothing (black video) after the first few seconds.
+ * B-frames: samples MUST be written in decode (extractor) order — reordering
+ * the bitstream would break reference frames and produce artifacts. The old
+ * code dropped every sample whose PTS did not advance, which deleted whole
+ * B-frame runs (2/3 of frames on a typical stream) and made clips play like
+ * a fast-forward. Samples are now written in extractor order with their true
+ * PTS; MediaMuxer generates the composition-time (ctts) table for B-frames.
+ * Only exact duplicate timestamps are nudged (broken encodes), and a
+ * per-sample retry with a monotonic PTS covers strict legacy muxers.
  *
- * A/V sync: both tracks are rebased against the same anchor (the video
- * keyframe timestamp), so audio and video stay aligned within ~1 frame.
+ * Progress: emits VideoTrimmerProgress events (keyed by requestId) at each
+ * phase and continuously during the copy loop, so the JS progress bar
+ * advances instead of sitting at a fixed value for the whole trim.
  */
 class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -47,6 +54,57 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
   private val executor = Executors.newSingleThreadExecutor()
 
+  // Single trim runs at a time (executor is single-threaded), so one flag
+  // is enough for cancellation.
+  @Volatile private var cancelled = false
+
+  private class TrimResult(
+    val durationUs: Long,
+    val hasAudio: Boolean = false,
+    val anchorOffsetUs: Long = 0,
+    val error: String? = null
+  )
+
+  private class AudioCandidate(val trackIndex: Int, val format: MediaFormat, val supported: Boolean)
+
+  private class TrimCancelledException : Exception("Cancelled")
+
+  private fun throwIfCancelled() {
+    if (cancelled) throw TrimCancelledException()
+  }
+
+  private fun emitProgress(requestId: String?, percent: Int, phase: String) {
+    if (requestId == null) return
+    try {
+      val params = Arguments.createMap().apply {
+        putString("requestId", requestId)
+        putInt("percent", percent)
+        putString("phase", phase)
+      }
+      reactContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("VideoTrimmerProgress", params)
+    } catch (_: Exception) {
+      // Emitting progress must never break the trim itself.
+    }
+  }
+
+  /** Cancels the in-flight trim (if any). The pending promise rejects with TRIM_CANCELLED. */
+  @ReactMethod
+  fun cancelTrim(requestId: String?) {
+    cancelled = true
+  }
+
+  // Dummy emitter stubs required by NativeEventEmitter on the legacy RN core
+  // (RN 0.81 with newArchEnabled=false) — without them attaching the emitter
+  // logs a "new NativeEventEmitter() was called with a non-null argument..."
+  // warning and subscriptions can be dropped.
+  @ReactMethod
+  fun addListener(eventName: String?) {}
+
+  @ReactMethod
+  fun removeListeners(count: Double) {}
+
   @ReactMethod
   fun trimVideo(
     sourceUrl: String,
@@ -54,11 +112,15 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     startMs: Double,
     endMs: Double,
     headers: ReadableMap?,
+    requestId: String?,
     promise: Promise
   ) {
     executor.execute {
       var tmpFile: File? = null
+      cancelled = false
       try {
+        throwIfCancelled()
+
         if (endMs <= startMs) {
           promise.reject(
             "INVALID_RANGE",
@@ -74,17 +136,22 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         tmpFile = File("${destFile.absolutePath}.tmp_mux")
         if (tmpFile.exists()) tmpFile.delete()
 
-        val result = remuxClip(sourceUrl, tmpFile, startMs.toLong(), endMs.toLong(), headers)
+        emitProgress(requestId, 4, "Opening source…")
+        val result = remuxClip(sourceUrl, tmpFile, startMs.toLong(), endMs.toLong(), headers, requestId)
+        throwIfCancelled()
 
         if (result.error != null) {
+          try { tmpFile.delete() } catch (_: Exception) {}
           promise.reject("TRIM_ERROR", result.error)
           return@execute
         }
         if (!tmpFile.exists() || tmpFile.length() < 5000) {
+          try { tmpFile.delete() } catch (_: Exception) {}
           promise.reject("TRIM_ERROR", "Trimming produced no output")
           return@execute
         }
 
+        emitProgress(requestId, 96, "Finalizing clip…")
         // Atomic finalization: destination only ever contains a fully muxed file.
         val finalized = tmpFile.renameTo(destFile) || run {
           try {
@@ -99,13 +166,19 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           return@execute
         }
 
+        emitProgress(requestId, 100, "Done")
         val res = Arguments.createMap().apply {
           putBoolean("success", true)
           putString("uri", "file://${destFile.absolutePath}")
           putDouble("durationSec", result.durationUs / 1_000_000.0)
           putDouble("size", destFile.length().toDouble())
+          putBoolean("hasAudio", result.hasAudio)
+          putDouble("anchorOffsetSec", result.anchorOffsetUs / 1_000_000.0)
         }
         promise.resolve(res)
+      } catch (e: TrimCancelledException) {
+        try { tmpFile?.delete() } catch (_: Exception) {}
+        promise.reject("TRIM_CANCELLED", "Cancelled")
       } catch (e: Exception) {
         try { tmpFile?.delete() } catch (_: Exception) {}
         Log.e("VideoTrimmer", "Trimming fatal error: ${e.message}", e)
@@ -117,11 +190,9 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
   private fun cleanPath(path: String): String =
     if (path.startsWith("file://")) path.substring(7) else path
 
-  private class TrimResult(val durationUs: Long, val error: String? = null)
-
   /**
    * Core remux routine: copies every encoded sample whose presentation
-   * timestamp falls inside [startMs, endMs] into a new MP4, rebasing all
+   * timestamp falls inside [anchorUs, endUs] into a new MP4, rebasing all
    * timestamps against the video keyframe anchor so playback starts at 0.
    */
   private fun remuxClip(
@@ -129,19 +200,21 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     destFile: File,
     startMs: Long,
     endMs: Long,
-    headers: ReadableMap?
+    headers: ReadableMap?,
+    requestId: String?
   ): TrimResult {
     val extractor = MediaExtractor()
-    var muxer: MediaMuxer? = null
+    var muxerRef: MediaMuxer? = null
+    var muxerStarted = false
     try {
       setExtractorDataSource(extractor, sourceUrl, headers)
+      throwIfCancelled()
 
       // Pick muxable tracks. Skip anything MediaMuxer/MP4 cannot carry
       // (e.g. subtitle tracks) instead of failing the whole trim.
       var videoTrackIdx = -1
       var videoFormat: MediaFormat? = null
-      var audioTrackIdx = -1
-      var audioFormat: MediaFormat? = null
+      val audioCandidates = ArrayList<AudioCandidate>()
 
       for (i in 0 until extractor.trackCount) {
         val fmt = extractor.getTrackFormat(i)
@@ -149,24 +222,46 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         if (videoTrackIdx < 0 && mime.startsWith("video/") && isMuxableVideo(mime, fmt)) {
           videoTrackIdx = i
           videoFormat = fmt
-        } else if (audioFormat == null && mime.startsWith("audio/") && isMuxableAudio(mime)) {
-          audioTrackIdx = i
-          audioFormat = fmt
+        } else if (mime.startsWith("audio/")) {
+          // Keep every audio track as a candidate; supported ones are tried
+          // first so multi-track files still produce a clip with sound when
+          // the first track is an unsupported codec (common in MKV rips:
+          // AC3/EAC3/MP3/FLAC/DTS alongside an AAC commentary track).
+          audioCandidates.add(AudioCandidate(i, fmt, isMuxableAudio(mime)))
         }
       }
 
       if (videoTrackIdx < 0 || videoFormat == null) {
-        return TrimResult(0, "No muxable video track found in source")
+        return TrimResult(0, error = "No muxable video track found in source")
       }
 
-      muxer = MediaMuxer(destFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      val muxer = MediaMuxer(destFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      muxerRef = muxer
       val videoMuxTrack = muxer.addTrack(videoFormat)
-      val audioMuxTrack = if (audioFormat != null) muxer.addTrack(audioFormat) else -1
-      muxer.start()
+
+      var audioMuxTrack = -1
+      var audioTrackIdx = -1
+      val orderedCandidates = audioCandidates.sortedByDescending { it.supported }
+      for (candidate in orderedCandidates) {
+        if (!candidate.supported) break
+        try {
+          audioMuxTrack = muxer.addTrack(candidate.format)
+          audioTrackIdx = candidate.trackIndex
+          break
+        } catch (e: Exception) {
+          Log.w("VideoTrimmer", "Audio track ${candidate.trackIndex} rejected by muxer: ${e.message}")
+        }
+      }
+
+      muxerRef.start()
+      muxerStarted = true
+      emitProgress(requestId, 8, "Preparing tracks…")
+      throwIfCancelled()
 
       val maxInputSize = run {
         var m = 5 * 1024 * 1024 // 5MB minimum to accommodate 4K keyframes
-        for (fmt in listOfNotNull(videoFormat, audioFormat)) {
+        val fmts = listOfNotNull(videoFormat) + audioCandidates.map { it.format }
+        for (fmt in fmts) {
           val sz = if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
             fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
           } else 0
@@ -180,47 +275,58 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       val startUs = startMs * 1000
       val endUs = endMs * 1000
 
-      // ---- Pass 1: locate the video keyframe at (or before) startUs. ----
-      // SEEK_TO_PREVIOUS_SYNC guarantees the first extracted frame is a real
-      // I-frame; this is the keyframe-alignment that prevents blank video.
+      // ---- Pass 1: choose the video keyframe NEAREST the requested start. ----
+      // Using native MediaExtractor.SEEK_TO_CLOSEST_SYNC reads container sample
+      // tables (moov/stss/cues) in native C++ without downloading any bitstream
+      // payloads across HTTP/torrent gateways.
       for (j in 0 until extractor.trackCount) extractor.unselectTrack(j)
       extractor.selectTrack(videoTrackIdx)
-      extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+      extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
-      // Defensive: skip forward if the extractor landed on a non-sync sample.
-      var guard = 0
       var anchorUs = extractor.sampleTime
-      while (anchorUs >= 0 &&
-        (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0 &&
-        guard++ < 120
-      ) {
-        extractor.advance()
+
+      // Fallback: if CLOSEST_SYNC landed beyond endUs or returned invalid,
+      // seek to the previous sync frame at/before startUs.
+      if (anchorUs < 0 || anchorUs >= endUs) {
+        extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         anchorUs = extractor.sampleTime
       }
+
       if (anchorUs < 0) {
-        return TrimResult(0, "No keyframe found at or before start time")
+        anchorUs = Math.max(0L, startUs)
       }
 
-      // ---- Pass 2: Select audio and seek both tracks to anchorUs ----
-      // This allows a SINGLE multiplexed read pass, which is critical for HTTP streams 
-      // (torrent proxies) to prevent downloading the entire movie due to seek thrashing.
-      if (audioMuxTrack >= 0 && audioTrackIdx >= 0) {
+      // ---- Pass 2: select audio and seek both tracks to anchorUs ----
+      // This allows a SINGLE multiplexed read pass without any network seek thrashing.
+      if (audioTrackIdx >= 0) {
         extractor.selectTrack(audioTrackIdx)
       }
       extractor.seekTo(anchorUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+      throwIfCancelled()
 
       var lastVideoTsUs = -1L
       var lastAudioTsUs = -1L
+      var wroteAudio = false
+      var lastEmitMs = 0L
+      val spanUs = Math.max(1L, endUs - anchorUs)
+      var videoDone = false
+      var audioDone = (audioTrackIdx < 0)
 
       while (true) {
         val trackIndex = extractor.sampleTrackIndex
         if (trackIndex < 0) break
 
         val ptsUs = extractor.sampleTime
-        
+        val isVideo = trackIndex == videoTrackIdx
+        val isAudio = trackIndex == audioTrackIdx && audioMuxTrack >= 0
+
         // Stop processing a track once it passes the end boundary.
         if (ptsUs < 0 || ptsUs > endUs) {
+          if (isVideo) videoDone = true
+          if (isAudio) audioDone = true
           extractor.unselectTrack(trackIndex)
+          if (videoDone && audioDone) break
+          extractor.advance()
           continue
         }
 
@@ -230,40 +336,79 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           continue
         }
 
-        val outTs = ptsUs - anchorUs
-        val sampleSize = extractor.readSampleData(buffer, 0)
-        
-        if (trackIndex == videoTrackIdx) {
-          if (lastVideoTsUs >= 0 && outTs <= lastVideoTsUs) {
-            extractor.advance()
-            continue
-          }
-          info.offset = 0
-          info.size = sampleSize
-          info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-            MediaCodec.BUFFER_FLAG_KEY_FRAME
-          } else 0
-          info.presentationTimeUs = outTs
-          muxer.writeSampleData(videoMuxTrack, buffer, info)
-          lastVideoTsUs = outTs
-        } else if (trackIndex == audioTrackIdx) {
-          if (lastAudioTsUs >= 0 && outTs <= lastAudioTsUs) {
-            extractor.advance()
-            continue
-          }
-          info.offset = 0
-          info.size = sampleSize
-          info.flags = 0
-          info.presentationTimeUs = outTs
-          muxer.writeSampleData(audioMuxTrack, buffer, info)
-          lastAudioTsUs = outTs
+        if (!isVideo && !isAudio) {
+          extractor.unselectTrack(trackIndex)
+          extractor.advance()
+          continue
         }
-        
+
+        val sampleSize = extractor.readSampleData(buffer, 0)
+        if (sampleSize <= 0) {
+          extractor.advance()
+          continue
+        }
+
+        // Samples MUST be written in extractor (decode) order — the encoder's
+        // reference structure depends on it. MediaMuxer builds the ctts table
+        // for the non-monotonic PTS B-frames produce, so the true PTS is kept
+        // and only exact duplicates (broken encodes) are nudged forward.
+        var outTs = ptsUs - anchorUs
+        val muxTrack: Int
+        val isSync: Boolean
+        if (isVideo) {
+          if (lastVideoTsUs >= 0 && outTs == lastVideoTsUs) outTs = lastVideoTsUs + 1
+          muxTrack = videoMuxTrack
+          isSync = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+        } else {
+          if (lastAudioTsUs >= 0 && outTs <= lastAudioTsUs) outTs = lastAudioTsUs + 1
+          muxTrack = audioMuxTrack
+          isSync = false
+        }
+
+        info.offset = 0
+        info.size = sampleSize
+        info.flags = if (isVideo && isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        info.presentationTimeUs = outTs
+
+        try {
+          muxerRef.writeSampleData(muxTrack, buffer, info)
+        } catch (e: IllegalStateException) {
+          // Strict legacy muxer rejects non-monotonic PTS. Retry once with a
+          // monotonic timestamp; shifting one sample is better than dropping
+          // it (dropped frames = fast-forward-looking playback).
+          Log.w("VideoTrimmer", "writeSampleData retry (${e.message})")
+          info.presentationTimeUs =
+            (if (isVideo) lastVideoTsUs else lastAudioTsUs).let { prev ->
+              Math.max(prev + 1, outTs)
+            }
+          try {
+            muxerRef.writeSampleData(muxTrack, buffer, info)
+          } catch (e2: Exception) {
+            Log.e("VideoTrimmer", "writeSampleData failed: ${e2.message}")
+            extractor.advance()
+            continue
+          }
+        }
+
+        if (isVideo) {
+          lastVideoTsUs = info.presentationTimeUs
+          val nowMs = System.currentTimeMillis()
+          if (nowMs - lastEmitMs > 150) {
+            lastEmitMs = nowMs
+            val ratio = Math.min(1.0, Math.max(0.0, outTs.toDouble() / spanUs))
+            emitProgress(requestId, (12 + (82 * ratio)).toInt().coerceIn(12, 94), "Cutting clip…")
+          }
+        } else {
+          lastAudioTsUs = info.presentationTimeUs
+          wroteAudio = true
+        }
+
         extractor.advance()
+        if (guardLoopCancelled()) throwIfCancelled()
       }
 
       if (lastVideoTsUs < 0) {
-        return TrimResult(0, "No video samples found in range ${startMs}ms-${endMs}ms")
+        return TrimResult(0, error = "No video samples found in range ${startMs}ms-${endMs}ms")
       }
 
       // Add roughly one frame duration so reported duration includes the last
@@ -274,16 +419,31 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         if (rate > 0) 1_000_000L / rate else 33_000L
       } else 33_000L
 
-      return TrimResult(lastVideoTsUs + frameDurationUs)
+      return TrimResult(
+        durationUs = Math.max(1L, lastVideoTsUs + frameDurationUs),
+        hasAudio = wroteAudio,
+        anchorOffsetUs = anchorUs - startUs
+      )
+    } catch (e: TrimCancelledException) {
+      throw e
     } catch (e: Exception) {
       Log.e("VideoTrimmer", "Remux failed", e)
       val msg = e.message ?: e.toString()
-      return TrimResult(0, "Remux failed: $msg")
+      return TrimResult(0, error = "Remux failed: $msg")
     } finally {
-      try { muxer?.stop() } catch (_: Exception) {}
-      try { muxer?.release() } catch (_: Exception) {}
+      if (muxerStarted) {
+        try { muxerRef?.stop() } catch (_: Exception) {}
+      }
+      try { muxerRef?.release() } catch (_: Exception) {}
       try { extractor.release() } catch (_: Exception) {}
     }
+  }
+
+  /** Throttle the cancellation check so it does not run per sample. */
+  private var loopTick = 0
+  private fun guardLoopCancelled(): Boolean {
+    loopTick = (loopTick + 1) % 64
+    return loopTick == 0
   }
 
   private fun isMuxableVideo(mime: String, fmt: MediaFormat): Boolean {
@@ -300,10 +460,14 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
   }
 
   private fun isMuxableAudio(mime: String): Boolean {
-    // Only codecs natively supported by MediaMuxer for MP4 containers.
-    // AC3, E-AC3, and MP3 often trigger IllegalArgumentException on addTrack.
+    // MediaMuxer carries these in MP4 containers. AC3/E-AC3 are included even
+    // though some devices reject them — the per-candidate addTrack try/catch
+    // falls through to the next audio track instead of killing the trim,
+    // and `hasAudio` reports the outcome back to JS.
     return mime.equals("audio/mp4a-latm", true) ||  // AAC
-      mime.equals("audio/opus", true) ||             // Opus
+      mime.equals("audio/ac3", true) ||             // Dolby Digital
+      mime.equals("audio/eac3", true) ||            // Dolby Digital Plus
+      mime.equals("audio/opus", true) ||           // Opus
       mime.equals("audio/amr-wb", true) ||
       mime.equals("audio/3gpp", true)
   }

@@ -1,6 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library';
-import { Platform, NativeModules } from 'react-native';
+import { Platform, NativeModules, NativeEventEmitter } from 'react-native';
 
 /**
  * Format seconds into HH:MM:SS or MM:SS format
@@ -110,45 +110,76 @@ export const downloadVideoClip = async ({
 
   const destinationUri = `${clipsDir}${clipFileName}`;
 
-  onProgress(15);
+  onProgress(2, 'Starting…');
 
-  // 1. Native Android VideoTrimmer module using LibVLC
-  if (Platform.OS === 'android' && NativeModules?.VideoTrimmer?.trimVideo) {
-    onProgress(30);
-    const startMs = validStartTime * 1000;
-    const endMs = validEndTime * 1000;
-    
-    const nativeResult = await NativeModules.VideoTrimmer.trimVideo(
-      streamUrl,
-      destinationUri,
-      startMs,
-      endMs,
-      headers || {}
-    );
+  // 1. Native Android VideoTrimmer module (MediaExtractor + MediaMuxer remux)
+  const trimmer = NativeModules?.VideoTrimmer;
+  if (Platform.OS === 'android' && typeof trimmer?.trimVideo === 'function') {
+    onProgress(4, 'Opening source…');
 
-    onProgress(85);
-
-    let publicUri = null;
-    if (saveToGallery) {
-      publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
+    // The native module emits "VideoTrimmerProgress" events during the copy
+    // loop. Without them the progress bar sat at a fixed value for the whole
+    // trim and looked stuck. Legacy RN cores need a NativeEventEmitter; the
+    // emitter attaches to the VideoTrimmer module when it declares listeners.
+    const requestId = `trim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let progressSub = null;
+    try {
+      const emitter = new NativeEventEmitter(NativeModules.VideoTrimmer);
+      progressSub = emitter.addListener('VideoTrimmerProgress', (evt) => {
+        if (evt?.requestId === requestId && typeof evt.percent === 'number') {
+          onProgress(Math.max(4, Math.min(99, Math.round(evt.percent))), evt.phase || '');
+        }
+      });
+    } catch (_) {
+      // Emitter unavailable (very old RN core): fall back to phase-only progress.
+      progressSub = null;
     }
 
-    onProgress(100);
+    try {
+      const nativeResult = await trimmer.trimVideo(
+        streamUrl,
+        destinationUri,
+        validStartTime * 1000,
+        validEndTime * 1000,
+        headers || {},
+        requestId
+      );
 
-    const fileInfo = await FileSystem.getInfoAsync(destinationUri);
+      if (progressSub) progressSub.remove();
 
-    return {
-      fileUri: destinationUri,
-      publicUri,
-      filename: clipFileName,
-      clipDuration: formatTimeSec(nativeResult?.durationSec || durationSec),
-      durationSec: nativeResult?.durationSec || durationSec,
-      startTimeFormatted: formatTimeSec(validStartTime),
-      endTimeFormatted: formatTimeSec(validEndTime),
-      startTime: validStartTime,
-      endTime: validEndTime,
-      size: fileInfo.size || nativeResult?.size || 0,
-    };
+      onProgress(92, 'Saving to gallery…');
+
+      let publicUri = null;
+      if (saveToGallery) {
+        publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
+      }
+
+      onProgress(100, 'Done');
+
+      const fileInfo = await FileSystem.getInfoAsync(destinationUri);
+
+      const anchorOffsetSec = Number(nativeResult?.anchorOffsetSec) || 0;
+      const anchorShifted = Math.abs(anchorOffsetSec) > 0.75;
+
+      return {
+        fileUri: destinationUri,
+        publicUri,
+        filename: clipFileName,
+        clipDuration: formatTimeSec(nativeResult?.durationSec || durationSec),
+        durationSec: nativeResult?.durationSec || durationSec,
+        startTimeFormatted: formatTimeSec(validStartTime),
+        endTimeFormatted: formatTimeSec(validEndTime),
+        startTime: validStartTime,
+        endTime: validEndTime,
+        size: fileInfo.size || nativeResult?.size || 0,
+        hasAudio: nativeResult?.hasAudio !== false,
+        anchorOffsetSec,
+        anchorShifted,
+      };
+    } catch (err) {
+      if (progressSub) try { progressSub.remove(); } catch (_) {}
+      throw err;
+    }
   }
 
   // 2. Fallback execution for non-native / test environments
@@ -167,5 +198,8 @@ export const downloadVideoClip = async ({
     startTime: validStartTime,
     endTime: validEndTime,
     size: fileInfo.size || 0,
+    hasAudio: true,
+    anchorOffsetSec: 0,
+    anchorShifted: false,
   };
 };

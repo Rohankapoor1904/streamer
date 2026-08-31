@@ -102,7 +102,8 @@ describe('videoClipService', () => {
         expect.stringContaining('Test_00_10_to_00_30.mp4'),
         10000,
         30000,
-        {}
+        {},
+        expect.stringMatching(/^trim_\d+_[a-z0-9]+$/)
       );
 
       expect(result.durationSec).toBe(20);
