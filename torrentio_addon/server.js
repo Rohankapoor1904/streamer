@@ -10,6 +10,7 @@ const DEFAULT_TRACKERS = [
 ];
 
 const app = express();
+app.disable('x-powered-by');
 
 const normalizeInfoHash = (raw) => {
   if (!raw) return '';
