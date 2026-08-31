@@ -311,10 +311,24 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       val spanUs = Math.max(1L, endUs - anchorUs)
       var videoDone = false
       var audioDone = (audioTrackIdx < 0)
+      var consecutiveErrors = 0
+
+      // Safety ceilings: prevent runaway network streaming / full movie downloads on corrupted streams
+      val clipDurationSec = Math.max(5.0, (endMs - startMs) / 1000.0)
+      val maxAllowedSamples = (clipDurationSec * 250).toInt().coerceIn(1200, 30000)
+      val maxAllowedBytes = (clipDurationSec * 15 * 1024 * 1024).toLong().coerceIn(50L * 1024 * 1024, 350L * 1024 * 1024)
+      var totalSamplesProcessed = 0
+      var totalBytesProcessed = 0L
 
       while (true) {
         val trackIndex = extractor.sampleTrackIndex
         if (trackIndex < 0) break
+
+        totalSamplesProcessed++
+        if (totalSamplesProcessed > maxAllowedSamples || totalBytesProcessed > maxAllowedBytes) {
+          Log.w("VideoTrimmer", "Safety threshold reached (samples=$totalSamplesProcessed, bytes=$totalBytesProcessed). Stopping stream read.")
+          break
+        }
 
         val ptsUs = extractor.sampleTime
         val isVideo = trackIndex == videoTrackIdx
@@ -354,22 +368,26 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           extractor.advance()
           continue
         }
+        totalBytesProcessed += sampleSize
 
-        // Samples MUST be written in extractor (decode) order — the encoder's
-        // reference structure depends on it. MediaMuxer builds the ctts table
-        // for the non-monotonic PTS B-frames produce, so the true PTS is kept
-        // and only negative PTS relative to anchorUs or exact duplicate video PTS are adjusted.
+        // Samples MUST be written in extractor (decode) order. MediaMuxer enforces
+        // strictly monotonically increasing PTS per track. We ensure outTs is always
+        // >= previous written timestamp (+1us if equal or smaller due to B-frame decode order).
         var outTs = ptsUs - anchorUs
         if (outTs < 0) outTs = 0L
 
         val muxTrack: Int
         val isSync: Boolean
         if (isVideo) {
-          if (lastVideoTsUs >= 0 && outTs == lastVideoTsUs) outTs = lastVideoTsUs + 1
+          if (lastVideoTsUs >= 0 && outTs <= lastVideoTsUs) {
+            outTs = lastVideoTsUs + 1
+          }
           muxTrack = videoMuxTrack
           isSync = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
         } else {
-          if (lastAudioTsUs >= 0 && outTs <= lastAudioTsUs) outTs = lastAudioTsUs + 1
+          if (lastAudioTsUs >= 0 && outTs <= lastAudioTsUs) {
+            outTs = lastAudioTsUs + 1
+          }
           muxTrack = audioMuxTrack
           isSync = false
         }
@@ -381,24 +399,17 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         try {
           muxerRef.writeSampleData(muxTrack, buffer, info)
-        } catch (e: IllegalStateException) {
-          // Strict legacy muxer rejects non-monotonic PTS. Retry once with a
-          // monotonic timestamp; shifting one sample is better than dropping
-          // it (dropped frames = fast-forward-looking playback).
-          Log.w("VideoTrimmer", "writeSampleData retry (${e.message})")
-          val prev = if (isVideo) lastVideoTsUs else lastAudioTsUs
-          info.presentationTimeUs = Math.max(if (prev >= 0) prev + 1 else 0L, outTs)
-          try {
-            muxerRef.writeSampleData(muxTrack, buffer, info)
-          } catch (e2: Exception) {
-            Log.e("VideoTrimmer", "writeSampleData failed: ${e2.message}")
-            extractor.advance()
-            continue
+          consecutiveErrors = 0
+        } catch (e: Exception) {
+          Log.w("VideoTrimmer", "writeSampleData failed ($outTs): ${e.message}")
+          consecutiveErrors++
+          if (consecutiveErrors >= 3) {
+            throw IllegalStateException("MediaMuxer writeSampleData failed repeatedly: ${e.message}")
           }
         }
 
         if (isVideo) {
-          lastVideoTsUs = info.presentationTimeUs
+          lastVideoTsUs = outTs
           val nowMs = System.currentTimeMillis()
           if (nowMs - lastEmitMs > 150) {
             lastEmitMs = nowMs
@@ -406,7 +417,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
             emitProgress(requestId, (12 + (82 * ratio)).toInt().coerceIn(12, 94), "Cutting clip…")
           }
         } else {
-          lastAudioTsUs = info.presentationTimeUs
+          lastAudioTsUs = outTs
           wroteAudio = true
         }
 

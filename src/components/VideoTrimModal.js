@@ -118,12 +118,12 @@ const VideoTrimModal = ({
       setIsDownloading(false);
       if (onDownloadingChange) onDownloadingChange(false);
       setProgress(0);
-      const cancelled = String(err?.message || '').includes('CANCELLED');
+      const isCancelled = String(err?.message || '').includes('CANCELLED');
       Alert.alert(
-        cancelled ? 'Trim Cancelled' : 'Download Error',
-        cancelled
-          ? 'The clip download was cancelled.'
-          : (err?.message || 'Failed to download video clip. Please check connection and try again.')
+        isCancelled ? 'Trim Cancelled' : 'Trim Error',
+        isCancelled
+          ? 'The clip extraction was cancelled.'
+          : (err?.message ? `Failed to extract clip: ${err.message}` : 'Unable to extract clip from this stream. Please check your network or try another stream.')
       );
     }
   };
