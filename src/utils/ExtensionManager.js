@@ -735,9 +735,9 @@ const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
     return { match: true, score: 80, ratio: 0.8 }; // Fallback lenient match
   }
 
-  // 1. Stream Type Verification (Reject movie query matching TV pattern, or series query matching standalone movie)
-  const isExplicitTvPattern = /\b(season\s*\d+|s\d{1,2}e\d{1,2}|complete\s+series|s0\d|s[1-9]\b)\b/i.test(postTitle);
-  if (streamType === 'movie' && isExplicitTvPattern && !/\b(episode\s+[ivx\d]+|part\s+[ivx\d]+)\b/i.test(rawMetaTitle)) {
+  // 1. Stream Type Verification
+  const isExplicitTvPattern = /\b(season\s*\d+|s\d{1,2}e\d{1,2}|complete\s+series|complete\s+season|all\s+seasons|s0\d|s[1-9]\b)\b/i.test(postTitle);
+  if (streamType === 'movie' && isExplicitTvPattern && !/\b(episode\s+[ivx\d]+|part\s+[ivx\d]+|collection)\b/i.test(rawMetaTitle)) {
     return { match: false, score: 0, reason: 'tv_season_in_movie_search' };
   }
   if (streamType === 'series') {
@@ -747,7 +747,7 @@ const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
     }
   }
 
-  // 2. Release Year Verification (Allow up to 2 years tolerance for OTT/WEB-DL release dates)
+  // 2. Release Year Verification (Allow up to 2 years tolerance for WEB-DL / OTT release dates)
   if (streamType !== 'series') {
     const postYearMatch = postTitle.match(/\b(19\d{2}|20\d{2})\b/);
     if (queryYear && postYearMatch && /^\d{4}$/.test(queryYear)) {
@@ -775,14 +775,14 @@ const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
   const matchedWords = queryWords.filter(w => postWords.has(w));
 
   const overlapRatio = queryWords.length > 0 ? matchedWords.length / queryWords.length : 0;
-  if (overlapRatio >= 0.35) {
+  if (overlapRatio >= 0.30) {
     return { match: true, score: Math.round(100 + overlapRatio * 50), ratio: overlapRatio };
   }
 
-  // 6. Similarity Ratio (Levenshtein) - relaxed threshold (>= 0.40)
+  // 6. Similarity Ratio (Levenshtein) - relaxed threshold (>= 0.35)
   const ratio = calculateLevenshteinSimilarity(normQueryCore, normPostCore);
-  if (ratio < 0.40) {
-    return { match: false, reason: `similarity_below_threshold (${ratio.toFixed(2)} < 0.40)`, score: Math.round(ratio * 100), ratio };
+  if (ratio < 0.35) {
+    return { match: false, reason: `similarity_below_threshold (${ratio.toFixed(2)} < 0.35)`, score: Math.round(ratio * 100), ratio };
   }
 
   return { match: true, score: Math.round(ratio * 100), ratio };
@@ -2693,7 +2693,7 @@ class ExtensionManager {
           });
 
           matchingPosts.sort((a, b) => b.score - a.score);
-          topPosts = matchingPosts.slice(0, 4).map(item => item.post);
+          topPosts = matchingPosts.slice(0, 8).map(item => item.post);
         }
 
         if (topPosts.length === 0) {
@@ -2848,10 +2848,10 @@ class ExtensionManager {
 
           let resolvedStreams = [];
 
-          // 3. Resolve stream mirrors with bounded concurrency (up to 6 quality targets, max 2 concurrent)
+          // 3. Resolve stream mirrors with bounded concurrency (up to 12 quality targets, max 3 concurrent)
           const safeSignal = abortSignal || { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
-          const activeTargets = streamTargets.slice(0, 6);
-          const TARGET_CONCURRENCY = 2;
+          const activeTargets = streamTargets.slice(0, 12);
+          const TARGET_CONCURRENCY = 3;
           const targetExecuting = new Set();
           for (const target of activeTargets) {
             if (abortSignal?.aborted) break;
@@ -3086,8 +3086,8 @@ class ExtensionManager {
 
     console.log(`[ExtensionManager] Launching ${providersToRun.length} providers (${tier1Providers.length} Tier-1 primary first) in high-speed dynamic worker pool...`);
     
-    // Dynamic Worker Pool — 15 concurrent (Vega parity: all providers fire in parallel)
-    const CONCURRENCY_LIMIT = 15;
+    // Dynamic Worker Pool — 12 concurrent (Vega parity: all providers fire in parallel)
+    const CONCURRENCY_LIMIT = 12;
     const executing = new Set();
     for (let i = 0; i < providersToRun.length; i++) {
       if (abortSignal?.aborted) break;

@@ -1381,12 +1381,12 @@ export default function PlayerScreen() {
         loadingRotateAnim.setValue(0);
         loadingPulseAnim.setValue(0);
         const rotateLoop = Animated.loop(
-            Animated.timing(loadingRotateAnim, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true }),
+            Animated.timing(loadingRotateAnim, { toValue: 1, duration: 1200, easing: Easing.linear, useNativeDriver: true }),
         );
         const pulseLoop = Animated.loop(
             Animated.sequence([
-                Animated.timing(loadingPulseAnim, { toValue: 1, duration: 760, useNativeDriver: true }),
-                Animated.timing(loadingPulseAnim, { toValue: 0, duration: 760, useNativeDriver: true }),
+                Animated.timing(loadingPulseAnim, { toValue: 1, duration: 850, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+                Animated.timing(loadingPulseAnim, { toValue: 0, duration: 850, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
             ]),
         );
         rotateLoop.start();
@@ -2404,8 +2404,9 @@ export default function PlayerScreen() {
     }, [activeVideoHeight]);
 
     const displayTitle = mediaTitle || cleanTitle(title) || 'Streaming Video';
-    const isLoadingActive = (showInitialLoad || (isBuffering && hasReceivedProgressRef.current) || isSeekingRef.current) && !errorMsg;
     const isInitialLoading = showInitialLoad && !hasReceivedProgressRef.current;
+    const isMidPlayBuffering = (isBuffering || isSeekingRef.current) && hasReceivedProgressRef.current && !showInitialLoad;
+    const isLoadingActive = (isInitialLoading || isMidPlayBuffering) && !errorMsg;
 
     // Stable callbacks for BottomMenuRow props so React.memo can actually bail out
     // on re-renders triggered by currentTime / duration progress ticks.
@@ -2930,15 +2931,14 @@ export default function PlayerScreen() {
                         </LinearGradient>
                 </Animated.View>
 
-                {/* Stremio-style Loading/Buffering Screen */}
-                {isLoadingActive && (
+                {/* Initial Warm-Up Full-Screen Loader */}
+                {isInitialLoading && !errorMsg && (
                     <Animated.View 
                         style={[
                             styles.stremioLoaderContainer, 
-                            showInitialLoad ? { backgroundColor: '#0c0c12' } : { backgroundColor: 'rgba(12, 12, 18, 0.9)' },
-                            showInitialLoad ? { opacity: overlayOpacity } : { opacity: 1 }
+                            { backgroundColor: '#0c0c12', opacity: overlayOpacity }
                         ]} 
-                        pointerEvents={isInitialLoading ? 'auto' : 'none'}
+                        pointerEvents="auto"
                     >
                         {/* Full-screen Background Banner */}
                         {finalBackground ? (
@@ -2956,22 +2956,20 @@ export default function PlayerScreen() {
                         ) : null}
 
                         {/* Dedicated Top-Left Back Button for Loading Screen */}
-                        {isInitialLoading && (
-                            <TouchableOpacity
-                                style={[
-                                    styles.loadingBackButton,
-                                    {
-                                        top: Math.max(16, insets.top),
-                                        left: Math.max(24, insets.left),
-                                    }
-                                ]}
-                                onPress={handleClose}
-                                activeOpacity={0.7}
-                                hitSlop={{ top: 15, left: 15, right: 15, bottom: 15 }}
-                            >
-                                <Ionicons name="chevron-back" size={28} color="#fff" />
-                            </TouchableOpacity>
-                        )}
+                        <TouchableOpacity
+                            style={[
+                                styles.loadingBackButton,
+                                {
+                                    top: Math.max(16, insets.top),
+                                    left: Math.max(24, insets.left),
+                                }
+                            ]}
+                            onPress={handleClose}
+                            activeOpacity={0.7}
+                            hitSlop={{ top: 15, left: 15, right: 15, bottom: 15 }}
+                        >
+                            <Ionicons name="chevron-back" size={28} color="#fff" />
+                        </TouchableOpacity>
 
                         <Animated.View style={[
                             { alignItems: 'center', justifyContent: 'center' },
@@ -3070,6 +3068,13 @@ export default function PlayerScreen() {
                             </View>
                         </Animated.View>
                     </Animated.View>
+                )}
+
+                {/* Non-Intrusive Mid-Play Buffering Spinner (When playback has already started) */}
+                {isMidPlayBuffering && !errorMsg && (
+                    <View style={styles.midPlayBufferContainer} pointerEvents="none">
+                        <ActivityIndicator size="large" color="#A78BFA" />
+                    </View>
                 )}
 
                 {/* Skip Intro Floating Button (hides after skipping, passing 120s, or if resumed past intro) */}
@@ -3199,7 +3204,7 @@ export default function PlayerScreen() {
                         <Text style={styles.modalDescription}>
                             Select a video streaming quality. Higher options require more network bandwidth.
                         </Text>
-                        <ScrollView style={{ maxHeight: 300, marginTop: 12 }} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={{ maxHeight: 220, marginTop: 12 }} keyboardShouldPersistTaps="handled">
                             {QUALITY_OPTIONS.map((q, idx) => {
                                 const isActive = idx === qualityIndex;
                                 return (
@@ -3235,7 +3240,7 @@ export default function PlayerScreen() {
                         <Text style={styles.modalDescription}>
                             Adjust the playback speed of the video.
                         </Text>
-                        <ScrollView style={{ maxHeight: 300, marginTop: 12 }} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={{ maxHeight: 220, marginTop: 12 }} keyboardShouldPersistTaps="handled">
                             {SPEED_OPTIONS.map((speed, idx) => {
                                 const isActive = idx === speedIndex;
                                 return (
@@ -3273,7 +3278,7 @@ export default function PlayerScreen() {
                                 ? 'Select an embedded audio track from the video stream.'
                                 : 'Select a different audio language or dubbed track.'}
                         </Text>
-                        <ScrollView style={{ maxHeight: 300, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={{ maxHeight: 220, marginTop: 4 }} keyboardShouldPersistTaps="handled">
                             {availableAudioTracks.length > 0 ? (
                                 <>
                                     <TouchableOpacity
@@ -3354,7 +3359,7 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setFilesModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Torrent Files ({torrentFiles.length})</Text>
-                        <ScrollView style={{ maxHeight: 300, marginTop: 10 }} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={{ maxHeight: 220, marginTop: 10 }} keyboardShouldPersistTaps="handled">
                             {torrentFiles.map((file, idx) => {
                                 const isActive = idx === currentFileIdx;
                                 return (
@@ -3421,7 +3426,7 @@ export default function PlayerScreen() {
                             <Text style={styles.externalSubName} numberOfLines={1}>{externalSubtitleName}</Text>
                         ) : null}
                         <Text style={styles.modalSectionHeader}>Embedded</Text>
-                        <ScrollView style={{ maxHeight: 300, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={{ maxHeight: 200, marginTop: 4 }} keyboardShouldPersistTaps="handled">
                             <TouchableOpacity
                                 style={[styles.trackButton, selectedTextTrack === -1 && styles.trackButtonActive]}
                                 onPress={() => { setSelectedTextTrack(-1); setSubtitleMenuOpen(false); }}
@@ -3482,7 +3487,7 @@ export default function PlayerScreen() {
                         <Text style={styles.modalDescription}>
                             Switch between streaming sources, qualities (4K/1080p/720p), or provider servers.
                         </Text>
-                        <ScrollView style={{ maxHeight: 340, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={{ maxHeight: 220, marginTop: 4 }} keyboardShouldPersistTaps="handled">
                             {streamsList.map((st, idx) => {
                                 const isActive = idx === selectedStreamIndex || (st.url && st.url === safeUrl);
                                 const q = st.quality || 'HD';
@@ -3834,6 +3839,12 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         zIndex: 5,
     },
+    midPlayBufferContainer: {
+        ...StyleSheet.absoluteFillObject,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 4,
+    },
     stremioLoaderPoster: {
         width: 140,
         height: 210,
@@ -3953,11 +3964,13 @@ const styles = StyleSheet.create({
     modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 12 },
     modalCard: {
         width: '100%',
-        maxWidth: 680,
+        maxWidth: 580,
+        maxHeight: '85%',
+        flexShrink: 1,
         borderRadius: 24,
-        backgroundColor: 'rgba(18, 18, 18, 0.9)',
+        backgroundColor: 'rgba(18, 18, 18, 0.94)',
         paddingHorizontal: 20,
-        paddingVertical: 20,
+        paddingVertical: 16,
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.1)',
         shadowColor: '#000',

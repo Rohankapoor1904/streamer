@@ -317,8 +317,10 @@ const queueStreams = (newStreams, signal) => {
 
       let queryMeta = {
         name: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Movie',
+        title: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Movie',
         year: meta?.year || item?.year || meta?.releaseInfo || item?.release_date?.slice?.(0, 4) || '',
         imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
+        imdb_id: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
         tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || '',
         id: itemId,
         type: mediaType || 'movie',

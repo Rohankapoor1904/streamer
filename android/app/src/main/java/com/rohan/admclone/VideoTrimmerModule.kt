@@ -322,10 +322,17 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         // Stop processing a track once it passes the end boundary.
         if (ptsUs < 0 || ptsUs > endUs) {
-          if (isVideo) videoDone = true
-          if (isAudio) audioDone = true
-          extractor.unselectTrack(trackIndex)
+          if (isVideo) {
+            videoDone = true
+            extractor.unselectTrack(videoTrackIdx)
+          }
+          if (isAudio && audioTrackIdx >= 0) {
+            audioDone = true
+            extractor.unselectTrack(audioTrackIdx)
+          }
           if (videoDone && audioDone) break
+          // If the current track was unselected or invalid, check remaining tracks before advance
+          if (extractor.sampleTrackIndex < 0) break
           extractor.advance()
           continue
         }
@@ -351,8 +358,10 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         // Samples MUST be written in extractor (decode) order — the encoder's
         // reference structure depends on it. MediaMuxer builds the ctts table
         // for the non-monotonic PTS B-frames produce, so the true PTS is kept
-        // and only exact duplicates (broken encodes) are nudged forward.
+        // and only negative PTS relative to anchorUs or exact duplicate video PTS are adjusted.
         var outTs = ptsUs - anchorUs
+        if (outTs < 0) outTs = 0L
+
         val muxTrack: Int
         val isSync: Boolean
         if (isVideo) {
@@ -377,10 +386,8 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           // monotonic timestamp; shifting one sample is better than dropping
           // it (dropped frames = fast-forward-looking playback).
           Log.w("VideoTrimmer", "writeSampleData retry (${e.message})")
-          info.presentationTimeUs =
-            (if (isVideo) lastVideoTsUs else lastAudioTsUs).let { prev ->
-              Math.max(prev + 1, outTs)
-            }
+          val prev = if (isVideo) lastVideoTsUs else lastAudioTsUs
+          info.presentationTimeUs = Math.max(if (prev >= 0) prev + 1 else 0L, outTs)
           try {
             muxerRef.writeSampleData(muxTrack, buffer, info)
           } catch (e2: Exception) {
@@ -460,14 +467,16 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
   }
 
   private fun isMuxableAudio(mime: String): Boolean {
-    // MediaMuxer carries these in MP4 containers. AC3/E-AC3 are included even
-    // though some devices reject them — the per-candidate addTrack try/catch
-    // falls through to the next audio track instead of killing the trim,
-    // and `hasAudio` reports the outcome back to JS.
+    // MediaMuxer carries these in MP4 containers. AC3/E-AC3, MP3, and Opus are included
+    // even though some device MediaMuxer implementations reject them — the per-candidate
+    // addTrack try/catch falls through to the next candidate audio track instead of
+    // failing the trim, and `hasAudio` reports the outcome back to JS.
     return mime.equals("audio/mp4a-latm", true) ||  // AAC
+      mime.equals("audio/mpeg", true) ||            // MP3
+      mime.equals("audio/mp3", true) ||             // MP3 alias
       mime.equals("audio/ac3", true) ||             // Dolby Digital
       mime.equals("audio/eac3", true) ||            // Dolby Digital Plus
-      mime.equals("audio/opus", true) ||           // Opus
+      mime.equals("audio/opus", true) ||            // Opus
       mime.equals("audio/amr-wb", true) ||
       mime.equals("audio/3gpp", true)
   }
