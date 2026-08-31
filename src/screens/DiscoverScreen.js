@@ -1049,10 +1049,15 @@ const styles = StyleSheet.create({
     // Hero Banner
     heroBanner: {
         width: '100%',
-        height: HERO_HEIGHT,
-        borderRadius: 20,
+        height: 280,
+        borderRadius: 24,
         overflow: 'hidden',
-        marginBottom: 16,
+        marginBottom: 20,
+        elevation: 10,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.35,
+        shadowRadius: 16,
     },
     heroImage: {
         width: '100%',
@@ -1223,10 +1228,12 @@ const styles = StyleSheet.create({
     // Continue Watching
     cwSectionTitle: { fontSize: 20, fontWeight: '800' },
     cwCard: {
-        width: 130,
+        width: 140,
         marginRight: 12,
-        borderRadius: 16,
+        borderRadius: 18,
         overflow: 'hidden',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.08)',
     },
     cwPoster: { width: '100%', height: 180 },
     cwPosterFallback: {

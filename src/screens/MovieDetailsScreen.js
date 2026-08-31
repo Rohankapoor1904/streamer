@@ -29,7 +29,7 @@ import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 
-const HERO_HEIGHT = 340;
+const HERO_HEIGHT = 360;
 
 const getStreamDedupKey = (stream) => {
   if (!stream) return '';
@@ -1086,7 +1086,7 @@ const styles = StyleSheet.create({
   seasonTabText: { fontSize: 15, fontWeight: '600' },
 
   episodesList: { gap: 20 },
-  episodeCard: { flexDirection: 'row', borderRadius: 16, padding: 10, overflow: 'hidden' },
+  episodeCard: { flexDirection: 'row', borderRadius: 20, padding: 12, overflow: 'hidden' },
   epImageContainer: { width: 130, height: 78, borderRadius: 12, overflow: 'hidden', position: 'relative' },
   epImage: { width: '100%', height: '100%' },
   watchedToggle: { position: 'absolute', top: 4, right: 4, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 6, padding: 6 },

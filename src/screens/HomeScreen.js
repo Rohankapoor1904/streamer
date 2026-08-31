@@ -528,7 +528,7 @@ const styles = StyleSheet.create({
   },
   primaryBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   // Card
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14 },
+  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 10 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10, gap: 10 },
   fileIconWrap: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   cardTitleWrap: { flex: 1, gap: 4 },

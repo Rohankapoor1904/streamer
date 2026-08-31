@@ -954,7 +954,7 @@ const styles = StyleSheet.create({
   addonTab: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
   addonTabText: { fontWeight: '700', fontSize: 13 },
   streamsList: { flex: 1 },
-  streamCard: { padding: 16, borderRadius: 16, marginBottom: 14, borderWidth: 1 },
+  streamCard: { padding: 16, borderRadius: 20, marginBottom: 14, borderWidth: 1, elevation: 3, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 8 },
   streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
   playIconContainer: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   streamName: { fontSize: 16, fontWeight: '700', flex: 1 },
