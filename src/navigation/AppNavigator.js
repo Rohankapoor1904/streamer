@@ -84,6 +84,9 @@ const MainTabs = React.memo(function MainTabs() {
                 },
                 tabBarActiveTintColor: theme.colors.primary,
                 tabBarInactiveTintColor: theme.colors.textSecondary,
+                tabBarActiveIndicatorStyle: {
+                    backgroundColor: 'transparent',
+                },
                 tabBarStyle: {
                     position: 'absolute',
                     left: 12,
