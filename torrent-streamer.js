@@ -30,6 +30,7 @@ const client = new WebTorrent({
   utp: true,
 });
 const app = express();
+app.disable('x-powered-by');
 
 const activeTorrents = new Map();
 const inflightCreates = new Map();
