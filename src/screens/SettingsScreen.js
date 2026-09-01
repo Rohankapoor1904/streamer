@@ -616,7 +616,7 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>ADM Stream Downloader v{Constants.expoConfig?.version ?? Constants.manifest?.version ?? '1.2.3'}</Text>
+          <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>ADM Stream Downloader v{Constants.expoConfig?.version ?? Constants.manifest?.version ?? '1.2.4'}</Text>
         </ScrollView>
       </KeyboardAvoidingView>
 

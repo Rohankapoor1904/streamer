@@ -6,6 +6,13 @@ pluginManagement {
     }.standardOutput.asText.get().trim()
   ).getParentFile().absolutePath
   includeBuild(reactNativeGradlePlugin)
+
+  repositories {
+    gradlePluginPortal()
+    google()
+    mavenCentral()
+    maven { url 'https://homeless-pets-foundation.github.io/ffmpeg-kit-maven' }
+  }
   
   def expoPluginsPath = new File(
     providers.exec {

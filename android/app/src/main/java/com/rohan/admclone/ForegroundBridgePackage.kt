@@ -10,7 +10,8 @@ class ForegroundBridgePackage : ReactPackage {
     return listOf(
       ForegroundBridgeModule(reactContext),
       VideoTrimmerModule(reactContext),
-      AppStorageModule(reactContext)
+      AppStorageModule(reactContext),
+      FFmpegTrimmerModule(reactContext)
     )
   }
 

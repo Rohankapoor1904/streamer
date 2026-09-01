@@ -9,10 +9,18 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.StatisticsCallback
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
 import java.util.concurrent.Executors
 
 class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
@@ -36,7 +44,15 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod fun addListener(eventName: String?) {}
   @ReactMethod fun removeListeners(count: Double) {}
-  @ReactMethod fun cancelFFmpegTrim(requestId: String?) { cancelled = true; try { FFmpegKit.cancel() } catch (_: Exception) {} }
+
+  @ReactMethod
+  fun cancelTrim(promise: Promise) {
+    cancelled = true
+    try {
+      FFmpegKit.cancel()
+    } catch (_: Exception) {}
+    promise.resolve(true)
+  }
 
   @ReactMethod
   fun trimWithFFmpeg(
@@ -46,17 +62,19 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
     endMs: Double,
     headers: ReadableMap?,
     requestId: String?,
+    audioTrackIndex: Double?,
     promise: Promise
   ) {
     executor.execute {
       var tmpFile: File? = null
+      var proxy: LocalStreamProxy? = null
       cancelled = false
       try {
         if (endMs <= startMs) { promise.reject("INVALID_RANGE", "endMs must be > startMs"); return@execute }
         val destFile = File(if (destPath.startsWith("file://")) destPath.substring(7) else destPath)
         destFile.parentFile?.mkdirs()
         if (destFile.exists()) destFile.delete()
-        tmpFile = File("${destFile.absolutePath}.tmp_ffmpeg")
+        tmpFile = File(destFile.parentFile, "tmp_${System.currentTimeMillis()}.mp4")
         if (tmpFile.exists()) tmpFile.delete()
 
         val startSec = startMs / 1000.0
@@ -64,51 +82,79 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
         val durationStr = String.format("%.3f", durationSec)
         val startStr = String.format("%.3f", startSec)
 
-        // FFmpegKit v6 re-splits even ARRAY args on whitespace/newlines — embedded \r\n in
-        // -headers value corrupt the arg list ("Unrecognized option 'preset'" bug).
-        // Solution: build headers with NO newlines at all — use single-space separated "k: v" pairs.
-        // FFmpeg's http protocol accepts multiple headers this way via -headers only when CRLF present,
-        // so instead we pass ONLY the essential headers via dedicated flags that take plain single-line values:
-        //   -user_agent "<ua>"  and  -referer "<url>"
-        var userAgent = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-        var referer = ""
-        var cookie = ""
-        if (headers != null) {
-          val iter = headers.keySetIterator()
-          while (iter.hasNextKey()) {
-            val key = iter.nextKey()
-            val value = headers.getString(key) ?: continue
-            val lower = key.lowercase()
-            when {
-              lower == "user-agent" || lower == "useragent" -> userAgent = value
-              lower == "referer" || lower == "referrer" -> referer = value
-              lower == "cookie" -> cookie = value.replace("\r", "").replace("\n", " ") // strip newlines, keep single line
+        emitProgress(requestId, 5, "Connecting stream proxy…")
+
+        val inputUrl = if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
+          proxy = LocalStreamProxy(sourceUrl, headers)
+          proxy.proxyUrl
+        } else {
+          if (sourceUrl.startsWith("file://")) sourceUrl.substring(7) else sourceUrl
+        }
+
+        if (cancelled) { promise.reject("FFMPEG_CANCELLED", "Cancelled"); return@execute }
+
+        emitProgress(requestId, 10, "Analyzing audio/video tracks…")
+
+        // Probe media information to find exact audio stream index and video codec
+        var chosenAudioStreamIdx = 0
+        var isAv1Video = false
+        try {
+          val probeSession = FFprobeKit.getMediaInformation(inputUrl)
+          val mediaInfo = probeSession.mediaInformation
+          if (mediaInfo != null) {
+            val streams = mediaInfo.streams ?: emptyList()
+            val audioStreams = streams.filter { it.type.equals("audio", ignoreCase = true) }
+            val videoStreams = streams.filter { it.type.equals("video", ignoreCase = true) }
+
+            if (videoStreams.isNotEmpty()) {
+              val vCodec = (videoStreams[0].codec ?: "").lowercase()
+              isAv1Video = vCodec.contains("av1") || vCodec.contains("av01")
+              Log.i("FFmpegTrimmer", "Detected video codec: $vCodec, isAv1: $isAv1Video")
+            }
+
+            if (audioStreams.isNotEmpty()) {
+              val rawIdx = (audioTrackIndex ?: 0.0).toInt()
+              // Try matching by language if user wanted Hindi
+              val hindiIdx = audioStreams.indexOfFirst { stream ->
+                val lang = (stream.getStringProperty("language") ?: stream.getStringProperty("tags/language") ?: "").lowercase()
+                val title = (stream.getStringProperty("title") ?: stream.getStringProperty("tags/title") ?: "").lowercase()
+                lang.contains("hin") || lang.contains("hi") || title.contains("hindi") || title.contains("hin")
+              }
+
+              chosenAudioStreamIdx = when {
+                hindiIdx >= 0 && (rawIdx > 0 || (audioTrackIndex != null && audioTrackIndex > 0)) -> hindiIdx
+                rawIdx in audioStreams.indices -> rawIdx
+                rawIdx >= audioStreams.size -> audioStreams.size - 1
+                else -> 0
+              }
+              Log.i("FFmpegTrimmer", "Probed ${audioStreams.size} audio tracks. Selected index=$chosenAudioStreamIdx (req=$rawIdx, hindiMatch=$hindiIdx)")
             }
           }
+        } catch (pe: Exception) {
+          Log.w("FFmpegTrimmer", "FFprobe failed: ${pe.message}, fallback to index mapping")
+          val rawIdx = (audioTrackIndex ?: 0.0).toInt().coerceAtLeast(0)
+          chosenAudioStreamIdx = if (rawIdx > 2) 2 else rawIdx
         }
-        // Single-line combined header string (FFmpeg -headers accepts "k1: v1\r\nk2: v2" but we
-        // CANNOT risk newlines with ffmpeg-kit's arg splitting. Use -user_agent/-referer/-cookies instead.
-        // -cookies expects "key=value; key2=value2" single-line format.
-        val cookieArg = cookie.replace(Regex("^Cookie:\\s*"), "").trim()
-        Log.i("FFmpegTrimmer", "trimWithFFmpeg start $startStr duration $durationStr source=$sourceUrl")
-        emitProgress(requestId, 5, "FFmpeg preparing…")
 
-        // Build argument ARRAY with single-line-safe header flags only.
-        // NEVER use -headers (needs \r\n which ffmpeg-kit's splitter breaks on).
+        val audioMap = "0:a:$chosenAudioStreamIdx"
+        Log.i("FFmpegTrimmer", "trimWithFFmpeg start $startStr duration $durationStr audioMap=$audioMap isAv1=$isAv1Video source=$sourceUrl")
+
+        // Fast Stream Copy Engine: -c:v copy (~5s) + Universal 44.1kHz AAC-LC stereo audio
         val args = mutableListOf<String>()
         args.add("-y")
-        args.add("-user_agent"); args.add(userAgent)
-        if (referer.isNotEmpty()) { args.add("-referer"); args.add(referer) }
-        if (cookieArg.isNotEmpty()) { args.add("-cookies"); args.add(cookieArg) }
         args.add("-ss"); args.add(startStr)
-        args.add("-i"); args.add(sourceUrl)
+        args.add("-i"); args.add(inputUrl)
         args.add("-t"); args.add(durationStr)
         args.add("-map"); args.add("0:v:0?")
-        args.add("-map"); args.add("0:a:0?")
+        args.add("-map"); args.add(audioMap)
         args.add("-c:v"); args.add("copy")
         args.add("-c:a"); args.add("aac")
+        args.add("-profile:a"); args.add("aac_low")
         args.add("-ac"); args.add("2")
+        args.add("-ar"); args.add("44100")
         args.add("-b:a"); args.add("128k")
+        args.add("-avoid_negative_ts"); args.add("make_zero")
+        args.add("-f"); args.add("mp4")
         args.add("-movflags"); args.add("+faststart")
         args.add(tmpFile.absolutePath)
         Log.i("FFmpegTrimmer", "FFmpeg copy args: ${args.joinToString(" ")}")
@@ -118,7 +164,7 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
             val timeMs = stats.time
             val totalMs = (endMs - startMs).toLong()
             if (totalMs > 0 && timeMs > 0) {
-              val pct = (10 + (80 * timeMs / totalMs).toInt()).coerceIn(10, 90)
+              val pct = (20 + (70 * timeMs / totalMs).toInt()).coerceIn(20, 90)
               emitProgress(requestId, pct, "FFmpeg cutting…")
             }
           } catch (_: Exception) {}
@@ -126,37 +172,38 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
         val session = FFmpegKit.executeWithArguments(args.toTypedArray())
         val returnCode = session.returnCode
         if (ReturnCode.isSuccess(returnCode)) {
-          Log.i("FFmpegTrimmer", "FFmpeg copy succeeded")
+          Log.i("FFmpegTrimmer", "FFmpeg cut succeeded")
         } else {
           val logs = session.allLogsAsString ?: ""
-          Log.w("FFmpegTrimmer", "FFmpeg copy failed code=$returnCode logs=${logs.take(2000)}")
+          Log.w("FFmpegTrimmer", "FFmpeg cut failed code=$returnCode errorTail=${logs.takeLast(2000)}")
           if (cancelled) throw Exception("Cancelled")
-          emitProgress(requestId, 15, "FFmpeg re-encoding…")
+          emitProgress(requestId, 30, "Retrying with fallback transcode…")
           val argsRe = mutableListOf<String>()
           argsRe.add("-y")
-          argsRe.add("-user_agent"); argsRe.add(userAgent)
-          if (referer.isNotEmpty()) { argsRe.add("-referer"); argsRe.add(referer) }
-          if (cookieArg.isNotEmpty()) { argsRe.add("-cookies"); argsRe.add(cookieArg) }
           argsRe.add("-ss"); argsRe.add(startStr)
-          argsRe.add("-i"); argsRe.add(sourceUrl)
+          argsRe.add("-i"); argsRe.add(inputUrl)
           argsRe.add("-t"); argsRe.add(durationStr)
           argsRe.add("-map"); argsRe.add("0:v:0?")
-          argsRe.add("-map"); argsRe.add("0:a:0?")
-          argsRe.add("-c:v"); argsRe.add("libx264")
-          argsRe.add("-preset"); argsRe.add("ultrafast")
-          argsRe.add("-crf"); argsRe.add("23")
+          argsRe.add("-map"); argsRe.add(audioMap)
+          argsRe.add("-c:v"); argsRe.add("mpeg4")
+          argsRe.add("-q:v"); argsRe.add("4")
+          argsRe.add("-pix_fmt"); argsRe.add("yuv420p")
           argsRe.add("-c:a"); argsRe.add("aac")
+          argsRe.add("-profile:a"); argsRe.add("aac_low")
           argsRe.add("-ac"); argsRe.add("2")
+          argsRe.add("-ar"); argsRe.add("44100")
           argsRe.add("-b:a"); argsRe.add("128k")
+          argsRe.add("-avoid_negative_ts"); argsRe.add("make_zero")
+          argsRe.add("-f"); argsRe.add("mp4")
           argsRe.add("-movflags"); argsRe.add("+faststart")
           argsRe.add(tmpFile.absolutePath)
-          Log.i("FFmpegTrimmer", "FFmpeg re-encode args: ${argsRe.joinToString(" ")}")
-          val session2 = FFmpegKit.executeWithArguments(argsRe.toTypedArray())
-          if (!ReturnCode.isSuccess(session2.returnCode)) {
-            val logs2 = session2.allLogsAsString ?: ""
-            Log.e("FFmpegTrimmer", "FFmpeg re-encode failed: ${logs2.take(3000)}")
+          Log.i("FFmpegTrimmer", "FFmpeg fallback args: ${argsRe.joinToString(" ")}")
+          val sessionRe = FFmpegKit.executeWithArguments(argsRe.toTypedArray())
+          if (!ReturnCode.isSuccess(sessionRe.returnCode)) {
+            val logsRe = sessionRe.allLogsAsString ?: ""
+            Log.e("FFmpegTrimmer", "FFmpeg fallback failed: ${logsRe.takeLast(2000)}")
             try { tmpFile.delete() } catch (_: Exception) {}
-            promise.reject("FFMPEG_ERROR", "FFmpeg failed: ${session2.failStackTrace ?: logs2.take(500)}")
+            promise.reject("FFMPEG_ERROR", "FFmpeg failed: ${sessionRe.failStackTrace ?: logsRe.takeLast(500)}")
             return@execute
           }
         }
@@ -182,7 +229,114 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
         promise.reject("FFMPEG_EXCEPTION", e.message ?: "FFmpeg trim failed")
       } finally {
         try { FFmpegKitConfig.enableStatisticsCallback(null) } catch (_: Exception) {}
+        try { proxy?.close() } catch (_: Exception) {}
       }
+    }
+  }
+
+  /**
+   * Embedded local HTTP Range proxy running on 127.0.0.1.
+   * Bridges FFmpeg's plain HTTP requests to the remote HTTPS stream with full 206 Partial Content support.
+   */
+  private class LocalStreamProxy(
+    private val remoteUrl: String,
+    private val requestHeaders: ReadableMap?
+  ) : AutoCloseable {
+    private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    val port: Int = serverSocket.localPort
+    val proxyUrl: String = "http://127.0.0.1:$port/stream.mkv"
+    @Volatile private var isRunning = true
+    private val thread = Thread {
+      while (isRunning) {
+        try {
+          val client = serverSocket.accept() ?: break
+          Thread { handleClient(client) }.start()
+        } catch (_: Exception) { break }
+      }
+    }.apply { isDaemon = true; start() }
+
+    private fun handleClient(client: Socket) {
+      try {
+        client.use { s ->
+          val inStream = s.getInputStream()
+          val outStream = s.getOutputStream()
+          val reader = BufferedReader(InputStreamReader(inStream, Charsets.ISO_8859_1))
+          val firstLine = reader.readLine() ?: return
+          var rangeHeader: String? = null
+          var line: String?
+          while (reader.readLine().also { line = it } != null && line!!.isNotEmpty()) {
+            if (line!!.startsWith("Range:", ignoreCase = true)) {
+              rangeHeader = line!!.substring(6).trim()
+            }
+          }
+
+          var target = remoteUrl
+          var remoteConn: HttpURLConnection? = null
+          var attempts = 0
+          while (attempts < 4) {
+            val url = URL(target)
+            remoteConn = url.openConnection() as HttpURLConnection
+            remoteConn.connectTimeout = 12000
+            remoteConn.readTimeout = 20000
+            remoteConn.instanceFollowRedirects = false
+            if (requestHeaders != null) {
+              val iter = requestHeaders.keySetIterator()
+              while (iter.hasNextKey()) {
+                val k = iter.nextKey()
+                val v = requestHeaders.getString(k)
+                if (v != null) remoteConn.setRequestProperty(k, v)
+              }
+            }
+            if (remoteConn.getRequestProperty("User-Agent") == null) {
+              remoteConn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+            }
+            if (rangeHeader != null) {
+              remoteConn.setRequestProperty("Range", rangeHeader)
+            }
+            remoteConn.connect()
+            val code = remoteConn.responseCode
+            if (code in 301..308) {
+              val loc = remoteConn.getHeaderField("Location")
+              remoteConn.disconnect()
+              if (loc != null) {
+                target = if (loc.startsWith("http")) loc else url.protocol + "://" + url.host + (if (url.port != -1) ":${url.port}" else "") + loc
+                attempts++
+                continue
+              }
+            }
+            break
+          }
+
+          val code = remoteConn?.responseCode ?: 500
+          val statusText = if (code == 206) "206 Partial Content" else if (code == 200) "200 OK" else "$code OK"
+          val responseHeaders = StringBuilder("HTTP/1.1 $statusText\r\n")
+          responseHeaders.append("Accept-Ranges: bytes\r\n")
+          remoteConn?.headerFields?.forEach { (k, vList) ->
+            if (k != null && !k.equals("Transfer-Encoding", ignoreCase = true) && !k.equals("Connection", ignoreCase = true)) {
+              responseHeaders.append("$k: ${vList.joinToString(", ")}\r\n")
+            }
+          }
+          responseHeaders.append("Connection: close\r\n\r\n")
+          outStream.write(responseHeaders.toString().toByteArray(Charsets.ISO_8859_1))
+          outStream.flush()
+
+          val rIn = remoteConn?.inputStream
+          if (rIn != null) {
+            val buf = ByteArray(64 * 1024)
+            var n: Int
+            while (rIn.read(buf).also { n = it } != -1) {
+              outStream.write(buf, 0, n)
+            }
+            outStream.flush()
+          }
+          remoteConn?.disconnect()
+        }
+      } catch (_: Exception) {}
+    }
+
+    override fun close() {
+      isRunning = false
+      try { serverSocket.close() } catch (_: Exception) {}
     }
   }
 }

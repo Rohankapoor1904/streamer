@@ -1115,14 +1115,18 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
     fun processInputSample(srcBuffer: ByteBuffer, size: Int, ptsUs: Long) {
       val dec = decoder ?: return
-      val inIndex = dec.dequeueInputBuffer(2000) // 2s not 10s to avoid 10s lag per sample on slow devices
+      if (size <= 0) return
+      val inIndex = dec.dequeueInputBuffer(2000)
       if (inIndex >= 0) {
         val inBuf = dec.getInputBuffer(inIndex)
-        inBuf?.clear()
-        srcBuffer.position(0)
-        srcBuffer.limit(size)
-        inBuf?.put(srcBuffer)
-        dec.queueInputBuffer(inIndex, 0, size, ptsUs, 0)
+        if (inBuf != null) {
+          inBuf.clear()
+          val copySize = Math.min(size, inBuf.capacity())
+          srcBuffer.position(0)
+          srcBuffer.limit(copySize)
+          inBuf.put(srcBuffer)
+          dec.queueInputBuffer(inIndex, 0, copySize, ptsUs, 0)
+        }
       }
       drain(endOfStream = false)
     }
@@ -1148,11 +1152,14 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           val encInIndex = enc.dequeueInputBuffer(2000)
           if (encInIndex >= 0) {
             val encInBuf = enc.getInputBuffer(encInIndex)
-            encInBuf?.clear()
-            pcmBuffer.position(decBufferInfo.offset)
-            pcmBuffer.limit(decBufferInfo.offset + decBufferInfo.size)
-            encInBuf?.put(pcmBuffer)
-            enc.queueInputBuffer(encInIndex, 0, decBufferInfo.size, decBufferInfo.presentationTimeUs, 0)
+            if (encInBuf != null) {
+              encInBuf.clear()
+              val copySize = Math.min(decBufferInfo.size, encInBuf.capacity())
+              pcmBuffer.position(decBufferInfo.offset)
+              pcmBuffer.limit(decBufferInfo.offset + copySize)
+              encInBuf.put(pcmBuffer)
+              enc.queueInputBuffer(encInIndex, 0, copySize, decBufferInfo.presentationTimeUs, 0)
+            }
           }
         }
         dec.releaseOutputBuffer(decOutIndex, false)

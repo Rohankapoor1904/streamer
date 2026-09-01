@@ -20,6 +20,7 @@ const VideoTrimModal = ({
   currentPosition = 0,
   totalDuration = 0,
   headers = {},
+  audioTrackIndex = 0,
   onClipSaved,
   onDownloadingChange,
   theme,
@@ -31,6 +32,32 @@ const VideoTrimModal = ({
   const [progress, setProgress] = useState(0);
   const [progressPhase, setProgressPhase] = useState('');
   const [savedResult, setSavedResult] = useState(null);
+  const progressTimerRef = useRef(null);
+
+  // Active progress ticker to ensure progress never looks frozen during heavy FFmpeg processing
+  useEffect(() => {
+    if (isDownloading) {
+      progressTimerRef.current = setInterval(() => {
+        setProgress((prev) => {
+          if (prev < 90) {
+            return prev + 1;
+          }
+          return prev;
+        });
+      }, 700);
+    } else {
+      if (progressTimerRef.current) {
+        clearInterval(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (progressTimerRef.current) {
+        clearInterval(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+    };
+  }, [isDownloading]);
 
   // Initialize start & end time relative to current playback position.
   // Playback is paused while the modal is open, so the position the player
@@ -103,6 +130,7 @@ const VideoTrimModal = ({
         totalDuration,
         headers,
         saveToGallery,
+        audioTrackIndex,
         onProgress: (p, phase) => {
           setProgress(p);
           if (phase) setProgressPhase(phase);
@@ -362,15 +390,17 @@ const VideoTrimModal = ({
               {isDownloading ? (
                 <View style={styles.progressContainer}>
                   <View style={styles.progressBarBackground}>
-                    <View style={[styles.progressBarFill, { width: `${progress}%` }]} />
+                    <View style={[styles.progressBarFill, { width: `${Math.max(5, progress)}%` }]} />
                   </View>
                   <View style={styles.progressLabelRow}>
                     <ActivityIndicator size="small" color="#E50914" />
                     <Text style={styles.progressText} numberOfLines={1}>
-                      {progressPhase || 'Downloading Clip…'} {progress}%
+                      {progressPhase || 'Processing Clip & Audio…'} {progress}%
                     </Text>
                   </View>
-                  <Text style={styles.progressHint}>Keep this screen open — trimming uses the live stream</Text>
+                  <Text style={styles.progressHint}>
+                    ⚡ Processing stream in background (may take 10–30s). Please keep this open.
+                  </Text>
                 </View>
               ) : (
                 <TouchableOpacity

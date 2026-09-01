@@ -721,6 +721,30 @@ export default function PlayerScreen() {
     const [selectedVlcAudioTrack, setSelectedVlcAudioTrack] = useState(-1);
     const [availableAudioTracks, setAvailableAudioTracks] = useState([]);
 
+    // Compute active audio track index for clipping / trimming (0-based stream index)
+    const activeAudioTrackIndex = useMemo(() => {
+        if (Array.isArray(availableAudioTracks) && availableAudioTracks.length > 0) {
+            if (selectedVlcAudioTrack !== -1) {
+                const idx = availableAudioTracks.findIndex(t => t.id === selectedVlcAudioTrack);
+                if (idx >= 0) return idx;
+            }
+            const preferredLang = settings?.audioLanguage || preferredAudioLangRef.current;
+            if (preferredLang && preferredLang !== 'None') {
+                const target = preferredLang.toLowerCase();
+                const idx = availableAudioTracks.findIndex(t => {
+                    const n = (t.name || '').toLowerCase();
+                    if (n.includes(target)) return true;
+                    if (target === 'hindi' && (n.includes('hin') || n.includes('hi'))) return true;
+                    if (target === 'english' && (n.includes('eng') || n.includes('en'))) return true;
+                    if (target === 'japanese' && (n.includes('jpn') || n.includes('ja'))) return true;
+                    return false;
+                });
+                if (idx >= 0) return idx;
+            }
+        }
+        return 0;
+    }, [selectedVlcAudioTrack, availableAudioTracks, settings?.audioLanguage]);
+
     // Audio tracks
     const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
     const audioLanguages = useMemo(
@@ -3646,6 +3670,7 @@ export default function PlayerScreen() {
                 currentPosition={currentTime}
                 totalDuration={duration}
                 headers={activeHeaders}
+                audioTrackIndex={activeAudioTrackIndex}
                 onClipSaved={(result) => {
                     try {
                         if (typeof addClipDownload === 'function') {

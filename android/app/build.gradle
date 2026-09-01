@@ -283,6 +283,7 @@ dependencies {
     }
 
     implementation("org.videolan.android:libvlc-all:3.6.3")
+    implementation("com.arthenica:ffmpeg-kit-min:6.0-3")
 }
 
 // Add bundle verification task
