@@ -75,6 +75,11 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun removeListeners(count: Double) {}
 
+  private fun isHlsUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.contains(".m3u8") || lower.contains("mpegurl") || lower.contains("/hls/") || lower.contains("playlist")
+  }
+
   @ReactMethod
   fun trimVideo(
     sourceUrl: String,
@@ -90,6 +95,16 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       cancelled = false
       try {
         throwIfCancelled()
+
+        // HLS streams cannot be remuxed via MediaExtractor - they are segmented playlists, not progressive containers.
+        // Reject early with a clear message so JS can show a user-friendly prompt to pick a progressive MP4 server instead.
+        if (isHlsUrl(sourceUrl)) {
+          promise.reject(
+            "HLS_NOT_SUPPORTED",
+            "This stream is an HLS playlist (.m3u8) which cannot be trimmed directly. Please try a different server (MP4/MKV) from the Streams list."
+          )
+          return@execute
+        }
 
         if (endMs <= startMs) {
           promise.reject(
@@ -164,10 +179,12 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     if (path.startsWith("file://")) path.substring(7) else path
 
   /**
-   * Random-access HTTP DataSource with a 2MB read-ahead sliding memory cache.
-   * This enables Android's native MatroskaExtractor and MP4Extractor to load Cues/moov
-   * atoms located anywhere in remote files (even at the end of 15GB files) using standard
-   * HTTP 206 Partial Content range requests, allowing instantaneous seeking over HTTP.
+   * Random-access HTTP DataSource with a 1MB read-ahead sliding memory cache.
+   * Optimized for torrent-gateway progressive streams and CDN progressive MP4/MKV.
+   * - Handles HTTP redirects (301/302/307/308) with header forwarding.
+   * - Detects servers that ignore Range (return 200 full content) and slices correctly.
+   * - Shorter timeouts (8s/10s) to avoid 12s + 15s lag per seek on slow swarms.
+   * - Probe tries Range:bytes=0-0 first, then HEAD, then len from Content-Length.
    */
   private class HttpMediaDataSource(
     private val sourceUrl: String,
@@ -176,30 +193,93 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     private var contentLength: Long = -1L
     private var cachePos: Long = -1L
     private var cacheData: ByteArray? = null
+    private var isGatewayHost: Boolean = sourceUrl.contains("127.0.0.1") || sourceUrl.contains("localhost") || sourceUrl.contains("/api/stream")
 
     init {
       try {
-        val url = java.net.URL(sourceUrl)
-        val conn = url.openConnection() as java.net.HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 12000
-        conn.readTimeout = 12000
-        applyHeaders(conn)
-        conn.setRequestProperty("Range", "bytes=0-0")
-        conn.connect()
-        val cr = conn.getHeaderField("Content-Range")
-        if (cr != null && cr.contains("/")) {
-          contentLength = cr.substringAfter("/").trim().toLongOrNull() ?: -1L
+        var probeUrl = sourceUrl
+        var attempts = 0
+        var probedLen: Long = -1L
+        // Try Range probe with redirect following (up to 3 hops)
+        while (attempts < 3) {
+          try {
+            val url = java.net.URL(probeUrl)
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            applyHeaders(conn)
+            conn.setRequestProperty("Range", "bytes=0-0")
+            conn.connect()
+            val code = conn.responseCode
+            // Handle redirect
+            if (code in 301..308) {
+              val loc = conn.getHeaderField("Location")
+              if (loc != null && loc.isNotEmpty()) {
+                probeUrl = if (loc.startsWith("http")) loc else url.protocol + "://" + url.host + (if (url.port != -1) ":${url.port}" else "") + loc
+                conn.disconnect()
+                attempts++
+                continue
+              }
+            }
+            val cr = conn.getHeaderField("Content-Range")
+            if (cr != null && cr.contains("/")) {
+              probedLen = cr.substringAfter("/").trim().toLongOrNull() ?: -1L
+            }
+            if (probedLen <= 0) {
+              val len = conn.contentLengthLong
+              if (len > 0 && code == java.net.HttpURLConnection.HTTP_OK) {
+                // Server returned 200 full content for Range 0-0 -> it doesn't support Range, but len is total.
+                probedLen = len
+              } else if (len > 0) {
+                probedLen = len
+              }
+            }
+            // For gateway, Content-Range may be absent but we can try HEAD
+            if (probedLen <= 0 && isGatewayHost) {
+              conn.disconnect()
+              try {
+                val headConn = java.net.URL(probeUrl).openConnection() as java.net.HttpURLConnection
+                headConn.requestMethod = "HEAD"
+                headConn.connectTimeout = 5000
+                headConn.readTimeout = 5000
+                applyHeaders(headConn)
+                headConn.connect()
+                val hLen = headConn.getHeaderField("Content-Length")?.toLongOrNull() ?: headConn.contentLengthLong
+                if (hLen > 0) probedLen = hLen
+                headConn.disconnect()
+              } catch (_: Exception) {}
+            }
+            conn.disconnect()
+            break
+          } catch (e: Exception) {
+            Log.w("VideoTrimmer", "HttpMediaDataSource probe attempt $attempts failed: ${e.message}")
+            attempts++
+            if (attempts >= 3) throw e
+          }
         }
-        if (contentLength <= 0) {
-          val len = conn.contentLengthLong
-          if (len > 0) contentLength = len
+        contentLength = probedLen
+        // For gateway progressive streams, length may be unknown (-1) if torrent not fully ready - keep -1 so extractor can still probe moov via range fetches.
+        if (contentLength <= 0 && !isGatewayHost) {
+          // Try one more HEAD for non-gateway to get length
+          try {
+            val url = java.net.URL(sourceUrl)
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "HEAD"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            applyHeaders(conn)
+            conn.connect()
+            val hLen = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: conn.contentLengthLong
+            if (hLen > 0) contentLength = hLen
+            conn.disconnect()
+          } catch (_: Exception) {}
         }
-        conn.disconnect()
       } catch (e: Exception) {
         Log.w("VideoTrimmer", "HttpMediaDataSource probe failed: ${e.message}")
       }
-      Log.i("VideoTrimmer", "HttpMediaDataSource initialized. Total length: $contentLength bytes")
+      Log.i("VideoTrimmer", "HttpMediaDataSource initialized. isGateway=$isGatewayHost Total length: $contentLength bytes")
     }
 
     private fun applyHeaders(conn: java.net.HttpURLConnection) {
@@ -210,6 +290,10 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           val value = headers.getString(key)
           if (value != null) conn.setRequestProperty(key, value)
         }
+      }
+      // Always set a sane UA if none provided to avoid CDN 403
+      if (conn.getRequestProperty("User-Agent") == null) {
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
       }
     }
 
@@ -230,31 +314,73 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         return toCopy
       }
 
-      // 2. Fetch a 2MB window from remote HTTP server
-      val fetchSize = Math.max(size.toLong(), 2L * 1024 * 1024)
+      // 2. Fetch a 1MB window (reduced from 2MB for lower lag per seek on torrent swarms)
+      val fetchSize = Math.max(size.toLong(), 1L * 1024 * 1024)
       val endPos = if (contentLength > 0) Math.min(position + fetchSize - 1, contentLength - 1) else (position + fetchSize - 1)
 
       return try {
-        val url = java.net.URL(sourceUrl)
-        val conn = url.openConnection() as java.net.HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 12000
-        conn.readTimeout = 15000
-        applyHeaders(conn)
-        conn.setRequestProperty("Range", "bytes=$position-$endPos")
-        conn.connect()
+        var fetchUrl = sourceUrl
+        var redirectCount = 0
+        var lastBytes: ByteArray? = null
+        var lastRespCode = -1
+        var effectivePos = position
+        // Handle up to 3 redirects
+        while (redirectCount < 3) {
+          val url = java.net.URL(fetchUrl)
+          val conn = url.openConnection() as java.net.HttpURLConnection
+          conn.instanceFollowRedirects = false
+          conn.requestMethod = "GET"
+          conn.connectTimeout = 8000
+          conn.readTimeout = 10000
+          applyHeaders(conn)
+          conn.setRequestProperty("Range", "bytes=$position-$endPos")
+          conn.connect()
 
-        val respCode = conn.responseCode
-        if (respCode != java.net.HttpURLConnection.HTTP_PARTIAL && respCode != java.net.HttpURLConnection.HTTP_OK) {
+          val respCode = conn.responseCode
+          lastRespCode = respCode
+          if (respCode in 301..308) {
+            val loc = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (loc != null) {
+              fetchUrl = if (loc.startsWith("http")) loc else url.protocol + "://" + url.host + (if (url.port != -1) ":${url.port}" else "") + loc
+              redirectCount++
+              continue
+            } else {
+              return -1
+            }
+          }
+          if (respCode != java.net.HttpURLConnection.HTTP_PARTIAL && respCode != java.net.HttpURLConnection.HTTP_OK) {
+            conn.disconnect()
+            return -1
+          }
+
+          // If server returned 200 for a non-zero position, it ignored Range -> we got full file from 0.
+          // Slice the requested window from it instead of treating as error.
+          val isFullContent = respCode == java.net.HttpURLConnection.HTTP_OK && position != 0L
+          val inStream = conn.inputStream
+          val bytes = inStream.readBytes()
+          inStream.close()
           conn.disconnect()
-          return -1
+
+          if (bytes.isEmpty()) return -1
+
+          if (isFullContent) {
+            // Server ignored Range, bytes is whole file from 0. Extract requested slice.
+            if (position >= bytes.size) return -1
+            val available = bytes.size - position.toInt()
+            val toCopy = Math.min(size, available)
+            System.arraycopy(bytes, position.toInt(), buffer, offset, toCopy)
+            // Cache the slice for next read (store from position onwards)
+            cachePos = position
+            cacheData = bytes.copyOfRange(position.toInt(), Math.min(bytes.size, position.toInt() + fetchSize.toInt()))
+            return toCopy
+          }
+
+          // Normal 206 partial content
+          lastBytes = bytes
+          break
         }
-
-        val inStream = conn.inputStream
-        val bytes = inStream.readBytes()
-        inStream.close()
-        conn.disconnect()
-
+        val bytes = lastBytes ?: return -1
         if (bytes.isEmpty()) return -1
 
         cachePos = position
@@ -324,17 +450,34 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       val fps = if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
         val r = videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE)
         if (r in 1..120) r else 24
-      } else 24
+      } else 30 // default 30 for smoother duration calc (24 was too low for 30/60fps content causing short duration)
       val defaultFrameDurationUs = 1_000_000L / fps
 
       val startUs = startMs * 1000L
       val endUs = endMs * 1000L
       val requestedSpanUs = Math.max(1_000_000L, endUs - startUs)
 
-      // Unselect all, then select video to seek cleanly to keyframe
+      // FIX: Select BOTH tracks BEFORE seeking so MediaExtractor seeks all tracks to same sync point.
+      // Previously only video was selected before seek, leaving audio at position 0 -> A/V desync and blank audio header.
       for (j in 0 until extractor.trackCount) extractor.unselectTrack(j)
       extractor.selectTrack(videoTrackIdx)
-      Log.i("VideoTrimmer", "Executing seekTo(startUs=$startUs, SEEK_TO_PREVIOUS_SYNC)...")
+      // Probe audio track candidate early: if we will mux audio, also select it before seek so its position aligns.
+      // We don't know yet if audio will be direct or transcoded, but selecting now is safe (unselect later if needed).
+      var tentativeAudioSelect = false
+      if (audioTrackIdx >= 0 && audioFormat != null) {
+        val am = audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
+        // Only pre-select if mime is likely muxable or transcodable - otherwise skip to avoid extractor error on weird tracks
+        if (am.isNotEmpty()) {
+          try {
+            extractor.selectTrack(audioTrackIdx)
+            tentativeAudioSelect = true
+          } catch (_: Exception) {
+            tentativeAudioSelect = false
+          }
+        }
+      }
+      Log.i("VideoTrimmer", "Executing seekTo(startUs=$startUs, SEEK_TO_PREVIOUS_SYNC)... tentativeAudioSelect=$tentativeAudioSelect")
+      // Use PREVIOUS_SYNC for clean IDR frame; CLOSEST_SYNC would be more accurate but can land on non-IDR on some devices.
       extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
       var anchorUs = extractor.sampleTime
@@ -352,7 +495,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       }
       val initialBuffer = ByteBuffer.allocate(maxInputSize)
 
-      // If HEVC has empty csd-0, extract VPS, SPS, PPS from the keyframe at seek position
+      // FIX: Extract csd-0 for both AVC and HEVC when missing. AVC in MKV or some MP4s has empty csd-0, causing blank video until next SPS.
       val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: ""
       val hasValidCsd0 = videoFormat.containsKey("csd-0") && (videoFormat.getByteBuffer("csd-0")?.capacity() ?: 0) > 0
       var firstSamplePending = false
@@ -360,29 +503,51 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       var firstSampleFlags = 0
       var firstSampleTimeUs = 0L
 
-      if (videoMime.equals("video/hevc", true) && !hasValidCsd0) {
+      if (!hasValidCsd0 && (videoMime.equals("video/hevc", true) || videoMime.equals("video/avc", true))) {
         val readSz = extractor.readSampleData(initialBuffer, 0)
         if (readSz > 0) {
           firstSamplePending = true
           firstSampleSize = readSz
           firstSampleFlags = extractor.sampleFlags
           firstSampleTimeUs = extractor.sampleTime
-          val extracted = extractHevcCsd0(initialBuffer, readSz)
-          if (extracted != null) {
-            videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extracted))
-            Log.i("VideoTrimmer", "Injected extracted HEVC csd-0 parameter sets (${extracted.size} bytes)")
+          if (videoMime.equals("video/hevc", true)) {
+            val extracted = extractHevcCsd0(initialBuffer, readSz)
+            if (extracted != null) {
+              videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extracted))
+              Log.i("VideoTrimmer", "Injected extracted HEVC csd-0 parameter sets (${extracted.size} bytes)")
+            } else {
+              Log.w("VideoTrimmer", "HEVC csd-0 extraction failed, will try mux anyway (may be blank)")
+            }
+          } else {
+            val extractedAvc = extractAvcCsd0(initialBuffer, readSz)
+            if (extractedAvc != null) {
+              // AVC csd-0 = SPS + PPS as Annex-B; also need csd-1 for PPS? Some devices expect csd-0=SPS, csd-1=PPS.
+              // We pack both as csd-0 for compatibility; MediaMuxer will parse.
+              videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extractedAvc))
+              Log.i("VideoTrimmer", "Injected extracted AVC csd-0 parameter sets (${extractedAvc.size} bytes)")
+            } else {
+              Log.w("VideoTrimmer", "AVC csd-0 extraction failed (maybe sps already in-band)")
+            }
           }
         }
       }
 
       muxer = MediaMuxer(destFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-      val videoMuxTrack = muxer.addTrack(videoFormat)
+      val videoMuxTrack: Int
+      try {
+        videoMuxTrack = muxer.addTrack(videoFormat)
+      } catch (e: Exception) {
+        return TrimResult(0, error = "This video codec ${videoMime} cannot be trimmed to MP4 on this device (${e.message}). Try a different server (MP4/HEVC) or use External Player recording.")
+      }
       var audioMuxTrack = -1
       var isDirectAudio = false
 
       if (audioTrackIdx >= 0 && audioFormat != null) {
         val audioMime = audioFormat.getString(MediaFormat.KEY_MIME) ?: ""
-        if (audioMime.equals("audio/mp4a-latm", true) || audioMime.equals("audio/amr-wb", true)) {
+        // For universal compatibility, prefer transcoding for all audio to AAC to avoid direct mux failures
+        // (AAC direct failed on pixeldrain 720p file with writeSampleData error). Transcoding ensures correct PTS and format.
+        var tryDirect = false // disable direct to force transcoding for now; set true to re-enable direct for AAC after testing
+        if (tryDirect && (audioMime.equals("audio/mp4a-latm", true) || audioMime.equals("audio/amr-wb", true))) {
           try {
             audioMuxTrack = muxer.addTrack(audioFormat)
             isDirectAudio = true
@@ -392,15 +557,15 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
           }
         }
 
-        // If direct mux is not supported (e.g. AC3/EAC3/Opus/MP3), transcode to AAC
+        // Transcode all audio to AAC-LC for universal MP4 compatibility (handles AC3/EAC3/Opus/MP3 and also fixes AAC direct mux failures like pixeldrain 6xPXBBK6)
         if (audioMuxTrack < 0) {
           try {
             Log.i("VideoTrimmer", "Attempting AudioTranscoder for $audioMime...")
             audioTranscoder = AudioTranscoder(audioFormat, muxer)
             audioMuxTrack = audioTranscoder.muxTrackIndex
-            Log.i("VideoTrimmer", "AudioTranscoder initialized successfully, muxTrack=$audioMuxTrack")
+            Log.i("VideoTrimmer", "AudioTranscoder initialized successfully, muxTrack=$audioMuxTrack isDirect=$isDirectAudio")
           } catch (e: Exception) {
-            Log.w("VideoTrimmer", "AudioTranscoder init skipped: ${e.message}")
+            Log.w("VideoTrimmer", "AudioTranscoder init skipped: ${e.toString()}")
             audioTranscoder = null
           }
         }
@@ -416,8 +581,12 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         Log.i("VideoTrimmer", "Adjusted anchorUs to $anchorUs")
       }
 
-      if (audioTrackIdx >= 0 && audioMuxTrack >= 0) {
-        extractor.selectTrack(audioTrackIdx)
+      // Audio was already pre-selected before seek, so no need to re-select here.
+      // Keep this guard only if audio was NOT pre-selected (e.g. isMuxable check failed early but now we have mux track).
+      if (audioTrackIdx >= 0 && audioMuxTrack >= 0 && !tentativeAudioSelect) {
+        try {
+          extractor.selectTrack(audioTrackIdx)
+        } catch (_: Exception) {}
       }
 
       val buffer = ByteBuffer.allocate(maxInputSize)
@@ -431,6 +600,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       var videoDone = false
       var audioDone = (audioTrackIdx < 0 || audioMuxTrack < 0)
       var consecutiveErrors = 0
+      var secondLastVideoTsUs = -1L
 
       // Hard safety ceilings based on requested clip duration
       val clipDurationSec = requestedSpanUs / 1_000_000.0
@@ -515,11 +685,8 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         if (isVideo) {
           var outTs = ptsUs - anchorUs
           if (outTs < 0) outTs = 0L
-
-          // Step PTS monotonically by at least 1 frame duration when non-monotonic / B-frames occur
-          if (lastVideoTsUs >= 0 && outTs <= lastVideoTsUs) {
-            outTs = lastVideoTsUs + defaultFrameDurationUs
-          }
+          // Try original PTS first (preserves B-frame display order); only nudge on muxer exception
+          // Previously we pre-nudged every B-frame by +1, which collapsed B-frame timing and caused lag
 
           var isSync = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
           if (!wroteFirstVideoKeyFrame) {
@@ -534,13 +701,24 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
           try {
             muxer.writeSampleData(videoMuxTrack, buffer, info)
+            secondLastVideoTsUs = lastVideoTsUs
             lastVideoTsUs = outTs
             consecutiveErrors = 0
           } catch (e: Exception) {
-            Log.w("VideoTrimmer", "Video sample write error at $outTs: ${e.message}")
-            consecutiveErrors++
-            if (consecutiveErrors >= 3) {
-              throw IllegalStateException("MediaMuxer writeSampleData failed repeatedly: ${e.message}")
+            // Retry once with +1µs nudge if strict muxer rejected duplicate timestamp (e.g. duplicate PTS)
+            Log.w("VideoTrimmer", "Video sample write error at $outTs: ${e.message} - retrying with +1")
+            try {
+              info.presentationTimeUs = outTs + 1
+              muxer.writeSampleData(videoMuxTrack, buffer, info)
+              secondLastVideoTsUs = lastVideoTsUs
+              lastVideoTsUs = outTs + 1
+              consecutiveErrors = 0
+            } catch (e2: Exception) {
+              Log.w("VideoTrimmer", "Video sample write retry failed: ${e2.message}")
+              consecutiveErrors++
+              if (consecutiveErrors >= 3) {
+                throw IllegalStateException("MediaMuxer writeSampleData failed repeatedly: ${e2.message}")
+              }
             }
           }
 
@@ -551,12 +729,13 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
             emitProgress(requestId, (12 + (82 * ratio)).toInt().coerceIn(12, 94), "Cutting clip…")
           }
         } else if (isAudio) {
+          // Use same anchor as video for A/V sync (audioAnchor caused 2 sec mismatch). Keep original offset.
           var outTs = ptsUs - anchorUs
           if (outTs < 0) outTs = 0L
 
-          if (isDirectAudio) {
+          if (false && isDirectAudio) { // force transcode path (see above tryDirect=false) - direct disabled for universal sound
             if (lastAudioTsUs >= 0 && outTs <= lastAudioTsUs) {
-              outTs = lastAudioTsUs + 21333L // ~21.3ms for AAC 48kHz
+              outTs = lastAudioTsUs + 1 // nudge by 1µs not 21ms to avoid inflating audio timeline
             }
             info.offset = 0
             info.size = sampleSize
@@ -567,14 +746,23 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
               lastAudioTsUs = outTs
               wroteAudio = true
             } catch (e: Exception) {
-              Log.w("VideoTrimmer", "Audio sample write error at $outTs: ${e.message}")
+              // Detailed logging for debugging no-sound issue
+              Log.w("VideoTrimmer", "Audio sample write error at $outTs size=$sampleSize mime=${audioFormat?.getString(MediaFormat.KEY_MIME)} err=${e.toString()} - retrying +1")
+              try {
+                info.presentationTimeUs = outTs + 1
+                muxer.writeSampleData(audioMuxTrack, buffer, info)
+                lastAudioTsUs = outTs + 1
+                wroteAudio = true
+              } catch (e2: Exception) {
+                Log.w("VideoTrimmer", "Audio sample write retry failed at ${outTs+1} size=$sampleSize err=${e2.toString()}")
+              }
             }
           } else if (audioTranscoder != null) {
             try {
               audioTranscoder.processInputSample(buffer, sampleSize, outTs)
               wroteAudio = true
             } catch (e: Exception) {
-              Log.w("VideoTrimmer", "Audio transcode step error: ${e.message}")
+              Log.w("VideoTrimmer", "Audio transcode step error at $outTs size=$sampleSize err=${e.toString()}")
             }
           }
         }
@@ -592,8 +780,12 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         return TrimResult(0, error = "No video samples found in range ${startMs}ms-${endMs}ms")
       }
 
+      // Use actual last frame interval for final duration instead of assumed fps (fixes 24/30 fps lag where default fps was wrong)
+      val finalFrameDurationUs = if (secondLastVideoTsUs >= 0 && lastVideoTsUs > secondLastVideoTsUs) {
+        lastVideoTsUs - secondLastVideoTsUs
+      } else defaultFrameDurationUs
       return TrimResult(
-        durationUs = Math.max(1_000_000L, lastVideoTsUs + defaultFrameDurationUs),
+        durationUs = Math.max(1_000_000L, lastVideoTsUs + finalFrameDurationUs),
         hasAudio = wroteAudio,
         anchorOffsetUs = anchorUs - startUs
       )
@@ -615,86 +807,208 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
   private var loopTick = 0
   private fun guardLoopCancelled(): Boolean {
-    loopTick = (loopTick + 1) % 64
+    loopTick = (loopTick + 1) % 16
     return loopTick == 0
   }
 
   private fun isMuxableVideo(mime: String, fmt: MediaFormat): Boolean {
-    val supported = mime.equals("video/avc", true) ||
-      mime.equals("video/hevc", true) ||
-      mime.startsWith("video/mp4v", true) ||
-      mime.equals("video/av01", true)
+    // Universal: allow any video mime that MediaMuxer might handle. We whitelist common progressive codecs
+    // and fall back to generic video/ check. If muxer rejects, caller will catch and report error.
+    val lower = mime.lowercase()
+    val supported = lower == "video/avc" ||
+      lower == "video/hevc" ||
+      lower.startsWith("video/mp4v") ||
+      lower == "video/av01" ||
+      lower == "video/x-vnd.on2.vp9" ||
+      lower == "video/x-vnd.on2.vp8" ||
+      lower.startsWith("video/") // permissive fallback for MKV/WebM codecs - try to mux, fail gracefully if not supported
     return supported &&
       fmt.containsKey(MediaFormat.KEY_WIDTH) &&
       fmt.containsKey(MediaFormat.KEY_HEIGHT)
   }
 
   /**
-   * Parses an HEVC sample buffer to extract VPS (32), SPS (33), and PPS (34) NAL units.
-   * Converts them to Annex-B format (00 00 00 01 prefix) for MediaFormat "csd-0".
+   * Universal HEVC csd-0 extractor handling BOTH length-prefixed (MP4 avcc) and Annex-B (MKV) samples.
+   * Returns Annex-B (00 00 00 01) VPS+SPS+PPS for MediaFormat csd-0.
    */
   private fun extractHevcCsd0(buf: ByteBuffer, size: Int): ByteArray? {
     try {
       val pos = buf.position()
+      val limit = pos + size
+      // Detect format: check first 4 bytes - if 00 00 00 01 then Annex-B, else length-prefixed.
+      val isAnnexB = size >= 4 && buf.get(pos) == 0.toByte() && buf.get(pos + 1) == 0.toByte() && buf.get(pos + 2) == 0.toByte() && buf.get(pos + 3) == 1.toByte()
       val vps = ArrayList<Byte>()
       val sps = ArrayList<Byte>()
       val pps = ArrayList<Byte>()
-
-      var offset = pos
-      val limit = pos + size
-      while (offset + 4 < limit) {
-        val nalLen = ((buf.get(offset).toInt() and 0xFF) shl 24) or
-                     ((buf.get(offset + 1).toInt() and 0xFF) shl 16) or
-                     ((buf.get(offset + 2).toInt() and 0xFF) shl 8) or
-                     (buf.get(offset + 3).toInt() and 0xFF)
-        offset += 4
-        if (nalLen <= 0 || offset + nalLen > limit) break
-
-        val nalHeader = buf.get(offset).toInt() and 0xFF
-        val nalType = (nalHeader shr 1) and 0x3F
-
-        val nalBytes = ByteArray(nalLen)
-        for (k in 0 until nalLen) {
-          nalBytes[k] = buf.get(offset + k)
-        }
-
+      fun collectNal(nalBytes: ByteArray) {
+        if (nalBytes.isEmpty()) return
+        val nalType = (nalBytes[0].toInt() and 0xFF shr 1) and 0x3F
         when (nalType) {
-          32 -> {
-            vps.clear()
-            nalBytes.forEach { vps.add(it) }
+          32 -> { vps.clear(); nalBytes.forEach { vps.add(it) } }
+          33 -> { sps.clear(); nalBytes.forEach { sps.add(it) } }
+          34 -> { pps.clear(); nalBytes.forEach { pps.add(it) } }
+        }
+      }
+      if (isAnnexB) {
+        // Annex-B parsing: split by start codes
+        var start = pos
+        var i = pos
+        while (i < limit - 3) {
+          if (buf.get(i) == 0.toByte() && buf.get(i + 1) == 0.toByte() && buf.get(i + 2) == 0.toByte() && buf.get(i + 3) == 1.toByte()) {
+            if (i > start) {
+              val nalLen = i - start
+              // strip leading start code if present at start
+              var nalStart = start
+              var nalSize = nalLen
+              if (nalSize >= 4 && buf.get(nalStart) == 0.toByte() && buf.get(nalStart + 1) == 0.toByte() && buf.get(nalStart + 2) == 0.toByte() && buf.get(nalStart + 3) == 1.toByte()) {
+                nalStart += 4; nalSize -= 4
+              } else if (nalSize >= 3 && buf.get(nalStart) == 0.toByte() && buf.get(nalStart + 1) == 0.toByte() && buf.get(nalStart + 2) == 1.toByte()) {
+                nalStart += 3; nalSize -= 3
+              }
+              if (nalSize > 0) {
+                val nal = ByteArray(nalSize)
+                for (k in 0 until nalSize) nal[k] = buf.get(nalStart + k)
+                collectNal(nal)
+              }
+            }
+            start = i
+            i += 4
+          } else i++
+        }
+        // last NAL
+        if (start < limit) {
+          var nalStart = start
+          var nalSize = limit - start
+          if (nalSize >= 4 && buf.get(nalStart) == 0.toByte() && buf.get(nalStart + 1) == 0.toByte() && buf.get(nalStart + 2) == 0.toByte() && buf.get(nalStart + 3) == 1.toByte()) {
+            nalStart += 4; nalSize -= 4
           }
-          33 -> {
-            sps.clear()
-            nalBytes.forEach { sps.add(it) }
-          }
-          34 -> {
-            pps.clear()
-            nalBytes.forEach { pps.add(it) }
+          if (nalSize > 0) {
+            val nal = ByteArray(nalSize)
+            for (k in 0 until nalSize) nal[k] = buf.get(nalStart + k)
+            collectNal(nal)
           }
         }
-        offset += nalLen
+      } else {
+        // Length-prefixed (MP4)
+        var offset = pos
+        while (offset + 4 < limit) {
+          val nalLen = ((buf.get(offset).toInt() and 0xFF) shl 24) or
+                       ((buf.get(offset + 1).toInt() and 0xFF) shl 16) or
+                       ((buf.get(offset + 2).toInt() and 0xFF) shl 8) or
+                       (buf.get(offset + 3).toInt() and 0xFF)
+          offset += 4
+          if (nalLen <= 0 || offset + nalLen > limit) break
+          val nalBytes = ByteArray(nalLen)
+          for (k in 0 until nalLen) nalBytes[k] = buf.get(offset + k)
+          collectNal(nalBytes)
+          offset += nalLen
+        }
       }
-
       if (vps.isNotEmpty() && sps.isNotEmpty() && pps.isNotEmpty()) {
         val startCode = byteArrayOf(0, 0, 0, 1)
         val totalSize = 4 + vps.size + 4 + sps.size + 4 + pps.size
         val out = ByteArray(totalSize)
         var outOffset = 0
-
         System.arraycopy(startCode, 0, out, outOffset, 4); outOffset += 4
         for (i in 0 until vps.size) out[outOffset++] = vps[i]
-
         System.arraycopy(startCode, 0, out, outOffset, 4); outOffset += 4
         for (i in 0 until sps.size) out[outOffset++] = sps[i]
-
         System.arraycopy(startCode, 0, out, outOffset, 4); outOffset += 4
         for (i in 0 until pps.size) out[outOffset++] = pps[i]
-
-        Log.i("VideoTrimmer", "Extracted HEVC csd-0 parameter sets: VPS(${vps.size}), SPS(${sps.size}), PPS(${pps.size})")
+        Log.i("VideoTrimmer", "Extracted HEVC csd-0: VPS(${vps.size}), SPS(${sps.size}), PPS(${pps.size}) isAnnexB=$isAnnexB")
         return out
+      } else {
+        Log.w("VideoTrimmer", "HEVC csd-0 incomplete: VPS=${vps.size} SPS=${sps.size} PPS=${pps.size} isAnnexB=$isAnnexB size=$size")
       }
     } catch (e: Exception) {
       Log.w("VideoTrimmer", "Failed to extract HEVC csd-0: ${e.message}")
+    }
+    return null
+  }
+
+  /**
+   * Universal AVC SPS/PPS extractor handling BOTH length-prefixed (MP4) and Annex-B (MKV).
+   */
+  private fun extractAvcCsd0(buf: ByteBuffer, size: Int): ByteArray? {
+    try {
+      val pos = buf.position()
+      val limit = pos + size
+      val isAnnexB = size >= 4 && buf.get(pos) == 0.toByte() && buf.get(pos + 1) == 0.toByte() && buf.get(pos + 2) == 0.toByte() && buf.get(pos + 3) == 1.toByte()
+      val spsList = mutableListOf<ByteArray>()
+      val ppsList = mutableListOf<ByteArray>()
+      fun collect(nalBytes: ByteArray) {
+        if (nalBytes.isEmpty()) return
+        val nalType = nalBytes[0].toInt() and 0x1F
+        if (nalType == 7 || nalType == 8) {
+          if (nalType == 7) spsList.add(nalBytes) else ppsList.add(nalBytes)
+        }
+      }
+      if (isAnnexB) {
+        var start = pos
+        var i = pos
+        while (i < limit - 3) {
+          if (buf.get(i) == 0.toByte() && buf.get(i + 1) == 0.toByte() && buf.get(i + 2) == 0.toByte() && buf.get(i + 3) == 1.toByte()) {
+            if (i > start) {
+              var nalStart = start
+              var nalSize = i - start
+              if (nalSize >= 4 && buf.get(nalStart) == 0.toByte() && buf.get(nalStart + 1) == 0.toByte() && buf.get(nalStart + 2) == 0.toByte() && buf.get(nalStart + 3) == 1.toByte()) { nalStart += 4; nalSize -= 4 }
+              if (nalSize > 0) {
+                val nal = ByteArray(nalSize)
+                for (k in 0 until nalSize) nal[k] = buf.get(nalStart + k)
+                collect(nal)
+              }
+            }
+            start = i
+            i += 4
+          } else i++
+        }
+        if (start < limit) {
+          var nalStart = start
+          var nalSize = limit - start
+          if (nalSize >= 4 && buf.get(nalStart) == 0.toByte() && buf.get(nalStart + 1) == 0.toByte() && buf.get(nalStart + 2) == 0.toByte() && buf.get(nalStart + 3) == 1.toByte()) { nalStart += 4; nalSize -= 4 }
+          if (nalSize > 0) {
+            val nal = ByteArray(nalSize)
+            for (k in 0 until nalSize) nal[k] = buf.get(nalStart + k)
+            collect(nal)
+          }
+        }
+      } else {
+        var offset = pos
+        while (offset + 4 < limit) {
+          val nalLen = ((buf.get(offset).toInt() and 0xFF) shl 24) or
+                       ((buf.get(offset + 1).toInt() and 0xFF) shl 16) or
+                       ((buf.get(offset + 2).toInt() and 0xFF) shl 8) or
+                       (buf.get(offset + 3).toInt() and 0xFF)
+          offset += 4
+          if (nalLen <= 0 || offset + nalLen > limit) break
+          val nalBytes = ByteArray(nalLen)
+          for (k in 0 until nalLen) nalBytes[k] = buf.get(offset + k)
+          collect(nalBytes)
+          offset += nalLen
+        }
+      }
+      if (spsList.isNotEmpty() && ppsList.isNotEmpty()) {
+        val startCode = byteArrayOf(0, 0, 0, 1)
+        var total = 0
+        for (s in spsList) total += 4 + s.size
+        for (p in ppsList) total += 4 + p.size
+        val out = ByteArray(total)
+        var off = 0
+        for (s in spsList) {
+          System.arraycopy(startCode, 0, out, off, 4); off += 4
+          System.arraycopy(s, 0, out, off, s.size); off += s.size
+        }
+        for (p in ppsList) {
+          System.arraycopy(startCode, 0, out, off, 4); off += 4
+          System.arraycopy(p, 0, out, off, p.size); off += p.size
+        }
+        Log.i("VideoTrimmer", "Extracted AVC csd-0: SPS=${spsList.size}, PPS=${ppsList.size}, total=${out.size} isAnnexB=$isAnnexB")
+        return out
+      } else {
+        Log.w("VideoTrimmer", "AVC csd-0 incomplete: SPS=${spsList.size} PPS=${ppsList.size} isAnnexB=$isAnnexB size=$size")
+      }
+    } catch (e: Exception) {
+      Log.w("VideoTrimmer", "Failed to extract AVC csd-0: ${e.message}")
     }
     return null
   }
@@ -801,7 +1115,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
     fun processInputSample(srcBuffer: ByteBuffer, size: Int, ptsUs: Long) {
       val dec = decoder ?: return
-      val inIndex = dec.dequeueInputBuffer(10000)
+      val inIndex = dec.dequeueInputBuffer(2000) // 2s not 10s to avoid 10s lag per sample on slow devices
       if (inIndex >= 0) {
         val inBuf = dec.getInputBuffer(inIndex)
         inBuf?.clear()
@@ -818,7 +1132,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       val enc = encoder ?: return
 
       if (endOfStream) {
-        val inIndex = dec.dequeueInputBuffer(10000)
+        val inIndex = dec.dequeueInputBuffer(2000)
         if (inIndex >= 0) {
           dec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
         }
@@ -831,7 +1145,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         val pcmBuffer = dec.getOutputBuffer(decOutIndex)
         if (pcmBuffer != null && decBufferInfo.size > 0) {
-          val encInIndex = enc.dequeueInputBuffer(10000)
+          val encInIndex = enc.dequeueInputBuffer(2000)
           if (encInIndex >= 0) {
             val encInBuf = enc.getInputBuffer(encInIndex)
             encInBuf?.clear()

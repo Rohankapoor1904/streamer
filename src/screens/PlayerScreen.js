@@ -2422,10 +2422,16 @@ export default function PlayerScreen() {
     const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setStreamsModalOpen(true); }, []);
     const onEpisodesOpenCb = useCallback(() => { setIsControlsVisible(false); setEpisodesModalOpen(true); }, []);
     const onTrimOpenCb     = useCallback(() => {
+        // Quick HLS guard - HLS cannot be trimmed via MediaExtractor, would be blank.
+        const lowerUrl = (safeUrl || '').toLowerCase();
+        if (lowerUrl.includes('.m3u8') || lowerUrl.includes('mpegurl') || lowerUrl.includes('.mpd')) {
+            Alert.alert('Cannot Trim This Stream', 'This stream is an HLS playlist (.m3u8) and cannot be trimmed. Please switch to a progressive MP4/MKV server from the Streams list (look for MP4 or MKV badge).');
+            return;
+        }
         setIsPlaying(false);
         setIsControlsVisible(false);
         handleTrimModalVisibleChange(true);
-    }, [handleTrimModalVisibleChange]);
+    }, [handleTrimModalVisibleChange, safeUrl]);
 
     const handleSkipIntro = useCallback(() => {
         seekBy(85);

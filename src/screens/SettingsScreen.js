@@ -11,6 +11,7 @@ import { clearContinueList } from '../utils/continueWatching';
 import * as FileSystem from 'expo-file-system/legacy';
 
 import { Image } from 'expo-image';
+import Constants from 'expo-constants';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
@@ -615,7 +616,7 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>ADM Stream Downloader v1.2.0</Text>
+          <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>ADM Stream Downloader v{Constants.expoConfig?.version ?? Constants.manifest?.version ?? '1.2.3'}</Text>
         </ScrollView>
       </KeyboardAvoidingView>
 

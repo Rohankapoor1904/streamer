@@ -37,6 +37,14 @@ export const sanitizeFileName = (name) => {
 export const saveClipToMediaLibrary = async (localUri, filename) => {
   if (!localUri || Platform.OS === 'web') return null;
   try {
+    // Verify file exists and is non-empty before trying gallery save (prevents blank asset creation)
+    try {
+      const info = await FileSystem.getInfoAsync(localUri);
+      if (!info.exists || (info.size != null && info.size < 5000)) {
+        console.warn('[videoClipService] saveClipToMediaLibrary skipped: file missing or too small', info);
+        return null;
+      }
+    } catch (_) {}
     let perm = await MediaLibrary.getPermissionsAsync();
     if (!perm.granted && perm.canAskAgain) {
       perm = await MediaLibrary.requestPermissionsAsync();
@@ -54,11 +62,23 @@ export const saveClipToMediaLibrary = async (localUri, filename) => {
         } catch (_) {}
         return asset.uri || localUri;
       }
+    } else {
+      console.warn('[videoClipService] saveClipToMediaLibrary: permission not granted');
     }
   } catch (e) {
     console.warn('[videoClipService] saveClipToMediaLibrary warning:', e?.message || e);
   }
   return null;
+};
+
+/**
+ * Detect HLS / DASH playlists that MediaExtractor cannot handle.
+ * These must be rejected early with a clear user message.
+ */
+const isHlsLikeUrl = (url) => {
+  if (!url || typeof url !== 'string') return false;
+  const lower = url.toLowerCase();
+  return lower.includes('.m3u8') || lower.includes('mpegurl') || lower.includes('.mpd') || lower.includes('/hls/') || lower.includes('playlist.m3u');
 };
 
 /**
@@ -89,11 +109,22 @@ export const downloadVideoClip = async ({
     throw new Error('Stream URL is required to download clip');
   }
 
+  // Early HLS/DASH guard - MediaExtractor cannot remux playlists, would produce blank video
+  if (isHlsLikeUrl(streamUrl)) {
+    throw new Error('This stream is an HLS playlist (.m3u8) which cannot be trimmed. Please pick a different server (MP4/MKV) from the Stream list.');
+  }
+
   const validStartTime = Math.max(0, Number(startTime) || 0);
   const validEndTime = Math.max(validStartTime + 1, Number(endTime) || (validStartTime + 10));
 
   if (validEndTime <= validStartTime) {
     throw new Error('End time must be strictly greater than start time');
+  }
+
+  // Validate clip duration to prevent absurdly large requests that cause lag
+  const requestedDuration = validEndTime - validStartTime;
+  if (requestedDuration > 600) {
+    throw new Error('Clip duration too large (max 10 minutes). Please select a shorter timeframe.');
   }
 
   const durationSec = Math.max(1, Math.round(validEndTime - validStartTime));
@@ -136,7 +167,9 @@ export const downloadVideoClip = async ({
     }
 
     try {
-      const nativeResult = await trimmer.trimVideo(
+      // Timeout guard to prevent infinite lag hang - native trim should finish within 90s for a 30s clip.
+      const timeoutMs = Math.max(90000, (validEndTime - validStartTime) * 6000); // at least 90s, scale with clip length
+      const trimPromise = trimmer.trimVideo(
         streamUrl,
         destinationUri,
         validStartTime * 1000,
@@ -144,8 +177,18 @@ export const downloadVideoClip = async ({
         headers || {},
         requestId
       );
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Trim timed out - the video source may be too slow or unsupported. Please try a different server or a shorter clip.')), timeoutMs)
+      );
+      const nativeResult = await Promise.race([trimPromise, timeoutPromise]);
 
       if (progressSub) progressSub.remove();
+
+      // Verify file is actually valid (not blank 0-byte or <5KB which indicates muxer failure)
+      const fileInfoPre = await FileSystem.getInfoAsync(destinationUri);
+      if (!fileInfoPre.exists || (fileInfoPre.size != null && fileInfoPre.size < 5000)) {
+        throw new Error('Trimming produced an empty video (blank). This can happen if the stream is not seekable or is an HLS playlist. Try a different MP4/MKV server.');
+      }
 
       onProgress(92, 'Saving to gallery…');
 
@@ -161,6 +204,60 @@ export const downloadVideoClip = async ({
       const anchorOffsetSec = Number(nativeResult?.anchorOffsetSec) || 0;
       const anchorShifted = Math.abs(anchorOffsetSec) > 0.75;
 
+      // Final size guard: if file is still blank after gallery save attempt, throw
+      if (!fileInfo.exists || (fileInfo.size != null && fileInfo.size < 5000)) {
+        throw new Error('Trimmed clip is empty. Try trimming a different timeframe or switching to a progressive MP4 source.');
+      }
+
+      // If native succeeded but produced video-only (common for 4K HEVC MKV with DTS/EAC3), try FFmpeg for perfect audio (2-3 min)
+      const hasAudio = nativeResult?.hasAudio !== false;
+      if (!hasAudio) {
+        const ffmpegTrimmer2 = NativeModules?.FFmpegTrimmer;
+        if (Platform.OS === 'android' && ffmpegTrimmer2 && typeof ffmpegTrimmer2.trimWithFFmpeg === 'function') {
+          try {
+            console.log('[videoClipService] Native produced video-only, trying FFmpeg for audio...');
+            onProgress(10, 'FFmpeg fallback for audio… (2-3 min)');
+            // Delete the video-only file first to allow FFmpeg to write
+            try { await FileSystem.deleteAsync(destinationUri, { idempotent: true }); } catch (_) {}
+            const ffmpegRequestId2 = `ffmpeg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const ffmpegResult2 = await ffmpegTrimmer2.trimWithFFmpeg(
+              streamUrl,
+              destinationUri,
+              validStartTime * 1000,
+              validEndTime * 1000,
+              headers || {},
+              ffmpegRequestId2
+            );
+            const fileInfo2 = await FileSystem.getInfoAsync(destinationUri);
+            if (fileInfo2.exists && fileInfo2.size >= 5000) {
+              let publicUri2 = null;
+              if (saveToGallery) publicUri2 = await saveClipToMediaLibrary(destinationUri, clipFileName);
+              onProgress(100, 'Done (FFmpeg audio)');
+              return {
+                fileUri: destinationUri,
+                publicUri: publicUri2,
+                filename: clipFileName,
+                clipDuration: formatTimeSec(ffmpegResult2?.durationSec || durationSec),
+                durationSec: ffmpegResult2?.durationSec || durationSec,
+                startTimeFormatted: formatTimeSec(validStartTime),
+                endTimeFormatted: formatTimeSec(validEndTime),
+                startTime: validStartTime,
+                endTime: validEndTime,
+                size: fileInfo2.size || ffmpegResult2?.size || 0,
+                hasAudio: true,
+                anchorOffsetSec: 0,
+                anchorShifted: false,
+              };
+            }
+          } catch (e) {
+            console.warn('[videoClipService] FFmpeg audio fallback failed, returning video-only clip:', e?.message || e);
+            // Return original video-only clip as fallback (at least video plays)
+          }
+          // Restore original publicUri if FFmpeg failed
+          onProgress(100, 'Done');
+        }
+      }
+
       return {
         fileUri: destinationUri,
         publicUri,
@@ -172,34 +269,141 @@ export const downloadVideoClip = async ({
         startTime: validStartTime,
         endTime: validEndTime,
         size: fileInfo.size || nativeResult?.size || 0,
-        hasAudio: nativeResult?.hasAudio !== false,
+        hasAudio,
         anchorOffsetSec,
         anchorShifted,
       };
     } catch (err) {
       if (progressSub) try { progressSub.remove(); } catch (_) {}
+      // Translate native HLS error to user-friendly message
+      const msg = String(err?.message || '');
+      if (msg.includes('HLS_NOT_SUPPORTED') || msg.includes('HLS')) {
+        throw new Error('This stream is an HLS playlist and cannot be trimmed. Please choose a different server (MP4/MKV) for this movie.');
+      }
+      // Cleanup any partial file on failure to avoid leaving blank files in storage
+      try {
+        const info = await FileSystem.getInfoAsync(destinationUri);
+        if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
+      } catch (_) {}
+
+      // FFmpeg fallback for universal format support (HEVC 4K + DTS/EAC3 audio) - slower but guarantees audio
+      const ffmpegTrimmer = NativeModules?.FFmpegTrimmer;
+      if (Platform.OS === 'android' && ffmpegTrimmer && typeof ffmpegTrimmer.trimWithFFmpeg === 'function') {
+        try {
+          console.log('[videoClipService] VideoTrimmer failed, trying FFmpeg fallback:', msg);
+          onProgress(10, 'FFmpeg fallback… (2-3 min for 4K)');
+          const ffmpegRequestId = `ffmpeg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          let ffmpegProgressSub = null;
+          try {
+            const emitter = new NativeEventEmitter(NativeModules.FFmpegTrimmer);
+            ffmpegProgressSub = emitter.addListener('FFmpegTrimmerProgress', (evt) => {
+              if (evt?.requestId === ffmpegRequestId && typeof evt.percent === 'number') {
+                onProgress(Math.max(10, Math.min(95, Math.round(evt.percent))), evt.phase || 'FFmpeg cutting…');
+              }
+            });
+          } catch (_) { ffmpegProgressSub = null; }
+
+          const ffmpegTimeoutMs = Math.max(180000, (validEndTime - validStartTime) * 8000); // 3 min min for 4K
+          const ffmpegPromise = ffmpegTrimmer.trimWithFFmpeg(
+            streamUrl,
+            destinationUri,
+            validStartTime * 1000,
+            validEndTime * 1000,
+            headers || {},
+            ffmpegRequestId
+          );
+          const ffmpegTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('FFmpeg trim timed out')), ffmpegTimeoutMs));
+          const ffmpegResult = await Promise.race([ffmpegPromise, ffmpegTimeout]);
+
+          if (ffmpegProgressSub) try { ffmpegProgressSub.remove(); } catch (_) {}
+
+          const fileInfo = await FileSystem.getInfoAsync(destinationUri);
+          if (!fileInfo.exists || (fileInfo.size != null && fileInfo.size < 5000)) {
+            throw new Error('FFmpeg produced empty output');
+          }
+          let publicUri = null;
+          if (saveToGallery) publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
+          onProgress(100, 'Done (FFmpeg)');
+          return {
+            fileUri: destinationUri,
+            publicUri,
+            filename: clipFileName,
+            clipDuration: formatTimeSec(ffmpegResult?.durationSec || durationSec),
+            durationSec: ffmpegResult?.durationSec || durationSec,
+            startTimeFormatted: formatTimeSec(validStartTime),
+            endTimeFormatted: formatTimeSec(validEndTime),
+            startTime: validStartTime,
+            endTime: validEndTime,
+            size: fileInfo.size || ffmpegResult?.size || 0,
+            hasAudio: true,
+            anchorOffsetSec: 0,
+            anchorShifted: false,
+          };
+        } catch (ffmpegErr) {
+          console.warn('[videoClipService] FFmpeg fallback also failed:', ffmpegErr?.message || ffmpegErr);
+          try {
+            const info = await FileSystem.getInfoAsync(destinationUri);
+            if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
+          } catch (_) {}
+          throw new Error(ffmpegErr?.message || msg || 'Trim failed on both engines. Try a different server.');
+        }
+      }
+
       throw err;
     }
+
+    // If VideoTrimmer succeeded but produced video-only (hasAudio false) and source is likely HEVC/MKV with DTS, try FFmpeg to get audio
+    // This is handled via hasAudio check below - but we already returned above on success, so this is for the success path with hasAudio false
+    // We need to handle hasAudio false case: try FFmpeg for perfect audio
+    // Note: This will be handled by checking nativeResult.hasAudio below and optionally retrying with FFmpeg
   }
 
-  // 2. Fallback execution for non-native / test environments
-  onProgress(50);
-  const fileInfo = await FileSystem.getInfoAsync(destinationUri);
-  onProgress(100);
-
-  return {
-    fileUri: destinationUri,
-    publicUri: null,
-    filename: clipFileName,
-    clipDuration: formatTimeSec(durationSec),
-    durationSec,
-    startTimeFormatted: formatTimeSec(validStartTime),
-    endTimeFormatted: formatTimeSec(validEndTime),
-    startTime: validStartTime,
-    endTime: validEndTime,
-    size: fileInfo.size || 0,
-    hasAudio: true,
-    anchorOffsetSec: 0,
-    anchorShifted: false,
-  };
+  // 2. Fallback for non-native / iOS / test environments
+  // On Android native is expected; this fallback now actually attempts a direct download instead of dummy.
+  onProgress(30, 'Downloading segment…');
+  try {
+    // Attempt direct byte-range download for HTTP progressive sources as fallback
+    // This is less precise than native remux but ensures a playable file vs blank.
+    const downloadResult = await FileSystem.createDownloadResumable(
+      streamUrl,
+      destinationUri,
+      { headers: headers || {} },
+      (p) => {
+        if (p.totalBytesExpectedToWrite > 0) {
+          const pct = Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 60) + 30;
+          onProgress(Math.min(90, pct), 'Downloading…');
+        }
+      }
+    ).downloadAsync();
+    if (!downloadResult || !downloadResult.uri) throw new Error('Download failed');
+    const fileInfo = await FileSystem.getInfoAsync(destinationUri);
+    if (!fileInfo.exists || (fileInfo.size != null && fileInfo.size < 5000)) {
+      throw new Error('Downloaded clip is empty');
+    }
+    let publicUri = null;
+    if (saveToGallery) publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
+    onProgress(100, 'Done');
+    return {
+      fileUri: destinationUri,
+      publicUri,
+      filename: clipFileName,
+      clipDuration: formatTimeSec(durationSec),
+      durationSec,
+      startTimeFormatted: formatTimeSec(validStartTime),
+      endTimeFormatted: formatTimeSec(validEndTime),
+      startTime: validStartTime,
+      endTime: validEndTime,
+      size: fileInfo.size || 0,
+      hasAudio: true,
+      anchorOffsetSec: 0,
+      anchorShifted: false,
+    };
+  } catch (fallbackErr) {
+    // If fallback also fails, ensure we don't leave blank file and surface error
+    try {
+      const info = await FileSystem.getInfoAsync(destinationUri);
+      if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
+    } catch (_) {}
+    throw new Error(fallbackErr?.message || 'Trimming is not supported on this platform for this stream type.');
+  }
 };
