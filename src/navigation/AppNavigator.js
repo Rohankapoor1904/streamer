@@ -84,30 +84,20 @@ const MainTabs = React.memo(function MainTabs() {
                 },
                 tabBarActiveTintColor: theme.colors.primary,
                 tabBarInactiveTintColor: theme.colors.textSecondary,
-                tabBarStyle: {
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
+                tabBarActiveBackgroundColor: 'transparent',
+                tabBarActiveIndicatorStyle: {
+                    display: 'none',
                     backgroundColor: 'transparent',
-                    borderTopWidth: 0,
-                    elevation: 0,
-                    height: 60 + insets.bottom,
-                    paddingBottom: Math.max(6, insets.bottom),
+                },
+                tabBarStyle: {
+                    backgroundColor: isDark ? theme.colors.surface : '#ffffff',
+                    borderTopWidth: 1,
+                    borderTopColor: theme.colors.border,
+                    elevation: 8,
+                    height: 58 + (insets.bottom || 0),
+                    paddingBottom: insets.bottom || 6,
                     paddingTop: 6,
                 },
-                tabBarBackground: () => (
-                    <LinearGradient
-                        colors={[
-                            'transparent',
-                            isDark ? 'rgba(10, 13, 20, 0.75)' : 'rgba(255, 255, 255, 0.75)',
-                            isDark ? 'rgba(10, 13, 20, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-                            theme.colors.background,
-                        ]}
-                        locations={[0, 0.35, 0.75, 1]}
-                        style={{ height: '100%', width: '100%' }}
-                    />
-                ),
                 tabBarItemStyle: {
                     paddingVertical: 2,
                 },

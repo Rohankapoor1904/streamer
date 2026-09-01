@@ -7,14 +7,14 @@ export const ACCENT_PALETTES = {
   violet: {
     id: 'violet',
     name: 'Electric Violet',
-    primary: '#A78BFA',
-    primaryDark: '#8B5CF6',
-    primaryGradient: ['#C4B5FD', '#A78BFA', '#8B5CF6'],
-    primaryLight: 'rgba(167, 139, 250, 0.16)',
-    accentGlow: 'rgba(167, 139, 250, 0.28)',
-    glassBorderGlow: 'rgba(167, 139, 250, 0.50)',
-    badgeBg: 'rgba(167, 139, 250, 0.18)',
-    badgeBorder: 'rgba(167, 139, 250, 0.45)',
+    primary: '#8B5CF6',
+    primaryDark: '#7C3AED',
+    primaryGradient: ['#A78BFA', '#8B5CF6', '#6D28D9'],
+    primaryLight: 'rgba(139, 92, 246, 0.18)',
+    accentGlow: 'rgba(139, 92, 246, 0.35)',
+    glassBorderGlow: 'rgba(139, 92, 246, 0.55)',
+    badgeBg: 'rgba(139, 92, 246, 0.20)',
+    badgeBorder: 'rgba(139, 92, 246, 0.50)',
   },
   emerald: {
     id: 'emerald',
@@ -165,13 +165,13 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
     };
   }
 
-  // Dark or OLED Pure Black
-  const bg = isPureBlack ? '#000000' : '#0A0D14';
-  const bgAlt = isPureBlack ? '#050505' : '#0F1322';
-  const bgGrad = isPureBlack ? ['#000000', '#050505', '#0A0A0A'] : ['#0A0D14', '#0F1322', '#141A30'];
-  const surface = isPureBlack ? '#0A0A0A' : '#111625';
-  const surfaceElevated = isPureBlack ? '#121212' : '#171E32';
-  const glassBg = isPureBlack ? 'rgba(10, 10, 10, 0.75)' : 'rgba(10, 13, 20, 0.65)';
+  // Dark or OLED Pure Black (Apple TV / Cinematic Aesthetic)
+  const bg = isPureBlack ? '#000000' : '#07090E';
+  const bgAlt = isPureBlack ? '#050505' : '#0D101A';
+  const bgGrad = isPureBlack ? ['#000000', '#050505', '#0A0A0A'] : ['#07090E', '#0D101A', '#131828'];
+  const surface = isPureBlack ? '#0A0A0A' : '#111524';
+  const surfaceElevated = isPureBlack ? '#121212' : '#181E30';
+  const glassBg = isPureBlack ? 'rgba(10, 10, 10, 0.82)' : 'rgba(13, 16, 26, 0.72)';
 
   return {
     dark: true,

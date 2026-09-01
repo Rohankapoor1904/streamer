@@ -280,7 +280,7 @@ const styles = StyleSheet.create({
         paddingBottom: 100,
     },
     cardWrapper: {
-        width: '31.5%',
+        flex: 1,
         marginHorizontal: 4,
         marginBottom: 16,
         position: 'relative',

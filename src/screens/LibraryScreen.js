@@ -376,7 +376,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   list: { paddingHorizontal: 16, paddingBottom: 100 },
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 12 },
+  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 12, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 8 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
   iconWrap: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   titleWrap: { flex: 1 },

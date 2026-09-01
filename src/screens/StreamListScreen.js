@@ -204,12 +204,12 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
   const isCachedDebrid = !!(stream.isCached && isDirectHttp);
 
   const cardBorder = isCachedDebrid
-    ? 'rgba(163, 196, 168, 0.45)'   // sage border for cached debrid
+    ? 'rgba(163, 196, 168, 0.55)'   // sage border for cached debrid
     : stream.isTorrent
-      ? 'rgba(142, 174, 198, 0.35)' // icy blue border for torrent
+      ? 'rgba(142, 174, 198, 0.40)' // icy blue border for torrent
       : isDirectHttp
-        ? 'rgba(163, 196, 168, 0.30)'// sage border for direct http
-        : theme.colors.border;
+        ? 'rgba(163, 196, 168, 0.35)'// sage border for direct http
+        : 'rgba(255, 255, 255, 0.12)';
 
   const playIconBg = isCachedDebrid
     ? '#A3C4A8'                     // sage for cached
@@ -219,7 +219,7 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
         ? '#8EAEC6'                 // icy blue for torrent
         : isDirectHttp
           ? '#A3C4A8'               // sage for direct
-          : theme.colors.success;
+          : theme.colors.primary;
 
   // Format seeder count as compact string
   const seederLabel = stream.seeders != null
@@ -954,10 +954,10 @@ const styles = StyleSheet.create({
   addonTab: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
   addonTabText: { fontWeight: '700', fontSize: 13 },
   streamsList: { flex: 1 },
-  streamCard: { padding: 16, borderRadius: 16, marginBottom: 14, borderWidth: 1 },
-  streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
-  playIconContainer: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  streamName: { fontSize: 16, fontWeight: '700', flex: 1 },
+  streamCard: { padding: 16, borderRadius: 22, marginBottom: 14, borderWidth: 1, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 10 },
+  streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10, gap: 8 },
+  playIconContainer: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  streamName: { fontSize: 16, fontWeight: '800', flex: 1, letterSpacing: 0.2 },
   qualityBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 10, borderWidth: 1 },
   qualityText: { fontSize: 12, fontWeight: '800' },
   torrentPill: { backgroundColor: 'rgba(142,174,198,0.15)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
