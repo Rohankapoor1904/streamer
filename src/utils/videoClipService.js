@@ -184,42 +184,32 @@ export const downloadVideoClip = async ({
 
       if (progressSub) progressSub.remove();
 
-      // Verify file is actually valid (not blank 0-byte or <5KB which indicates muxer failure)
-      const fileInfoPre = await FileSystem.getInfoAsync(destinationUri);
-      if (!fileInfoPre.exists || (fileInfoPre.size != null && fileInfoPre.size < 5000)) {
-        throw new Error('Trimming produced an empty video (blank). This can happen if the stream is not seekable or is an HLS playlist. Try a different MP4/MKV server.');
-      }
+      // Check if native remux extracted audio
+      const hasAudio = nativeResult?.hasAudio === true;
+      console.log('[videoClipService] native trim result: hasAudio=' + hasAudio + ' FFmpegTrimmerAvailable=' + (typeof NativeModules?.FFmpegTrimmer?.trimWithFFmpeg === 'function'));
 
-      onProgress(92, 'Saving to gallery…');
-
-      let publicUri = null;
-      if (saveToGallery) {
-        publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
-      }
-
-      onProgress(100, 'Done');
-
-      const fileInfo = await FileSystem.getInfoAsync(destinationUri);
-
-      const anchorOffsetSec = Number(nativeResult?.anchorOffsetSec) || 0;
-      const anchorShifted = Math.abs(anchorOffsetSec) > 0.75;
-
-      // Final size guard: if file is still blank after gallery save attempt, throw
-      if (!fileInfo.exists || (fileInfo.size != null && fileInfo.size < 5000)) {
-        throw new Error('Trimmed clip is empty. Try trimming a different timeframe or switching to a progressive MP4 source.');
-      }
-
-      // If native succeeded but produced video-only (common for 4K HEVC MKV with DTS/EAC3), try FFmpeg for perfect audio (2-3 min)
-      const hasAudio = nativeResult?.hasAudio !== false;
+      // If native remux produced video-only (common for 4K HEVC/AVC MKV with DDP 5.1 / EAC3 / AC3 / DTS audio),
+      // fallback to FFmpeg to decode audio and transcode to AAC BEFORE saving to gallery!
       if (!hasAudio) {
         const ffmpegTrimmer2 = NativeModules?.FFmpegTrimmer;
         if (Platform.OS === 'android' && ffmpegTrimmer2 && typeof ffmpegTrimmer2.trimWithFFmpeg === 'function') {
+          let ffmpegSub = null;
           try {
-            console.log('[videoClipService] Native produced video-only, trying FFmpeg for audio...');
-            onProgress(10, 'FFmpeg fallback for audio… (2-3 min)');
-            // Delete the video-only file first to allow FFmpeg to write
+            console.log('[videoClipService] Native produced video-only (EAC3/DDP audio), invoking FFmpeg audio transcoder…');
+            onProgress(10, 'Processing audio with FFmpeg…');
+            // Delete the video-only temp file first so FFmpeg writes a clean clip with sound
             try { await FileSystem.deleteAsync(destinationUri, { idempotent: true }); } catch (_) {}
+            
             const ffmpegRequestId2 = `ffmpeg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            try {
+              const emitter = new NativeEventEmitter(ffmpegTrimmer2);
+              ffmpegSub = emitter.addListener('FFmpegTrimmerProgress', (evt) => {
+                if (evt?.requestId === ffmpegRequestId2 && typeof evt.percent === 'number') {
+                  onProgress(Math.max(10, Math.min(94, Math.round(evt.percent))), evt.phase || 'FFmpeg processing…');
+                }
+              });
+            } catch (_) {}
+
             const ffmpegResult2 = await ffmpegTrimmer2.trimWithFFmpeg(
               streamUrl,
               destinationUri,
@@ -228,11 +218,14 @@ export const downloadVideoClip = async ({
               headers || {},
               ffmpegRequestId2
             );
+            if (ffmpegSub) ffmpegSub.remove();
+
             const fileInfo2 = await FileSystem.getInfoAsync(destinationUri);
             if (fileInfo2.exists && fileInfo2.size >= 5000) {
+              onProgress(95, 'Saving clip with audio to gallery…');
               let publicUri2 = null;
               if (saveToGallery) publicUri2 = await saveClipToMediaLibrary(destinationUri, clipFileName);
-              onProgress(100, 'Done (FFmpeg audio)');
+              onProgress(100, 'Done');
               return {
                 fileUri: destinationUri,
                 publicUri: publicUri2,
@@ -250,13 +243,28 @@ export const downloadVideoClip = async ({
               };
             }
           } catch (e) {
-            console.warn('[videoClipService] FFmpeg audio fallback failed, returning video-only clip:', e?.message || e);
-            // Return original video-only clip as fallback (at least video plays)
+            if (ffmpegSub) ffmpegSub.remove();
+            console.warn('[videoClipService] FFmpeg audio fallback failed:', e?.message || e);
           }
-          // Restore original publicUri if FFmpeg failed
-          onProgress(100, 'Done');
         }
       }
+
+      // Standard path: native remux succeeded with audio (or FFmpeg fallback was unavailable/failed)
+      const fileInfoPre = await FileSystem.getInfoAsync(destinationUri);
+      if (!fileInfoPre.exists || (fileInfoPre.size != null && fileInfoPre.size < 5000)) {
+        throw new Error('Trimming produced an empty video (blank). This can happen if the stream is not seekable or is an HLS playlist. Try a different MP4/MKV server.');
+      }
+
+      onProgress(92, 'Saving to gallery…');
+      let publicUri = null;
+      if (saveToGallery) {
+        publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
+      }
+
+      onProgress(100, 'Done');
+      const fileInfo = await FileSystem.getInfoAsync(destinationUri);
+      const anchorOffsetSec = Number(nativeResult?.anchorOffsetSec) || 0;
+      const anchorShifted = Math.abs(anchorOffsetSec) > 0.75;
 
       return {
         fileUri: destinationUri,
@@ -288,6 +296,7 @@ export const downloadVideoClip = async ({
 
       // FFmpeg fallback for universal format support (HEVC 4K + DTS/EAC3 audio) - slower but guarantees audio
       const ffmpegTrimmer = NativeModules?.FFmpegTrimmer;
+      console.log('[videoClipService] Engine1 failed path: FFmpegTrimmerAvailable=' + (typeof ffmpegTrimmer?.trimWithFFmpeg === 'function'));
       if (Platform.OS === 'android' && ffmpegTrimmer && typeof ffmpegTrimmer.trimWithFFmpeg === 'function') {
         try {
           console.log('[videoClipService] VideoTrimmer failed, trying FFmpeg fallback:', msg);

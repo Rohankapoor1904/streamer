@@ -192,6 +192,16 @@ npm run type-check  # Run compiler diagnostics check
 - **Build Status**: SUCCESS (workspaces built and verified)
 - **APK Path**: `d:\rohan\adm\android\app\build\outputs\apk\release\app-universal-release.apk` (and architecture-split APKs)
 - **Bundle Size**: 3166.31 KB (index.android.bundle)
+- **v1.2.4 — Fix Missing Audio on MKV Streams with DDP 5.1 / E-AC-3 / AC-3 / DTS Audio (User Reported: "why trim videos m audio nahi h")**:
+  * **Root Cause**:
+    1. Movie MKV streams (`The.Secret.Woman.2026...mkv`) carry **DDP 5.1 (`A_EAC3`)** audio tracks.
+    2. Android's native `android.media.MediaExtractor` (AOSP `MatroskaExtractor`) does not include proprietary Dolby decoders/demuxers, so it ignored `A_EAC3` tracks and returned `trackCount=1` (video-only). Native remuxing produced a video-only clip (`hasAudio: false`).
+    3. In `videoClipService.js`, `saveClipToMediaLibrary` was being called *before* checking `hasAudio`, saving the video-only clip to gallery and completing before FFmpeg fallback could execute.
+  * **Fix**:
+    1. `src/utils/videoClipService.js`: Reordered control flow so when native remux returns `hasAudio === false`, `FFmpegTrimmer` is immediately invoked *before* gallery save, with progress listener attached. FFmpeg decodes `E-AC-3 / DDP 5.1 / AC-3 / DTS` audio and transcodes it to standard stereo `AAC` (`-c:v copy -c:a aac -ac 2 -b:a 128k`). Only the final clip with sound is saved to the gallery.
+    2. `android/.../FFmpegTrimmerModule.kt`: Added explicit stream mapping (`-map 0:v:0? -map 0:a:0?`) and stereo downmix (`-ac 2`) to ensure 100% compatibility across surround sound streams.
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (19 suites, 245 tests passing), `gradle compileDebugKotlin` (`BUILD SUCCESSFUL in 14s`), `build_release.ps1` (`BUILD SUCCESSFUL in 1m 28s`), installed to realme GT 6T (`Success`).
+  * **Files changed**: `src/utils/videoClipService.js`, `android/.../FFmpegTrimmerModule.kt`, `BRAIN.md`.
 - **2026-09-01 — Merged Jules Bot UI Scale & Component Polish (`feature/ui-scale-upgrade-8915539974736915257`)**:
   * **Summary**: Merged UI enhancements from Jules bot improving aesthetic consistency, container bounds, elevations, and responsive scaling across screens and navigation.
   * **Changes**:
@@ -207,6 +217,17 @@ npm run type-check  # Run compiler diagnostics check
   * Replaced the GitHub-scheme dependency (`github:himanshu8443/...`) in `vega-app-main/package.json` with a direct HTTP tarball URL to prevent dependency on `git` command execution during installs.
   * Created `scripts/patch-vlc.js` to programmatically patch `react-native-vlc-media-player` during `postinstall`. This solves line-ending mismatches and removes dependencies on git for diff generation/parsing.
   * Updated Android build settings (`local.properties`, `gradle.properties`, and `build_release.ps1`) to use `C:\Users\Deepak\AppData\Local\Android\Sdk` and the Adoptium JDK 17 `C:\Users\Deepak\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2` for Java execution.
+- **v1.2.4 — FFmpeg Universal Trim Engine (4K HEVC + DTS/EAC3 Audio Fix)**:
+  * **Root Cause**: `MediaExtractor` on Android cannot see `DTS/EAC3/TrueHD` audio tracks inside MKV (no license) — `trackCount=1` (video only), so 4K HEVC files (`Facing.El.Chapo 18GB`, `The.Secret.Woman 16GB` R2 MKV) trimmed video-only with no sound in any player. FFmpeg (bundled in VLC) decodes these fine.
+  * **Fix — Two-Engine Trim Architecture**:
+    1. **Engine 1 (fast)**: Native `VideoTrimmerModule.kt` (MediaExtractor+MediaMuxer, ~30-90s) tries first. AAC audio is force-transcoded (`tryDirect=false`) for phone-player compat; B-frame PTS no longer pre-nudged (only +1µs on muxer exception); `finalFrameDuration = lastTs - secondLastTs` fixes 24/30fps lag; audio uses same `anchorUs` as video (fixes 2s A/V mismatch).
+    2. **Engine 2 (universal)**: New `FFmpegTrimmerModule.kt` using `ffmpeg-kit-min:6.0-3` — runs when Engine 1 fails OR when `hasAudio=false` (4K HEVC DTS case). Command: `-ss <start> -i <url> -t <dur> -c:v copy -c:a aac -b:a 128k -movflags +faststart` (stream-copy video, DTS→AAC transcode, 2-3 min for 4K). Fallback re-encode `libx264 ultrafast` if copy fails (HEVC 10-bit). Headers (Referer/UA/Cookie) passed via `-headers` flag. Progress via `FFmpegKitConfig.enableStatisticsCallback` → `FFmpegTrimmerProgress` events.
+  * **JS Flow** (`videoClipService.js`): Engine 1 success with `hasAudio=false` → deletes video-only file → retries with FFmpeg Engine (returns `hasAudio: true`). Engine 1 error → FFmpeg fallback (180s+ timeout). Both fail → clean error message. JS fallback download path also preserved.
+  * **Maven Setup**: `ffmpeg-kit` official artifactory is DEAD (retired Jan 2025). Solution: `Homeless-Pets-Foundation/ffmpeg-kit-maven` GitHub Pages repo (`https://homeless-pets-foundation.github.io/ffmpeg-kit-maven`) hosts `ffmpeg-kit-min:6.0-3` (16KB page-size aligned, NDK r25b, Play-compliant). Added to `allprojects.repositories` + `buildscript` + `pluginManagement` + `settings.gradle` + app `dependencies`. `ffmpegKitPackage=min` + `ffmpegKit.android.main.version=6.0-3` in `gradle.properties`. npm dep: `ffmpeg-kit-react-native@6.0.2` (autolinks `:ffmpeg-kit-react-native` project). `disableStatisticsCallback()` doesn't exist → use `enableStatisticsCallback(null)` in finally.
+  * **APK size**: 181MB → 208MB (+27MB ffmpeg-kit-min libffmpeg.so per-arch in universal APK).
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (19 suites, 245 tests), `build_release.ps1` (`BUILD SUCCESSFUL in 1m 24s`), `adb install -r` Success on RMX3853.
+  * **Files changed**: `android/.../FFmpegTrimmerModule.kt` (new), `android/.../ForegroundBridgePackage.kt`, `android/build.gradle`, `android/settings.gradle`, `android/gradle.properties`, `android/app/build.gradle`, `src/utils/videoClipService.js`, `package.json` + `app.json` (v1.2.4).
+
 - **v1.0.32 — Video Trimmer Blank / Not-Saved / Lag Fix (User Reported: "jab user player ka trim function use karta h videos blank and without save hoti h , lag hoti")**:
   * **Root Cause 1 - Blank Video (B-frame timestamp corruption)**: `VideoTrimmerModule.kt` line 520 stepped non-monotonic B-frame PTS by full frame duration (`lastTs + defaultFrameDurationUs` ≈ 41ms). In decode order, ~2/3 of B-frames have PTS < previous PTS; inflating them by 41ms destroyed the GOP's ctts timing, causing players to drop frames and show black/blank for first seconds or render fast-forward. Audio had same bug (+21333 µs).
   * **Fix 1**: Changed both video and audio monotonic nudges to `+1 µs` with retry `+1` on `IllegalStateException`, preserving B-frame decode-order PTS and letting MediaMuxer build correct ctts. `extractAvcCsd0()` added for AVC (previously only HEVC) to inject SPS/PPS when `csd-0` is empty (common in MKV), fixing blank video on AVC sources.
