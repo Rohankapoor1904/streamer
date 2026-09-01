@@ -192,6 +192,15 @@ npm run type-check  # Run compiler diagnostics check
 - **Build Status**: SUCCESS (workspaces built and verified)
 - **APK Path**: `d:\rohan\adm\android\app\build\outputs\apk\release\app-universal-release.apk` (and architecture-split APKs)
 - **Bundle Size**: 3166.31 KB (index.android.bundle)
+- **2026-09-01 — Merged Jules Bot UI Scale & Component Polish (`feature/ui-scale-upgrade-8915539974736915257`)**:
+  * **Summary**: Merged UI enhancements from Jules bot improving aesthetic consistency, container bounds, elevations, and responsive scaling across screens and navigation.
+  * **Changes**:
+    - `src/styles/theme.js`: Cinematic Apple TV styling, updated Electric Violet accents (`#8B5CF6`), deeper OLED black gradients (`#07090E`), richer glow/border tokens.
+    - `src/components/VideoTrimModal.js`: Added bounded ScrollView container (`maxHeight: '92%'`) to avoid screen overflow on smaller displays; adjusted button sizing and wrap.
+    - `src/navigation/AppNavigator.js`: Removed active tab icon box frame and restored clean bottom tab bar with subtle elevations.
+    - `src/screens/DiscoverScreen.js`: Hero banner 310 height, soft top vignette gradient and bottom rich gradient blend, enhanced card borders and shadows.
+    - `src/screens/HomeScreen.js`, `src/screens/StreamListScreen.js`, `src/screens/LibraryScreen.js`, `src/screens/MovieDetailsScreen.js`, `src/screens/SeeAllScreen.js`: Refined card corner radii (20-22px), action button flex wrapping, elevations and shadow aesthetics.
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (19 suites, 245 tests passing), `gradle compileDebugKotlin` (`BUILD SUCCESSFUL in 8s`).
 - **Workspaces & Consolidations**:
   * Configured **NPM Workspaces** in `package.json` for `vega-app-main` and `torrentio_addon` to share a single root `node_modules` folder, eliminating duplicate dependency installations.
   * Kept `nodejs-assets/nodejs-project` outside workspaces with `--no-workspaces` parameter in the installer script so that `nodejs-mobile-react-native` has its dependencies physically present inside the subproject folder for APK asset inclusion.
