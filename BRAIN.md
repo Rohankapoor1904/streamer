@@ -212,6 +212,19 @@ npm run type-check  # Run compiler diagnostics check
     - Installed on realme GT 6T (PID 12381).
     - Verified clip `The_Drama_29_00_to_29_30.mp4` has exact 30s duration (`31.9s`), `mp4a` audio stream synchronized from 0.000s, and completed in 7.6s.
   * **Files changed**: `src/utils/videoClipService.js`, `src/components/VideoTrimModal.js`, `src/screens/PlayerScreen.js`, `android/.../FFmpegTrimmerModule.kt`, `android/.../VideoTrimmerModule.kt`, `BRAIN.md`.
+- **2026-09-01 — Merged Jules Bot Feature & Security Branches**:
+  * **Summary**: Merged and consolidated verified Jules bot branches into `main`:
+    1. `perf/optimize-cookie-objects`: Optimized `getCookieObjects` with `Object.values` and linear loop.
+    2. `fix/extension-manager-sandbox-security`: Hardened provider module evaluation with isolated `sandboxGlobal` and shadowed sensitive host globals (`process`, `NativeModules`, `AsyncStorage`, `globalThis`). Added 5 sandbox security unit tests.
+    3. `fix/disable-x-powered-by-torrentio-addon`: Masked Express `x-powered-by` server headers in `torrentio_addon/server.js` with security unit tests.
+    4. `jules-10175862419476524876`: Production crash reporting hook (`reportCrash`) integrated with `ErrorBoundary` and extensible Sentry/Crashlytics/custom hooks with test coverage.
+    5. `test-sanitize-filename`: Added comprehensive formatters test suite for `sanitizeFilename`, `formatBytes`, and `getFilenameFromUrl`.
+    6. `feat/see-all-continue-watching`: Added full "See All" screen with 3-column responsive grid and bottom sheet context menu for Continue Watching.
+  * **Verification**:
+    - `npm run type-check`: 0 errors.
+    - `npm test`: 19 suites, 245 tests passing.
+    - `gradle compileDebugKotlin`: `BUILD SUCCESSFUL in 7s`.
+  * **Files changed**: `src/utils/cookieManager.js`, `src/utils/ExtensionManager.js`, `src/utils/logger.js`, `src/components/ErrorBoundary.js`, `torrentio_addon/server.js`, `src/screens/SeeAllScreen.js`, `__tests__/...`.
 - **2026-09-01 — Merged Jules Bot UI Scale & Component Polish (`feature/ui-scale-upgrade-8915539974736915257`)**:
   * **Summary**: Merged UI enhancements from Jules bot improving aesthetic consistency, container bounds, elevations, and responsive scaling across screens and navigation.
   * **Changes**:
