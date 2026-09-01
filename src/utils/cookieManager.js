@@ -49,8 +49,9 @@ export const getCookieObjects = async (url) => {
       const seen = new Set();
       for (const store of stores) {
         if (!store || typeof store !== 'object') continue;
-        for (const key of Object.keys(store)) {
-          const cookie = store[key];
+        const values = Object.values(store);
+        for (let i = 0, len = values.length; i < len; i++) {
+          const cookie = values[i];
           if (cookie && cookie.name) {
             const identity = `${cookie.name}\u0000${cookie.domain ?? ''}\u0000${cookie.path ?? ''}\u0000${cookie.value}`;
             if (!seen.has(identity)) {
