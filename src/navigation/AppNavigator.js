@@ -75,28 +75,44 @@ const MainTabs = React.memo(function MainTabs() {
                     }
 
                     return (
-                        <MaterialCommunityIcons
-                            name={iconName}
-                            size={focused ? 24 : 22}
-                            color={color}
-                        />
+                        <View style={{
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...(focused && {
+                                shadowColor: color,
+                                shadowOffset: { width: 0, height: 4 },
+                                shadowOpacity: 0.6,
+                                shadowRadius: 8,
+                                elevation: 8,
+                            })
+                        }}>
+                            <MaterialCommunityIcons
+                                name={iconName}
+                                size={focused ? 28 : 24}
+                                color={color}
+                            />
+                        </View>
                     );
                 },
                 tabBarActiveTintColor: theme.colors.primary,
-                tabBarInactiveTintColor: theme.colors.textSecondary,
+                tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.6)' : 'rgba(0, 0, 0, 0.6)',
                 tabBarActiveBackgroundColor: 'transparent',
                 tabBarActiveIndicatorStyle: {
                     display: 'none',
                     backgroundColor: 'transparent',
                 },
                 tabBarStyle: {
-                    backgroundColor: isDark ? theme.colors.surface : '#ffffff',
-                    borderTopWidth: 1,
-                    borderTopColor: theme.colors.border,
-                    elevation: 8,
+                    position: 'absolute',
+                    backgroundColor: 'transparent',
+                    borderTopWidth: 0,
+                    elevation: 0,
+                    shadowOpacity: 0,
                     height: 58 + (insets.bottom || 0),
                     paddingBottom: insets.bottom || 6,
                     paddingTop: 6,
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
                 },
                 tabBarItemStyle: {
                     paddingVertical: 2,
