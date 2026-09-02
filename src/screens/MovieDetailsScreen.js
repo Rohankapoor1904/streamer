@@ -279,10 +279,10 @@ const queueStreams = (newStreams, signal) => {
   };
 
   // 2-PHASE STREAM LOADING (Vega architecture)
-  // Phase 1: load source cards fast (getSearchPosts only) — fires immediately on page open
-  // Phase 2: load actual streams — fires when user taps a source card
+  // For Movies: load source cards and streams inline
+  // For Series: user chooses Season & Episode first, and streams load on StreamListScreen
   useEffect(() => {
-    if (itemId) {
+    if (itemId && !isSeries && mediaType !== 'series') {
       const controller = new AbortController();
       abortControllerRef.current = controller;
       void loadProviderSources(controller.signal);
@@ -295,9 +295,10 @@ const queueStreams = (newStreams, signal) => {
         pendingStreamBatchRef.current = [];
       };
     }
-  }, [itemId, isSeries, selectedSeason]);
+  }, [itemId, isSeries, mediaType]);
 
   const loadProviderSources = async (signal) => {
+    if (isSeries || mediaType === 'series') return;
     try {
       setLoadingStreams(true);
       setStreams([]);
@@ -1045,18 +1046,20 @@ const queueStreams = (newStreams, signal) => {
                 </View>
               )}
 
-              {/* Inline sources and streams (movies + series provider source discovery) */}
-              <InlineStreamList
-                meta={meta}
-                streams={streams}
-                sources={sources}
-                providerStatuses={providerStatuses}
-                onSourceTap={handleSourceTap}
-                loadingStreams={loadingStreams}
-                navigation={navigation}
-                addDownload={addDownload}
-                settings={settings}
-              />
+              {/* Inline sources and streams (movies only) */}
+              {!isSeries && mediaType !== 'series' && (
+                <InlineStreamList
+                  meta={meta}
+                  streams={streams}
+                  sources={sources}
+                  providerStatuses={providerStatuses}
+                  onSourceTap={handleSourceTap}
+                  loadingStreams={loadingStreams}
+                  navigation={navigation}
+                  addDownload={addDownload}
+                  settings={settings}
+                />
+              )}
             </>
           )}
         </View>

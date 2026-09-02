@@ -80,16 +80,23 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         val startSec = startMs / 1000.0
         val durationSec = (endMs - startMs) / 1000.0
-        val durationStr = String.format("%.3f", durationSec)
-        val startStr = String.format("%.3f", startSec)
+        val durationStr = String.format(java.util.Locale.US, "%.3f", durationSec)
+        val startStr = String.format(java.util.Locale.US, "%.3f", startSec)
 
         emitProgress(requestId, 5, "Connecting stream proxy…")
 
-        val inputUrl = if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
+        val isLocalStream = sourceUrl.startsWith("http://127.0.0.1") ||
+            sourceUrl.startsWith("http://localhost") ||
+            sourceUrl.startsWith("file://") ||
+            sourceUrl.startsWith("/")
+
+        val inputUrl = if (isLocalStream) {
+          if (sourceUrl.startsWith("file://")) sourceUrl.substring(7) else sourceUrl
+        } else if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
           proxy = LocalStreamProxy(sourceUrl, headers)
           proxy.proxyUrl
         } else {
-          if (sourceUrl.startsWith("file://")) sourceUrl.substring(7) else sourceUrl
+          sourceUrl
         }
 
         if (cancelled) { promise.reject("FFMPEG_CANCELLED", "Cancelled"); return@execute }
@@ -98,6 +105,7 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         // Probe media information to find exact audio stream index and video codec
         var chosenAudioStreamIdx = 0
+        var hasAudioTracks = true
         var isAv1Video = false
         try {
           val probeSession = FFprobeKit.getMediaInformation(inputUrl)
@@ -106,6 +114,8 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
             val streams = mediaInfo.streams ?: emptyList()
             val audioStreams = streams.filter { it.type.equals("audio", ignoreCase = true) }
             val videoStreams = streams.filter { it.type.equals("video", ignoreCase = true) }
+
+            hasAudioTracks = audioStreams.isNotEmpty()
 
             if (videoStreams.isNotEmpty()) {
               val vCodec = (videoStreams[0].codec ?: "").lowercase()
@@ -130,7 +140,7 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
                 val isTargetFrench = targetName.contains("fre") || targetName.contains("fra") || targetName.contains("fr") || targetName.contains("french")
                 val isTargetGerman = targetName.contains("ger") || targetName.contains("deu") || targetName.contains("de") || targetName.contains("german")
                 val isTargetJapanese = targetName.contains("jpn") || targetName.contains("ja") || targetName.contains("japanese")
-                val isTargetKorean = targetName.contains("kor") || targetName.contains("ko") || targetName.contains("korean")
+                val isTargetKorean = targetName.contains("kor") || targetName.contains("ko") || targetName.contains("kor") || targetName.contains("korean")
 
                 matchedIdx = audioStreams.indexOfFirst { stream ->
                   val allProps = stream.allProperties ?: org.json.JSONObject()
@@ -186,25 +196,32 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
           Log.w("FFmpegTrimmer", "FFprobe failed: ${pe.message}, fallback to index mapping")
           val rawIdx = (audioTrackIndex ?: 0.0).toInt().coerceAtLeast(0)
           chosenAudioStreamIdx = rawIdx
+          hasAudioTracks = true
         }
 
-        val audioMap = "0:a:$chosenAudioStreamIdx"
-        Log.i("FFmpegTrimmer", "trimWithFFmpeg start $startStr duration $durationStr audioMap=$audioMap isAv1=$isAv1Video source=$sourceUrl")
+        Log.i("FFmpegTrimmer", "trimWithFFmpeg start $startStr duration $durationStr chosenAudioIdx=$chosenAudioStreamIdx hasAudio=$hasAudioTracks isAv1=$isAv1Video source=$sourceUrl")
 
-        // Fast Stream Copy Engine: -c:v copy (~5s) + Universal 44.1kHz AAC-LC stereo audio
+        // Fast Stream Copy Engine: -c:v copy + High-Fidelity 160k AAC Stereo with strict timestamp sync
         val args = mutableListOf<String>()
         args.add("-y")
+        args.add("-fflags"); args.add("+genpts+discardcorrupt")
         args.add("-ss"); args.add(startStr)
         args.add("-i"); args.add(inputUrl)
         args.add("-t"); args.add(durationStr)
         args.add("-map"); args.add("0:v:0?")
-        args.add("-map"); args.add(audioMap)
+        if (hasAudioTracks) {
+          args.add("-map"); args.add("0:a:$chosenAudioStreamIdx?")
+          args.add("-map"); args.add("0:a:0?")
+        }
         args.add("-c:v"); args.add("copy")
-        args.add("-c:a"); args.add("aac")
-        args.add("-profile:a"); args.add("aac_low")
-        args.add("-ac"); args.add("2")
-        args.add("-ar"); args.add("44100")
-        args.add("-b:a"); args.add("128k")
+        if (hasAudioTracks) {
+          args.add("-c:a"); args.add("aac")
+          args.add("-profile:a"); args.add("aac_low")
+          args.add("-ac"); args.add("2")
+          args.add("-ar"); args.add("44100")
+          args.add("-b:a"); args.add("160k")
+          args.add("-af"); args.add("aresample=async=1:first_pts=0")
+        }
         args.add("-avoid_negative_ts"); args.add("make_zero")
         args.add("-f"); args.add("mp4")
         args.add("-movflags"); args.add("+faststart")
@@ -232,19 +249,26 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
           emitProgress(requestId, 30, "Retrying with fallback transcode…")
           val argsRe = mutableListOf<String>()
           argsRe.add("-y")
+          argsRe.add("-fflags"); argsRe.add("+genpts+discardcorrupt")
           argsRe.add("-ss"); argsRe.add(startStr)
           argsRe.add("-i"); argsRe.add(inputUrl)
           argsRe.add("-t"); argsRe.add(durationStr)
           argsRe.add("-map"); argsRe.add("0:v:0?")
-          argsRe.add("-map"); argsRe.add(audioMap)
+          if (hasAudioTracks) {
+            argsRe.add("-map"); argsRe.add("0:a:$chosenAudioStreamIdx?")
+            argsRe.add("-map"); argsRe.add("0:a:0?")
+          }
           argsRe.add("-c:v"); argsRe.add("mpeg4")
-          argsRe.add("-q:v"); argsRe.add("4")
+          argsRe.add("-q:v"); argsRe.add("3")
           argsRe.add("-pix_fmt"); argsRe.add("yuv420p")
-          argsRe.add("-c:a"); argsRe.add("aac")
-          argsRe.add("-profile:a"); argsRe.add("aac_low")
-          argsRe.add("-ac"); argsRe.add("2")
-          argsRe.add("-ar"); argsRe.add("44100")
-          argsRe.add("-b:a"); argsRe.add("128k")
+          if (hasAudioTracks) {
+            argsRe.add("-c:a"); argsRe.add("aac")
+            argsRe.add("-profile:a"); argsRe.add("aac_low")
+            argsRe.add("-ac"); argsRe.add("2")
+            argsRe.add("-ar"); argsRe.add("44100")
+            argsRe.add("-b:a"); argsRe.add("160k")
+            argsRe.add("-af"); argsRe.add("aresample=async=1:first_pts=0")
+          }
           argsRe.add("-avoid_negative_ts"); argsRe.add("make_zero")
           argsRe.add("-f"); argsRe.add("mp4")
           argsRe.add("-movflags"); argsRe.add("+faststart")
@@ -270,10 +294,10 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
           putString("uri", "file://${destFile.absolutePath}")
           putDouble("durationSec", durationSec)
           putDouble("size", destFile.length().toDouble())
-          putBoolean("hasAudio", true)
+          putBoolean("hasAudio", hasAudioTracks)
           putDouble("anchorOffsetSec", 0.0)
         }
-        Log.i("FFmpegTrimmer", "FFmpeg trim resolved size=${destFile.length()} duration=$durationSec")
+        Log.i("FFmpegTrimmer", "FFmpeg trim resolved size=${destFile.length()} duration=$durationSec hasAudio=$hasAudioTracks")
         promise.resolve(res)
       } catch (e: Exception) {
         try { tmpFile?.delete() } catch (_: Exception) {}
@@ -296,7 +320,8 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
   ) : AutoCloseable {
     private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val port: Int = serverSocket.localPort
-    val proxyUrl: String = "http://127.0.0.1:$port/stream.mkv"
+    private val ext: String = detectExtension(remoteUrl)
+    val proxyUrl: String = "http://127.0.0.1:$port/stream$ext"
     @Volatile private var isRunning = true
     private val thread = Thread {
       while (isRunning) {
@@ -306,6 +331,20 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) { break }
       }
     }.apply { isDaemon = true; start() }
+
+    private fun detectExtension(url: String): String {
+      val clean = url.substringBefore("?").substringBefore("#").lowercase()
+      return when {
+        clean.endsWith(".mp4") || clean.endsWith(".m4v") -> ".mp4"
+        clean.endsWith(".mkv") -> ".mkv"
+        clean.endsWith(".ts") || clean.endsWith(".m2ts") -> ".ts"
+        clean.endsWith(".webm") -> ".webm"
+        clean.endsWith(".avi") -> ".avi"
+        clean.endsWith(".mov") -> ".mov"
+        clean.contains(".m3u8") || clean.contains("hls") -> ".m3u8"
+        else -> ".mkv"
+      }
+    }
 
     private fun handleClient(client: Socket) {
       try {
@@ -392,3 +431,4 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
     }
   }
 }
+

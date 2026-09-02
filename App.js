@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppNavigator from './src/navigation/AppNavigator';
 import ErrorBoundary from './src/components/ErrorBoundary';
 import WafWebViewDialog from './src/components/WafWebViewDialog';
+import ProviderSandboxHost from './src/components/ProviderSandboxHost';
 import { markGatewayReady, startGatewayHealthPolling, verifyAndRestartPolling, stopGatewayHealthPolling } from './src/utils/GatewayReady';
 import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold } from '@expo-google-fonts/inter';
 
@@ -245,6 +246,7 @@ export default function App() {
       <ErrorBoundary>
         <AppNavigator />
         <WafWebViewDialog />
+        <ProviderSandboxHost />
       </ErrorBoundary>
     </SafeAreaProvider>
   );

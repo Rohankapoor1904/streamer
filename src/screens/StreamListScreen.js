@@ -638,12 +638,14 @@ const StreamListScreen = ({ route, navigation }) => {
         }));
       };
 
+      // PHASE 1C: Site scraper fast discovery + auto stream extraction
       const scrapersPromise = extensionManager.getProviderPosts(
         effectiveMeta,
         streamType,
         signal,
         addSource,
-        handleProviderStatus
+        handleProviderStatus,
+        addStream
       ).catch(err => {
         console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
         return [];
@@ -971,10 +973,18 @@ const StreamListScreen = ({ route, navigation }) => {
           estimatedItemSize={95}
           ListHeaderComponent={
             filteredSources.length > 0 ? (
-              <View style={{ marginBottom: 10 }}>
+              <View style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+                    Available Providers ({filteredSources.length})
+                  </Text>
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>
+                    Tap provider to load streams
+                  </Text>
+                </View>
                 {filteredSources.map((source, idx) => (
                   <SourceCardItem
-                    key={`series-source-${source.providerValue}`}
+                    key={`series-source-${source.providerValue}-${idx}`}
                     source={source}
                     index={idx}
                     theme={theme}
@@ -982,6 +992,14 @@ const StreamListScreen = ({ route, navigation }) => {
                     isLoading={loadingSourceId === source.providerValue}
                   />
                 ))}
+
+                {displayStreams.length > 0 && (
+                  <View style={{ marginTop: 14, marginBottom: 4 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+                      Playable Streams ({displayStreams.length})
+                    </Text>
+                  </View>
+                )}
               </View>
             ) : null
           }
@@ -990,8 +1008,8 @@ const StreamListScreen = ({ route, navigation }) => {
               <View style={[styles.loadingWrapper, { marginVertical: (displayStreams.length + filteredSources.length) > 0 ? 15 : 30 }]}>
                 <ActivityIndicator size="large" color={theme.colors.primary} />
                 <Text style={[styles.loadingStatusText, { color: theme.colors.textSecondary, marginTop: 10, fontSize: 13, textAlign: 'center', fontWeight: '600' }]}>
-                  {(displayStreams.length + filteredSources.length) > 0
-                    ? `Searching additional sources... Found ${displayStreams.length + filteredSources.length} sources`
+                  {filteredSources.length > 0
+                    ? `Searching providers... Found ${filteredSources.length} provider(s)`
                     : 'Searching addons & providers...'}
                 </Text>
               </View>

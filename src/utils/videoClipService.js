@@ -111,11 +111,6 @@ export const downloadVideoClip = async ({
     throw new Error('Stream URL is required to download clip');
   }
 
-  // Early HLS/DASH guard - MediaExtractor cannot remux playlists, would produce blank video
-  if (isHlsLikeUrl(streamUrl)) {
-    throw new Error('This stream is an HLS playlist (.m3u8) which cannot be trimmed. Please pick a different server (MP4/MKV) from the Stream list.');
-  }
-
   const validStartTime = Math.max(0, Number(startTime) || 0);
   const validEndTime = Math.max(validStartTime + 1, Number(endTime) || (validStartTime + 10));
 
@@ -200,7 +195,7 @@ export const downloadVideoClip = async ({
           startTime: validStartTime,
           endTime: validEndTime,
           size: fileInfo.size || ffmpegResult?.size || 0,
-          hasAudio: true,
+          hasAudio: ffmpegResult?.hasAudio !== false,
           anchorOffsetSec: 0,
           anchorShifted: false,
         };
@@ -213,7 +208,7 @@ export const downloadVideoClip = async ({
 
   // 2. Fallback Engine: Native Android VideoTrimmer (MediaExtractor + MediaMuxer remux)
   const trimmer = NativeModules?.VideoTrimmer;
-  if (Platform.OS === 'android' && typeof trimmer?.trimVideo === 'function') {
+  if (Platform.OS === 'android' && typeof trimmer?.trimVideo === 'function' && !isHlsLikeUrl(streamUrl)) {
     onProgress(4, 'Opening source (fallback)…');
     const requestId = `trim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     let progressSub = null;
