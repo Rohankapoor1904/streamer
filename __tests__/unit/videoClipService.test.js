@@ -103,13 +103,53 @@ describe('videoClipService', () => {
         10000,
         30000,
         {},
-        expect.stringMatching(/^trim_\d+_[a-z0-9]+$/)
+        expect.stringMatching(/^trim_\d+_[a-z0-9]+$/),
+        0,
+        ''
       );
 
       expect(result.durationSec).toBe(20);
       expect(result.clipDuration).toBe('00:20');
       expect(result.startTime).toBe(10);
       expect(result.endTime).toBe(30);
+    });
+
+    it('uses NativeModules.FFmpegTrimmer with accurate audioTrackName and audioTrackIndex when available', async () => {
+      Platform.OS = 'android';
+      NativeModules.FFmpegTrimmer = {
+        trimWithFFmpeg: jest.fn().mockResolvedValue({
+          success: true,
+          uri: 'file:///mock/documents/clips/Test_00_10_to_00_30.mp4',
+          durationSec: 20,
+          size: 1048576,
+        }),
+      };
+
+      FileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: 1048576 });
+
+      const result = await downloadVideoClip({
+        streamUrl: 'https://example.com/video.mp4',
+        title: 'Test',
+        startTime: 10,
+        endTime: 30,
+        saveToGallery: false,
+        audioTrackIndex: 2,
+        audioTrackName: 'Hindi [hin]',
+      });
+
+      expect(NativeModules.FFmpegTrimmer.trimWithFFmpeg).toHaveBeenCalledWith(
+        'https://example.com/video.mp4',
+        expect.stringContaining('Test_00_10_to_00_30.mp4'),
+        10000,
+        30000,
+        {},
+        expect.stringMatching(/^ffmpeg_\d+_[a-z0-9]+$/),
+        2,
+        'Hindi [hin]'
+      );
+
+      expect(result.durationSec).toBe(20);
+      delete NativeModules.FFmpegTrimmer;
     });
 
     it('falls back gracefully if NativeModules.VideoTrimmer is unavailable', async () => {

@@ -111,6 +111,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const [isTransitionFinished, setIsTransitionFinished] = useState(false);
   const [streams, setStreams] = useState([]);       // addon/torrent streams (have URLs already)
   const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
+  const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider (searching, available, unavailable)
   const [loadingStreams, setLoadingStreams] = useState(false);
   const [playTrailerOnBanner, setPlayTrailerOnBanner] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
@@ -281,7 +282,7 @@ const queueStreams = (newStreams, signal) => {
   // Phase 1: load source cards fast (getSearchPosts only) — fires immediately on page open
   // Phase 2: load actual streams — fires when user taps a source card
   useEffect(() => {
-    if (itemId && !isSeries) {
+    if (itemId) {
       const controller = new AbortController();
       abortControllerRef.current = controller;
       void loadProviderSources(controller.signal);
@@ -294,13 +295,14 @@ const queueStreams = (newStreams, signal) => {
         pendingStreamBatchRef.current = [];
       };
     }
-  }, [itemId, isSeries]);
+  }, [itemId, isSeries, selectedSeason]);
 
   const loadProviderSources = async (signal) => {
     try {
       setLoadingStreams(true);
       setStreams([]);
       setSources([]);
+      setProviderStatuses({});
 
       const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
       const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
@@ -312,7 +314,7 @@ const queueStreams = (newStreams, signal) => {
 
       if (signal?.aborted) return;
 
-      // Addon streams (Torrentio etc.) — already have URLs, add directly
+      // Addon streams (Torrentio etc.) — already have URLs, add directly (for movies)
       const addStream = (newStreams) => queueStreams(newStreams, signal);
 
       let queryMeta = {
@@ -323,14 +325,16 @@ const queueStreams = (newStreams, signal) => {
         imdb_id: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
         tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || '',
         id: itemId,
-        type: mediaType || 'movie',
+        type: mediaType || (isSeries ? 'series' : 'movie'),
+        season: isSeries ? (selectedSeason || 1) : undefined,
+        episode: isSeries ? 1 : undefined,
         ...(typeof meta === 'object' ? meta : {}),
         ...(typeof item === 'object' ? item : {}),
       };
 
-      if (!queryMeta?.name || queryMeta.name === 'Movie' && itemId) {
+      if (!queryMeta?.name || (queryMeta.name === 'Movie' || queryMeta.name === 'Media') && itemId) {
         try {
-          const resolved = await fetchMetaDetail(mediaType || 'movie', itemId);
+          const resolved = await fetchMetaDetail(mediaType || (isSeries ? 'series' : 'movie'), itemId);
           if (resolved?.name || resolved?.title) {
             queryMeta = { ...queryMeta, ...resolved };
             setMeta(resolved);
@@ -338,11 +342,11 @@ const queueStreams = (newStreams, signal) => {
         } catch (_) {}
       }
 
-      // PHASE 1A: Stremio addons (Torrentio, YTS etc.) — stream URLs come back immediately
-      const addonPromise = searchAllAddons(
+      // PHASE 1A: Stremio addons (Torrentio, YTS etc.) — for movies, query all addons
+      const addonPromise = !isSeries ? searchAllAddons(
         effectiveAddons, mediaType || 'movie', itemId,
         null, null, addStream, signal
-      ).catch(err => console.warn('[MovieDetailsScreen] Addon search error:', err?.message));
+      ).catch(err => console.warn('[MovieDetailsScreen] Addon search error:', err?.message)) : Promise.resolve([]);
 
       // PHASE 1B: Site scrapers — only getSearchPosts, returns Source Cards fast (2-4s)
       const addSource = (sourceCard) => {
@@ -352,8 +356,26 @@ const queueStreams = (newStreams, signal) => {
           return [...prev, sourceCard];
         });
       };
-      const scraperPostsPromise = extensionManager.getProviderPosts(queryMeta, mediaType || 'movie', signal, addSource)
-        .catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
+
+      const handleProviderStatus = (statusObj) => {
+        if (signal?.aborted || !statusObj?.providerValue) return;
+        setProviderStatuses(prev => ({
+          ...prev,
+          [statusObj.providerValue]: {
+            ...(prev[statusObj.providerValue] || {}),
+            ...statusObj,
+          },
+        }));
+      };
+
+      const streamType = mediaType || (isSeries ? 'series' : 'movie');
+      const scraperPostsPromise = extensionManager.getProviderPosts(
+        queryMeta,
+        streamType,
+        signal,
+        addSource,
+        handleProviderStatus
+      ).catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
       await Promise.allSettled([addonPromise, scraperPostsPromise]);
     } catch (e) {
@@ -365,7 +387,7 @@ const queueStreams = (newStreams, signal) => {
 
   // PHASE 2: When user taps a provider source card, open dedicated StreamList page for that provider
   const handleSourceTap = useCallback((source) => {
-    const streamType = mediaType || item?.type || meta?.type || route.params?.type || 'movie';
+    const streamType = mediaType || item?.type || meta?.type || route.params?.type || (isSeries ? 'series' : 'movie');
     navigation.navigate('StreamList', {
       meta: {
         ...(typeof meta === 'object' ? meta : {}),
@@ -379,12 +401,14 @@ const queueStreams = (newStreams, signal) => {
       },
       streamType,
       id: itemId,
+      season: isSeries ? selectedSeason : undefined,
+      episode: isSeries ? 1 : undefined,
       targetProvider: source.providerValue,
       targetProviderName: source.providerName,
       targetPostLink: source.postLink,
       targetPostTitle: source.postTitle,
     });
-  }, [meta, item, itemId, route.params, navigation]);
+  }, [meta, item, itemId, route.params, navigation, mediaType, isSeries, selectedSeason]);
 
   const genres = (meta.genres || meta.genre || []).slice(0, 4);
 
@@ -1021,19 +1045,18 @@ const queueStreams = (newStreams, signal) => {
                 </View>
               )}
 
-              {/* Inline sources and streams for movies only (series streams are loaded on episode click) */}
-              {!isSeries && (
-                <InlineStreamList
-                  meta={meta}
-                  streams={streams}
-                  sources={sources}
-                  onSourceTap={handleSourceTap}
-                  loadingStreams={loadingStreams}
-                  navigation={navigation}
-                  addDownload={addDownload}
-                  settings={settings}
-                />
-              )}
+              {/* Inline sources and streams (movies + series provider source discovery) */}
+              <InlineStreamList
+                meta={meta}
+                streams={streams}
+                sources={sources}
+                providerStatuses={providerStatuses}
+                onSourceTap={handleSourceTap}
+                loadingStreams={loadingStreams}
+                navigation={navigation}
+                addDownload={addDownload}
+                settings={settings}
+              />
             </>
           )}
         </View>

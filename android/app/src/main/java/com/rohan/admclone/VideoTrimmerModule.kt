@@ -88,6 +88,8 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     endMs: Double,
     headers: ReadableMap?,
     requestId: String?,
+    audioTrackIndex: Double?,
+    audioTrackName: String?,
     promise: Promise
   ) {
     executor.execute {
@@ -121,9 +123,9 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         tmpFile = File("${destFile.absolutePath}.tmp_mux")
         if (tmpFile.exists()) tmpFile.delete()
 
-        Log.i("VideoTrimmer", "trimVideo starting: sourceUrl=$sourceUrl, startMs=$startMs, endMs=$endMs, destPath=$destPath")
+        Log.i("VideoTrimmer", "trimVideo starting: sourceUrl=$sourceUrl, startMs=$startMs, endMs=$endMs, destPath=$destPath, audioTrackIndex=$audioTrackIndex, audioTrackName=$audioTrackName")
         emitProgress(requestId, 4, "Opening source…")
-        val result = remuxClip(sourceUrl, tmpFile, startMs.toLong(), endMs.toLong(), headers, requestId)
+        val result = remuxClip(sourceUrl, tmpFile, startMs.toLong(), endMs.toLong(), headers, requestId, audioTrackIndex, audioTrackName)
         throwIfCancelled()
 
         Log.i("VideoTrimmer", "remuxClip finished: durationUs=${result.durationUs}, hasAudio=${result.hasAudio}, anchorOffsetUs=${result.anchorOffsetUs}, error=${result.error}")
@@ -406,7 +408,9 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     startMs: Long,
     endMs: Long,
     headers: ReadableMap?,
-    requestId: String?
+    requestId: String?,
+    audioTrackIndex: Double? = null,
+    audioTrackName: String? = null
   ): TrimResult {
     val extractor = MediaExtractor()
     var httpDataSource: HttpMediaDataSource? = null
@@ -429,6 +433,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       var audioTrackIdx = -1
       var audioFormat: MediaFormat? = null
 
+      val audioTracksFound = mutableListOf<Pair<Int, MediaFormat>>()
       Log.i("VideoTrimmer", "Extractor trackCount=${extractor.trackCount}")
       for (i in 0 until extractor.trackCount) {
         val fmt = extractor.getTrackFormat(i)
@@ -437,10 +442,63 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         if (videoTrackIdx < 0 && mime.startsWith("video/") && isMuxableVideo(mime, fmt)) {
           videoTrackIdx = i
           videoFormat = fmt
-        } else if (audioTrackIdx < 0 && mime.startsWith("audio/")) {
-          audioTrackIdx = i
-          audioFormat = fmt
+        } else if (mime.startsWith("audio/")) {
+          audioTracksFound.add(Pair(i, fmt))
         }
+      }
+
+      if (audioTracksFound.isNotEmpty()) {
+        val targetName = (audioTrackName ?: "").lowercase().trim()
+        var matchedIdx = -1
+        if (targetName.isNotEmpty()) {
+          val isTargetHindi = targetName.contains("hin") || targetName.contains("hi") || targetName.contains("hindi")
+          val isTargetEnglish = targetName.contains("eng") || targetName.contains("en") || targetName.contains("english")
+          val isTargetTamil = targetName.contains("tam") || targetName.contains("ta") || targetName.contains("tamil")
+          val isTargetTelugu = targetName.contains("tel") || targetName.contains("te") || targetName.contains("telugu")
+          val isTargetMalayalam = targetName.contains("mal") || targetName.contains("ml") || targetName.contains("malayalam")
+          val isTargetKannada = targetName.contains("kan") || targetName.contains("kn") || targetName.contains("kannada")
+          val isTargetBengali = targetName.contains("ben") || targetName.contains("bn") || targetName.contains("bengali")
+          val isTargetSpanish = targetName.contains("spa") || targetName.contains("es") || targetName.contains("spanish")
+          val isTargetFrench = targetName.contains("fre") || targetName.contains("fra") || targetName.contains("fr") || targetName.contains("french")
+          val isTargetGerman = targetName.contains("ger") || targetName.contains("deu") || targetName.contains("de") || targetName.contains("german")
+          val isTargetJapanese = targetName.contains("jpn") || targetName.contains("ja") || targetName.contains("japanese")
+          val isTargetKorean = targetName.contains("kor") || targetName.contains("ko") || targetName.contains("korean")
+
+          matchedIdx = audioTracksFound.indexOfFirst { (_, fmt) ->
+            val lang = (if (fmt.containsKey(MediaFormat.KEY_LANGUAGE)) fmt.getString(MediaFormat.KEY_LANGUAGE) else "")?.lowercase() ?: ""
+            val title = (if (fmt.containsKey("title")) fmt.getString("title") else "")?.lowercase() ?: ""
+            val fmtStr = fmt.toString().lowercase()
+            val combined = "$lang $title $fmtStr"
+            if (combined.contains(targetName)) return@indexOfFirst true
+
+            when {
+              isTargetHindi && (lang == "hin" || lang == "hi" || lang.contains("hin") || lang.contains("hi") || title.contains("hindi") || title.contains("hin") || fmtStr.contains("language=hin") || fmtStr.contains("language=hi") || fmtStr.contains("hindi")) -> true
+              isTargetEnglish && (lang == "eng" || lang == "en" || lang.contains("eng") || lang.contains("en") || title.contains("english") || title.contains("eng") || fmtStr.contains("language=eng")) -> true
+              isTargetTamil && (lang == "tam" || lang == "ta" || lang.contains("tam") || title.contains("tamil") || fmtStr.contains("tamil")) -> true
+              isTargetTelugu && (lang == "tel" || lang == "te" || lang.contains("tel") || title.contains("telugu") || fmtStr.contains("telugu")) -> true
+              isTargetMalayalam && (lang == "mal" || lang == "ml" || lang.contains("mal") || title.contains("malayalam") || fmtStr.contains("malayalam")) -> true
+              isTargetKannada && (lang == "kan" || lang == "kn" || lang.contains("kan") || title.contains("kannada") || fmtStr.contains("kannada")) -> true
+              isTargetBengali && (lang == "ben" || lang == "bn" || lang.contains("ben") || title.contains("bengali") || fmtStr.contains("bengali")) -> true
+              isTargetSpanish && (lang == "spa" || lang == "es" || lang.contains("spa") || title.contains("spanish") || fmtStr.contains("spanish")) -> true
+              isTargetFrench && (lang == "fre" || lang == "fra" || lang.contains("fr") || title.contains("french") || fmtStr.contains("french")) -> true
+              isTargetGerman && (lang == "ger" || lang == "deu" || lang.contains("de") || title.contains("german") || fmtStr.contains("german")) -> true
+              isTargetJapanese && (lang == "jpn" || lang == "ja" || lang.contains("jpn") || title.contains("japanese") || title.contains("jpn") || fmtStr.contains("japanese")) -> true
+              isTargetKorean && (lang == "kor" || lang == "ko" || lang.contains("kor") || title.contains("korean") || fmtStr.contains("korean")) -> true
+              else -> false
+            }
+          }
+        }
+
+        val rawIdx = (audioTrackIndex ?: 0.0).toInt().coerceAtLeast(0)
+        val chosen = when {
+          matchedIdx >= 0 -> audioTracksFound[matchedIdx]
+          rawIdx in audioTracksFound.indices -> audioTracksFound[rawIdx]
+          rawIdx >= audioTracksFound.size -> audioTracksFound.last()
+          else -> audioTracksFound.first()
+        }
+        audioTrackIdx = chosen.first
+        audioFormat = chosen.second
+        Log.i("VideoTrimmer", "Selected audio track $audioTrackIdx (reqIdx=$rawIdx, reqName='$targetName', matchedIdx=$matchedIdx, totalFound=${audioTracksFound.size})")
       }
 
       if (videoTrackIdx < 0 || videoFormat == null) {

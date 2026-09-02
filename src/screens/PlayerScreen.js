@@ -745,6 +745,28 @@ export default function PlayerScreen() {
         return 0;
     }, [selectedVlcAudioTrack, availableAudioTracks, settings?.audioLanguage]);
 
+    // Compute active audio track name/label for matching in trimming engines
+    const activeAudioTrackName = useMemo(() => {
+        if (Array.isArray(availableAudioTracks) && availableAudioTracks.length > 0) {
+            if (selectedVlcAudioTrack !== -1) {
+                const track = availableAudioTracks.find(t => t.id === selectedVlcAudioTrack);
+                if (track?.name) return track.name;
+            }
+            if (activeAudioTrackIndex >= 0 && activeAudioTrackIndex < availableAudioTracks.length) {
+                const n = availableAudioTracks[activeAudioTrackIndex]?.name;
+                if (n) return n;
+            }
+        }
+        const preferredLang = settings?.audioLanguage || preferredAudioLangRef.current;
+        if (preferredLang && preferredLang !== 'None') {
+            return preferredLang;
+        }
+        if (Array.isArray(audioLanguages) && audioLanguages.length > 0 && selectedAudioIndex >= 0 && selectedAudioIndex < audioLanguages.length) {
+            return audioLanguages[selectedAudioIndex] || '';
+        }
+        return '';
+    }, [selectedVlcAudioTrack, availableAudioTracks, activeAudioTrackIndex, settings?.audioLanguage, audioLanguages, selectedAudioIndex]);
+
     // Audio tracks
     const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
     const audioLanguages = useMemo(
@@ -3671,6 +3693,7 @@ export default function PlayerScreen() {
                 totalDuration={duration}
                 headers={activeHeaders}
                 audioTrackIndex={activeAudioTrackIndex}
+                audioTrackName={activeAudioTrackName}
                 onClipSaved={(result) => {
                     try {
                         if (typeof addClipDownload === 'function') {

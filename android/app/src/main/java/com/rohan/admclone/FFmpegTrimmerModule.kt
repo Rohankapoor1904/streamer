@@ -63,6 +63,7 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
     headers: ReadableMap?,
     requestId: String?,
     audioTrackIndex: Double?,
+    audioTrackName: String?,
     promise: Promise
   ) {
     executor.execute {
@@ -113,27 +114,78 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
             }
 
             if (audioStreams.isNotEmpty()) {
-              val rawIdx = (audioTrackIndex ?: 0.0).toInt()
-              // Try matching by language if user wanted Hindi
-              val hindiIdx = audioStreams.indexOfFirst { stream ->
-                val lang = (stream.getStringProperty("language") ?: stream.getStringProperty("tags/language") ?: "").lowercase()
-                val title = (stream.getStringProperty("title") ?: stream.getStringProperty("tags/title") ?: "").lowercase()
-                lang.contains("hin") || lang.contains("hi") || title.contains("hindi") || title.contains("hin")
+              val rawIdx = (audioTrackIndex ?: 0.0).toInt().coerceAtLeast(0)
+              val targetName = (audioTrackName ?: "").lowercase().trim()
+
+              var matchedIdx = -1
+              if (targetName.isNotEmpty()) {
+                val isTargetHindi = targetName.contains("hin") || targetName.contains("hi") || targetName.contains("hindi")
+                val isTargetEnglish = targetName.contains("eng") || targetName.contains("en") || targetName.contains("english")
+                val isTargetTamil = targetName.contains("tam") || targetName.contains("ta") || targetName.contains("tamil")
+                val isTargetTelugu = targetName.contains("tel") || targetName.contains("te") || targetName.contains("telugu")
+                val isTargetMalayalam = targetName.contains("mal") || targetName.contains("ml") || targetName.contains("malayalam")
+                val isTargetKannada = targetName.contains("kan") || targetName.contains("kn") || targetName.contains("kannada")
+                val isTargetBengali = targetName.contains("ben") || targetName.contains("bn") || targetName.contains("bengali")
+                val isTargetSpanish = targetName.contains("spa") || targetName.contains("es") || targetName.contains("spanish")
+                val isTargetFrench = targetName.contains("fre") || targetName.contains("fra") || targetName.contains("fr") || targetName.contains("french")
+                val isTargetGerman = targetName.contains("ger") || targetName.contains("deu") || targetName.contains("de") || targetName.contains("german")
+                val isTargetJapanese = targetName.contains("jpn") || targetName.contains("ja") || targetName.contains("japanese")
+                val isTargetKorean = targetName.contains("kor") || targetName.contains("ko") || targetName.contains("korean")
+
+                matchedIdx = audioStreams.indexOfFirst { stream ->
+                  val allProps = stream.allProperties ?: org.json.JSONObject()
+                  val tagsObj = stream.tags ?: allProps.optJSONObject("tags")
+
+                  val lang = (tagsObj?.optString("language")
+                      ?: tagsObj?.optString("lang")
+                      ?: stream.getStringProperty("language")
+                      ?: stream.getStringProperty("lang")
+                      ?: "").lowercase().trim()
+
+                  val title = (tagsObj?.optString("title")
+                      ?: stream.getStringProperty("title")
+                      ?: "").lowercase().trim()
+
+                  val handler = (tagsObj?.optString("handler_name")
+                      ?: stream.getStringProperty("handler_name")
+                      ?: "").lowercase().trim()
+
+                  val fullJson = allProps.toString().lowercase()
+                  val combined = "$lang $title $handler $fullJson"
+
+                  if (combined.contains(targetName)) return@indexOfFirst true
+
+                  when {
+                    isTargetHindi && (lang == "hin" || lang == "hi" || lang.contains("hin") || lang.contains("hi") || title.contains("hindi") || title.contains("hin") || combined.contains("hindi") || combined.contains("\"language\":\"hin\"") || combined.contains("\"language\": \"hin\"") || combined.contains("\"language\":\"hi\"")) -> true
+                    isTargetEnglish && (lang == "eng" || lang == "en" || lang.contains("eng") || lang.contains("en") || title.contains("english") || title.contains("eng") || combined.contains("english") || combined.contains("\"language\":\"eng\"") || combined.contains("\"language\": \"eng\"")) -> true
+                    isTargetTamil && (lang == "tam" || lang == "ta" || lang.contains("tam") || title.contains("tamil") || combined.contains("tamil")) -> true
+                    isTargetTelugu && (lang == "tel" || lang == "te" || lang.contains("tel") || title.contains("telugu") || combined.contains("telugu")) -> true
+                    isTargetMalayalam && (lang == "mal" || lang == "ml" || lang.contains("mal") || title.contains("malayalam") || combined.contains("malayalam")) -> true
+                    isTargetKannada && (lang == "kan" || lang == "kn" || lang.contains("kan") || title.contains("kannada") || combined.contains("kannada")) -> true
+                    isTargetBengali && (lang == "ben" || lang == "bn" || lang.contains("ben") || title.contains("bengali") || combined.contains("bengali")) -> true
+                    isTargetSpanish && (lang == "spa" || lang == "es" || lang.contains("spa") || title.contains("spanish") || combined.contains("spanish")) -> true
+                    isTargetFrench && (lang == "fre" || lang == "fra" || lang.contains("fre") || title.contains("french") || combined.contains("french")) -> true
+                    isTargetGerman && (lang == "ger" || lang == "deu" || lang.contains("ger") || title.contains("german") || combined.contains("german")) -> true
+                    isTargetJapanese && (lang == "jpn" || lang == "ja" || lang.contains("jpn") || title.contains("japanese") || combined.contains("japanese")) -> true
+                    isTargetKorean && (lang == "kor" || lang == "ko" || lang.contains("kor") || title.contains("korean") || combined.contains("korean")) -> true
+                    else -> false
+                  }
+                }
               }
 
               chosenAudioStreamIdx = when {
-                hindiIdx >= 0 && (rawIdx > 0 || (audioTrackIndex != null && audioTrackIndex > 0)) -> hindiIdx
+                matchedIdx >= 0 -> matchedIdx
                 rawIdx in audioStreams.indices -> rawIdx
                 rawIdx >= audioStreams.size -> audioStreams.size - 1
                 else -> 0
               }
-              Log.i("FFmpegTrimmer", "Probed ${audioStreams.size} audio tracks. Selected index=$chosenAudioStreamIdx (req=$rawIdx, hindiMatch=$hindiIdx)")
+              Log.i("FFmpegTrimmer", "Probed ${audioStreams.size} audio tracks. Selected index=$chosenAudioStreamIdx (reqIdx=$rawIdx, reqName='$targetName', nameMatch=$matchedIdx)")
             }
           }
         } catch (pe: Exception) {
           Log.w("FFmpegTrimmer", "FFprobe failed: ${pe.message}, fallback to index mapping")
           val rawIdx = (audioTrackIndex ?: 0.0).toInt().coerceAtLeast(0)
-          chosenAudioStreamIdx = if (rawIdx > 2) 2 else rawIdx
+          chosenAudioStreamIdx = rawIdx
         }
 
         val audioMap = "0:a:$chosenAudioStreamIdx"

@@ -544,37 +544,49 @@ const parsePostTitleDetails = (title = '', targetQuality = null) => {
   const result = { size: null, quality: null, languages: [] };
   if (!title || typeof title !== 'string') return result;
 
+  // --- Quality: look for 4K, 2160p, 1080p, 720p, 480p, 360p
+  const qualMatch = title.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?|UHD|FHD|HD|SD)\b/i);
+  if (qualMatch) {
+    result.quality = normalizeQuality(qualMatch[1]);
+  }
+
   // --- File size: look for quality-specific size first
   let bestSize = null;
-  if (targetQuality) {
-    const qClean = String(targetQuality).toLowerCase().replace(/[p\s]/g, '').trim();
+  const effectiveQuality = targetQuality || result.quality;
+  if (effectiveQuality) {
+    const qClean = String(effectiveQuality).toLowerCase().replace(/[p\s]/g, '').trim();
     if (qClean) {
       const idx = title.toLowerCase().indexOf(qClean);
       if (idx !== -1) {
         const sub = title.slice(idx);
-        const matchSub = sub.match(/\b([\d.]+\s*(?:MB|GB|MiB|GiB))\b/i);
-        if (matchSub) bestSize = matchSub[1].trim().toUpperCase();
+        const matchSub = sub.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:MB|GB|MiB|GiB|mb|gb|mib|gib))\s*(?:\]|\)|\})?/i);
+        if (matchSub) {
+          const raw = matchSub[1].trim();
+          const parts = raw.match(/([\d.]+)\s*([a-zA-Z]+)/);
+          if (parts) {
+            bestSize = `${parts[1]} ${parts[2].toUpperCase().replace('I', '')}`;
+          } else {
+            bestSize = raw.toUpperCase();
+          }
+        }
       }
     }
   }
 
   // Fallback to size anywhere in the title
   if (!bestSize) {
-    const sizeMatch = title.match(/\b([\d.]+\s*(?:MB|GB|MiB|GiB))\b/i);
+    const sizeMatch = title.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:MB|GB|MiB|GiB|mb|gb|mib|gib))\s*(?:\]|\)|\})?/i);
     if (sizeMatch) {
-      bestSize = sizeMatch[1].trim().toUpperCase();
+      const raw = sizeMatch[1].trim();
+      const parts = raw.match(/([\d.]+)\s*([a-zA-Z]+)/);
+      if (parts) {
+        bestSize = `${parts[1]} ${parts[2].toUpperCase().replace('I', '')}`;
+      } else {
+        bestSize = raw.toUpperCase();
+      }
     }
   }
   result.size = bestSize;
-
-  // --- Quality: look for 480p, 720p, 1080p, 2160p, 4K
-  const qualMatch = title.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?)\b/i);
-  if (qualMatch) {
-    let q = qualMatch[1].toUpperCase();
-    // normalise: "720" -> "720p", "1080" -> "1080p"
-    if (/^\d+$/.test(q)) q = q + 'p';
-    result.quality = q;
-  }
 
   // --- Languages: look for (Hindi DD5.1 + English DD5.1), {Hindi-Korean}, "Dual Audio", "Multi Audio"
   const langFlags = {
@@ -646,16 +658,19 @@ global.extractUrlFromScript = (html) => {
   return '';
 };
 
-// ─── Normalise quality from a numeric string returned by providers ───────────
+// ─── Normalise quality from numeric, resolution, or tag strings ─────────────
 const normalizeQuality = (rawQuality) => {
   if (!rawQuality) return 'HD';
   const s = String(rawQuality).trim();
+  if (/\b(4k|2160p?|uhd)\b/i.test(s)) return '4K';
+  if (/\b(1080p?|fhd)\b/i.test(s)) return '1080p';
+  if (/\b(720p?|hd)\b/i.test(s)) return '720p';
+  if (/\b(480p?|sd)\b/i.test(s)) return '480p';
+  if (/\b(360p?)\b/i.test(s)) return '360p';
   // Already has a trailing 'p'
   if (/^\d+p$/i.test(s)) return s;
   // Numeric only → append 'p'
   if (/^\d+$/.test(s)) return s + 'p';
-  // "4K" etc.
-  if (/^4k$/i.test(s)) return '4K';
   return s;
 };
 
@@ -2778,6 +2793,10 @@ class ExtensionManager {
                   const activeSeasons = targetSeasons.length > 0 ? targetSeasons : detailMeta.linkList;
 
                   for (const seasonEntry of activeSeasons) {
+                    const seasonTitle = seasonEntry.title || '';
+                    const seasonQuality = seasonEntry.quality || normalizeQuality(seasonTitle);
+                    const seasonSize = seasonEntry.size || parsePostTitleDetails(seasonTitle, seasonQuality).size || null;
+
                     if (Array.isArray(seasonEntry.directLinks) && seasonEntry.directLinks.length > 0) {
                       let targetEps = seasonEntry.directLinks.filter(e => e && matchEpisode(e.title || e.name || '', episode));
                       // If no title matched by regex but array length matches episode index (e.g. array of 10 episodes and episode is 1)
@@ -2786,7 +2805,15 @@ class ExtensionManager {
                         if (indexedEp) targetEps = [indexedEp];
                       }
                       for (const ep of targetEps) {
-                        addTarget({ link: ep.link, quality: seasonEntry.quality || ep.quality || 'HD', title: ep.title || ep.name });
+                        const epTitle = ep.title || ep.name || seasonTitle;
+                        const epQuality = ep.quality || seasonQuality || normalizeQuality(epTitle);
+                        const epSize = ep.size || parsePostTitleDetails(epTitle, epQuality).size || seasonSize;
+                        addTarget({
+                          link: ep.link,
+                          quality: epQuality,
+                          title: epTitle,
+                          size: epSize,
+                        });
                       }
                     } else if (seasonEntry.episodesLink && module.episodes?.getEpisodes) {
                       try {
@@ -2807,7 +2834,15 @@ class ExtensionManager {
                             if (indexedEp) targetEps = [indexedEp];
                           }
                           for (const ep of targetEps) {
-                            addTarget({ link: ep.link, quality: seasonEntry.quality || ep.quality || 'HD', title: ep.title || ep.name });
+                            const epTitle = ep.title || ep.name || seasonTitle;
+                            const epQuality = ep.quality || seasonQuality || normalizeQuality(epTitle);
+                            const epSize = ep.size || parsePostTitleDetails(epTitle, epQuality).size || seasonSize;
+                            addTarget({
+                              link: ep.link,
+                              quality: epQuality,
+                              title: epTitle,
+                              size: epSize,
+                            });
                           }
                         }
                       } catch (_) {}
@@ -2815,17 +2850,42 @@ class ExtensionManager {
                   }
                 } else {
                   for (const entry of detailMeta.linkList) {
+                    const entryTitle = entry.title || '';
+                    const entryQuality = entry.quality || normalizeQuality(entryTitle);
+                    const entrySize = entry.size || parsePostTitleDetails(entryTitle, entryQuality).size || null;
+
                     if (Array.isArray(entry.directLinks) && entry.directLinks.length > 0) {
                       for (const dl of entry.directLinks) {
-                        addTarget({ link: dl.link || dl.url || dl.episodesLink, quality: entry.quality || dl.quality || 'HD', title: dl.title || entry.title });
+                        const dlTitle = dl.title || dl.name || entryTitle;
+                        const dlQuality = dl.quality || entryQuality || normalizeQuality(dlTitle);
+                        const dlSize = dl.size || parsePostTitleDetails(dlTitle, dlQuality).size || entrySize;
+                        addTarget({
+                          link: dl.link || dl.url || dl.episodesLink,
+                          quality: dlQuality,
+                          title: dlTitle,
+                          size: dlSize,
+                        });
                       }
                     } else if (entry.link || entry.url || entry.episodesLink) {
-                      addTarget({ link: entry.link || entry.url || entry.episodesLink, quality: entry.quality || 'HD', title: entry.title });
+                      addTarget({
+                        link: entry.link || entry.url || entry.episodesLink,
+                        quality: entryQuality,
+                        title: entryTitle,
+                        size: entrySize,
+                      });
                     }
                   }
                   if (Array.isArray(detailMeta.episodesList) && detailMeta.episodesList.length > 0) {
                     for (const ep of detailMeta.episodesList) {
-                      addTarget({ link: ep.link || ep.url || ep.episodesLink, quality: ep.quality || 'HD', title: ep.title });
+                      const epTitle = ep.title || ep.name || '';
+                      const epQuality = ep.quality || normalizeQuality(epTitle);
+                      const epSize = ep.size || parsePostTitleDetails(epTitle, epQuality).size || null;
+                      addTarget({
+                        link: ep.link || ep.url || ep.episodesLink,
+                        quality: epQuality,
+                        title: epTitle,
+                        size: epSize,
+                      });
                     }
                   }
                 }
@@ -2840,7 +2900,12 @@ class ExtensionManager {
             const pVal = (provider.value || '').toLowerCase();
             const isEmbedProvider = pVal === 'ridomovies' || pVal === 'autoembed' || pVal === 'torrentio';
             if (streamType !== 'series' || isEmbedProvider) {
-              addTarget({ link: matchingPost.link, quality: postDetails.quality || 'HD', title: matchingPost.title });
+              addTarget({
+                link: matchingPost.link,
+                quality: postDetails.quality || 'HD',
+                title: matchingPost.title,
+                size: postDetails.size || null,
+              });
             }
           }
 
@@ -2892,7 +2957,13 @@ class ExtensionManager {
                   30000, `${provider.display_name}::getStream`
                 );
                 if (Array.isArray(subStreams) && subStreams.length > 0) {
-                  resolvedStreams.push(...subStreams);
+                  const withMeta = subStreams.map(s => (s && typeof s === 'object') ? {
+                    ...s,
+                    _targetQuality: target.quality,
+                    _targetSize: target.size,
+                    _targetTitle: target.title,
+                  } : s);
+                  resolvedStreams.push(...withMeta);
                 }
               } catch (strErr) {
                 console.warn(`[ExtensionManager] ${provider.display_name} getStream warning:`, strErr?.message || strErr);
@@ -2911,19 +2982,32 @@ class ExtensionManager {
             .filter(s => s && typeof s === 'object' && (s.link || s.url || s.file || s.stream))
             .map((stream) => {
               const streamUrl = stream.link || stream.url || stream.file || stream.stream;
-              let rawQuality = stream.quality || '';
+              
+              // 1. Resolve Quality
+              let rawQuality = stream.quality || stream._targetQuality || '';
               if (!rawQuality) {
-                const combinedForQuality = `${stream.title || ''} ${stream.server || ''} ${matchingPost.title || ''}`;
-                const matchQ = combinedForQuality.match(/\b(4k|2160p|1080p|720p|480p)\b/i);
+                const combinedForQuality = `${stream.title || ''} ${stream.server || ''} ${stream._targetTitle || ''} ${matchingPost.title || ''}`;
+                const matchQ = combinedForQuality.match(/\b(4k|2160p?|1080p?|720p?|480p?|360p?)\b/i);
                 if (matchQ) {
                   rawQuality = matchQ[1].toUpperCase();
                 }
               }
-              const quality = rawQuality ? normalizeQuality(String(rawQuality)) : (postDetails.quality || 'HD');
+              const quality = normalizeQuality(rawQuality || postDetails.quality || 'HD');
 
-              let size = (stream.size && typeof stream.size === 'string' && stream.size.trim())
+              // 2. Resolve Size accurately
+              let size = (stream.size && typeof stream.size === 'string' && stream.size.trim() && stream.size.trim() !== '?')
                 ? stream.size.trim()
-                : (parsePostTitleDetails(`${stream.title || ''} ${matchingPost.title || ''}`, quality).size || null);
+                : (stream._targetSize || null);
+
+              if (!size && stream._targetTitle) {
+                size = parsePostTitleDetails(stream._targetTitle, quality).size || null;
+              }
+              if (!size && stream.title) {
+                size = parsePostTitleDetails(stream.title, quality).size || null;
+              }
+              if (!size && matchingPost.title) {
+                size = parsePostTitleDetails(matchingPost.title, quality).size || null;
+              }
 
               const parsedPostLangs = postDetails.languages || [];
               const streamLangs = Array.isArray(stream.languages) ? stream.languages : [];
@@ -2931,7 +3015,9 @@ class ExtensionManager {
 
               let title = (stream.title && stream.title.trim()) ? stream.title.trim() : '';
               if (!title || title.toLowerCase() === metaName.toLowerCase() || title.length < 10) {
-                if (matchingPost.title && matchingPost.title.length > title.length) {
+                if (stream._targetTitle && stream._targetTitle.length > 8) {
+                  title = stream._targetTitle;
+                } else if (matchingPost.title && matchingPost.title.length > title.length) {
                   title = matchingPost.title;
                 } else if (streamType === 'series' && season && episode) {
                   title = `${metaName} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')} [${quality}]`;
@@ -3233,7 +3319,7 @@ class ExtensionManager {
    * Calls onSourceFound(sourceCard) for each provider match as it arrives.
    * SourceCard shape: { providerValue, providerName, postLink, postTitle, quality, languages, size }
    */
-  async getProviderPosts(meta, streamType = 'movie', abortSignal = null, onSourceFound = null) {
+  async getProviderPosts(meta, streamType = 'movie', abortSignal = null, onSourceFound = null, onProviderStatus = null) {
     if (!meta) return [];
 
     if (!this.isInitialized || this.installedProviders.length === 0) {
@@ -3299,9 +3385,25 @@ class ExtensionManager {
 
     const runProviderPostsOnly = async (provider) => {
       if (abortSignal?.aborted || this.isProviderDisabled(provider.value)) return;
+      if (onProviderStatus) {
+        onProviderStatus({
+          providerValue: provider.value,
+          providerName: provider.display_name,
+          status: 'searching',
+        });
+      }
+
       const module = await this.getOrCompileProviderModule(provider.value);
       if (!module || !module.posts?.getSearchPosts) {
         skipReasons.push(`${provider.display_name}: no posts module`);
+        if (onProviderStatus) {
+          onProviderStatus({
+            providerValue: provider.value,
+            providerName: provider.display_name,
+            status: 'unavailable',
+            reason: 'no posts module',
+          });
+        }
         return;
       }
       if (abortSignal?.aborted) return;
@@ -3327,9 +3429,6 @@ class ExtensionManager {
         commonHeaders: COMMON_HEADERS,
         Crypto: createCryptoShim(),
         crypto: createCryptoShim(),
-        // Phase 1 previously omitted these, so any provider whose posts.js needed
-        // a WAF bypass or persisted state threw a TypeError and was dropped even
-        // though it worked once the user tapped through to Phase 2.
         openWebView: async (url, options) => {
           try {
             return await openWebView(url, options);
@@ -3368,10 +3467,16 @@ class ExtensionManager {
 
       if (abortSignal?.aborted) return;
       if (!posts.length) {
-        skipReasons.push(
-          `${provider.display_name}: ${lastError ? 'error - ' + (lastError?.message || lastError) : 'no results'}` +
-          (providerBaseUrl ? '' : ' (no base URL)')
-        );
+        const reason = `${lastError ? 'error - ' + (lastError?.message || lastError) : 'no results'}` + (providerBaseUrl ? '' : ' (no base URL)');
+        skipReasons.push(`${provider.display_name}: ${reason}`);
+        if (onProviderStatus) {
+          onProviderStatus({
+            providerValue: provider.value,
+            providerName: provider.display_name,
+            status: lastError ? 'error' : 'unavailable',
+            reason,
+          });
+        }
         return;
       }
 
@@ -3384,11 +3489,7 @@ class ExtensionManager {
         const vr = isExactTitleAndYearMatch(effectiveMeta, t, streamType);
         let score = vr.match ? (vr.score || 100) : (vr.score >= 50 ? vr.score : (words.length > 0 && words.every(w => t.toLowerCase().includes(w)) ? 70 : 0));
 
-        // For a series, prefer posts that advertise the requested season. A
-        // mismatched season is only de-prioritised, never zeroed: most Indian
-        // scraper sites publish one post per show whose title names a single
-        // season while the page itself still links every season, so discarding
-        // it used to remove the provider from the list entirely.
+        // For a series, prefer posts that advertise the requested season.
         if (streamType === 'series' && effectiveMeta.season && score > 0) {
           const sNum = Number(effectiveMeta.season);
           const sPad = String(sNum).padStart(2, '0');
@@ -3404,6 +3505,14 @@ class ExtensionManager {
       });
       if (!bestPost || bestScore <= 0) {
         skipReasons.push(`${provider.display_name}: ${posts.length} posts, none matched "${metaName}"`);
+        if (onProviderStatus) {
+          onProviderStatus({
+            providerValue: provider.value,
+            providerName: provider.display_name,
+            status: 'unavailable',
+            reason: `${posts.length} posts, none matched`,
+          });
+        }
         return;
       }
 
@@ -3426,6 +3535,16 @@ class ExtensionManager {
       };
 
       allSourceCards.push(sourceCard);
+      if (onProviderStatus) {
+        onProviderStatus({
+          providerValue: provider.value,
+          providerName: provider.display_name,
+          status: 'available',
+          sourceCard,
+          quality: sourceCard.quality,
+          size: sourceCard.size,
+        });
+      }
       if (onSourceFound && !abortSignal?.aborted) onSourceFound(sourceCard);
       console.log(`[ExtensionManager] Phase1 ✓ ${provider.display_name}: "${bestPost.title}"`);
     };
@@ -3436,7 +3555,17 @@ class ExtensionManager {
       if (abortSignal?.aborted) break;
       const p = Promise.resolve()
         .then(() => runProviderPostsOnly(provider))
-        .catch(err => skipReasons.push(`${provider.display_name}: ${err?.message || err}`))
+        .catch(err => {
+          skipReasons.push(`${provider.display_name}: ${err?.message || err}`);
+          if (onProviderStatus) {
+            onProviderStatus({
+              providerValue: provider.value,
+              providerName: provider.display_name,
+              status: 'error',
+              reason: err?.message || String(err),
+            });
+          }
+        })
         .finally(() => executing.delete(p));
       executing.add(p);
       if (executing.size >= PHASE1_CONCURRENCY) await Promise.race(executing);
@@ -3447,7 +3576,6 @@ class ExtensionManager {
       `[ExtensionManager] Phase1 done: ${allSourceCards.length}/${activeInstalled.length} source cards`
     );
     if (skipReasons.length > 0) {
-      // Without this, providers vanished with no diagnostic whatsoever.
       console.log('[ExtensionManager] Phase1 skipped:\n  ' + skipReasons.join('\n  '));
     }
     return allSourceCards;

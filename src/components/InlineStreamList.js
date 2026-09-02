@@ -91,11 +91,27 @@ const checkGatewayReachable = async (host, port) => {
   } catch { return false; }
 };
 
+const extractStreamSpecs = (title) => {
+  if (!title || typeof title !== 'string') return [];
+  const specs = [];
+  const upper = title.toUpperCase();
+  if (upper.includes('10BIT') || upper.includes('10-BIT')) specs.push('10-Bit');
+  if (upper.includes('HEVC') || upper.includes('X265') || upper.includes('H.265') || upper.includes('H265')) specs.push('HEVC');
+  if (upper.includes('HDR10+') || upper.includes('HDR10') || upper.includes('HDR')) specs.push('HDR');
+  if (upper.includes('DOLBY VISION') || upper.includes('DV') || upper.includes('DOVI')) specs.push('DV');
+  if (upper.includes('ATMOS')) specs.push('Atmos');
+  else if (upper.includes('DDP5.1') || upper.includes('DDP 5.1') || upper.includes('DD5.1') || upper.includes('DD 5.1') || upper.includes('5.1')) specs.push('5.1 Audio');
+  if (upper.includes('DUAL AUDIO') || upper.includes('DUAL-AUDIO')) specs.push('Dual Audio');
+  else if (upper.includes('MULTI AUDIO') || upper.includes('MULTI-AUDIO')) specs.push('Multi Audio');
+  return specs;
+};
+
 const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
   const isCachedDebrid = !!(stream.isCached && isDirectHttp);
+  const specs = extractStreamSpecs(stream.title || stream.name || '');
 
   const cardBorder = isCachedDebrid
     ? 'rgba(163, 196, 168, 0.45)'   // sage border for cached debrid
@@ -106,12 +122,12 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
         : theme.colors.border;
 
   const playIconBg = isCachedDebrid
-    ? '#A3C4A8'                     // sage for cached
+    ? '#10B981'                     // emerald for cached
     : stream.isTorrent
       ? '#8EAEC6'                   // icy blue for torrent
       : isDirectHttp
-        ? '#A3C4A8'                 // sage for direct
-        : theme.colors.success;
+        ? '#10B981'                 // emerald for direct
+        : theme.colors.primary;
 
   const seederLabel = stream.seeders != null
     ? stream.seeders >= 1000
@@ -140,7 +156,7 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
         </View>
         <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>{stream.name || stream.addonName}</Text>
         {stream.quality && stream.quality !== 'Unknown' && (
-          <View style={[localStyles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '44' } : { backgroundColor: theme.colors.chipNeutral }]}>
+          <View style={[localStyles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '55' } : { backgroundColor: theme.colors.chipNeutral }]}>
             <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>{stream.quality}</Text>
           </View>
         )}
@@ -150,47 +166,42 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
           </View>
         )}
         {isCachedDebrid && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(163,196,168,0.22)', borderColor: '#A3C4A8', borderWidth: 1 }]}>
-            <Ionicons name="flash" size={9} color="#A3C4A8" />
-            <Text style={[localStyles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>Cached</Text>
+          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.18)', borderColor: '#10B981', borderWidth: 1 }]}>
+            <Ionicons name="flash" size={9} color="#10B981" />
+            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '800' }]}>Cached</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(163,196,168,0.12)' }]}>
-            <Text style={[localStyles.streamPillText, { color: '#A3C4A8' }]}>Direct</Text>
+          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
+            <Ionicons name="flash-outline" size={9} color="#10B981" />
+            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '700' }]}>Direct</Text>
           </View>
         )}
         {isLoopback && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(212,168,101,0.15)' }]}>
+          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(212,168,101,0.15)', borderColor: 'rgba(212,168,101,0.35)', borderWidth: 1 }]}>
             <Text style={[localStyles.streamPillText, { color: '#D4A865' }]}>Gateway</Text>
           </View>
         )}
         {stream.isTorrent && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)' }]}>
+          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)', borderColor: 'rgba(142,174,198,0.35)', borderWidth: 1 }]}>
             <Text style={[localStyles.streamPillText, { color: '#8EAEC6' }]}>Torrent</Text>
           </View>
         )}
       </View>
 
-      <Text style={[localStyles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>{stream.title}</Text>
+      <Text style={[localStyles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>{stream.title}</Text>
 
       <View style={localStyles.streamFooter}>
-        {stream.addonName && (
-          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="extension-puzzle-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.addonName}</Text>
-          </View>
-        )}
         {stream.size ? (
-          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size}</Text>
+          <View style={[localStyles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
+            <Ionicons name="save-outline" size={11} color="#10B981" />
+            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{stream.size}</Text>
           </View>
         ) : null}
         {seederLabel && (
           <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
             <Ionicons name="people-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel}</Text>
+            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel} seeds</Text>
           </View>
         )}
         {stream.languages && stream.languages.length > 0 && (
@@ -202,6 +213,17 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
             ))}
           </View>
         )}
+        {specs.map((spec, idx) => (
+          <View key={`stream-spec-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
+          </View>
+        ))}
+        {stream.addonName && (
+          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
+            <Ionicons name="extension-puzzle-outline" size={11} color={theme.colors.textSecondary} />
+            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.addonName}</Text>
+          </View>
+        )}
       </View>
     </AnimatedCard>
   );
@@ -211,50 +233,53 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
 // Tap triggers Phase 2 (getMeta + getStream) for this specific provider
 const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
   const qColor = getQualityColor(source.quality);
+  const specs = extractStreamSpecs(source.postTitle);
+
   return (
     <AnimatedCard
       style={[
         localStyles.streamCard,
-        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.25)', opacity: isLoading ? 0.6 : 1 },
+        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.3)', opacity: isLoading ? 0.7 : 1 },
       ]}
       onPress={() => onTap(source)}
     >
       <View style={localStyles.streamHeader}>
         <View style={[localStyles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
           {isLoading
-            ? <ActivityIndicator size={10} color="#fff" />
-            : <Ionicons name="server-outline" size={12} color="#fff" />}
+            ? <ActivityIndicator size={12} color="#fff" />
+            : <Ionicons name="server-outline" size={13} color="#fff" />}
         </View>
         <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {source.providerName}
         </Text>
         {source.quality && source.quality !== 'Unknown' && (
           <View style={[localStyles.qualityBadge, qColor
-            ? { backgroundColor: qColor + '22', borderColor: qColor + '44' }
+            ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
             : { backgroundColor: theme.colors.chipNeutral }]}>
             <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
               {source.quality}
             </Text>
           </View>
         )}
-        <View style={[localStyles.streamPill, { backgroundColor: 'rgba(167,139,250,0.12)' }]}>
-          <Text style={[localStyles.streamPillText, { color: '#A78BFA' }]}>
+        <View style={[localStyles.streamPill, { backgroundColor: 'rgba(167,139,250,0.18)', borderColor: 'rgba(167,139,250,0.4)', borderWidth: 1 }]}>
+          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color="#A78BFA" />
+          <Text style={[localStyles.streamPillText, { color: '#A78BFA', fontWeight: '800' }]}>
             {isLoading ? 'Loading...' : 'Tap to load'}
           </Text>
         </View>
       </View>
 
-      <Text style={[localStyles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+      <Text style={[localStyles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>
         {source.postTitle}
       </Text>
 
       <View style={localStyles.streamFooter}>
-        {source.size && (
-          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{source.size}</Text>
+        {source.size ? (
+          <View style={[localStyles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
+            <Ionicons name="save-outline" size={11} color="#10B981" />
+            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{source.size}</Text>
           </View>
-        )}
+        ) : null}
         {Array.isArray(source.languages) && source.languages.length > 0 && (
           <View style={{ flexDirection: 'row', gap: 4 }}>
             {source.languages.slice(0, 3).map((flag, idx) => (
@@ -264,6 +289,11 @@ const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) =
             ))}
           </View>
         )}
+        {specs.map((spec, idx) => (
+          <View key={`spec-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
+          </View>
+        ))}
       </View>
     </AnimatedCard>
   );
@@ -273,6 +303,7 @@ const InlineStreamList = ({
   meta,
   streams = [],
   sources = [],        // Phase 1 source cards from getProviderPosts
+  providerStatuses = {},
   onSourceTap,         // (sourceCard) => Promise<void> — Phase 2 trigger
   loadingStreams = false,
   navigation,
@@ -516,6 +547,7 @@ const InlineStreamList = ({
           <Text style={{ color: '#aaa', marginTop: 6, fontSize: 13 }}>Connecting to local torrent server (up to ~35 s on first launch)</Text>
         </View>
       )}
+
       <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 10 }}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '800' }}>Sources</Text>
         {loadingStreams && (

@@ -105,6 +105,7 @@ export const downloadVideoClip = async ({
   onProgress = () => {},
   saveToGallery = true,
   audioTrackIndex = 0,
+  audioTrackName = '',
 }) => {
   if (!streamUrl || typeof streamUrl !== 'string' || !streamUrl.trim()) {
     throw new Error('Stream URL is required to download clip');
@@ -170,7 +171,8 @@ export const downloadVideoClip = async ({
         validEndTime * 1000,
         headers || {},
         ffmpegRequestId,
-        Number(audioTrackIndex) || 0
+        Number(audioTrackIndex) || 0,
+        String(audioTrackName || '')
       );
       const ffmpegTimeout = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Trim timed out - the video source may be too slow or unsupported.')), ffmpegTimeoutMs)
@@ -234,7 +236,9 @@ export const downloadVideoClip = async ({
         validStartTime * 1000,
         validEndTime * 1000,
         headers || {},
-        requestId
+        requestId,
+        Number(audioTrackIndex) || 0,
+        String(audioTrackName || '')
       );
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Trim timed out - the video source may be too slow or unsupported. Please try a different server or a shorter clip.')), timeoutMs)

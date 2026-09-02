@@ -8,7 +8,9 @@ import {
   ActivityIndicator,
   Alert,
   ScrollView,
+  useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { formatTimeSec, downloadVideoClip } from '../utils/videoClipService';
 
@@ -21,12 +23,17 @@ const VideoTrimModal = ({
   totalDuration = 0,
   headers = {},
   audioTrackIndex = 0,
+  audioTrackName = '',
   onClipSaved,
   onDownloadingChange,
   theme,
 }) => {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const isLandscape = width > height || height < 520;
+
   const [startTime, setStartTime] = useState(0);
-  const [endTime, setEndTime] = useState(30);
+  const [endTime, setEndTime] = useState(10);
   const [saveToGallery, setSaveToGallery] = useState(true);
   const [isDownloading, setIsDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -69,8 +76,9 @@ const VideoTrimModal = ({
       const pos = Math.max(0, Math.floor(currentPosition || 0));
       openPosRef.current = pos;
       const maxDur = totalDuration > 0 ? Math.floor(totalDuration) : pos + 600;
-      const initialStart = Math.max(0, pos - 15);
-      const initialEnd = Math.min(maxDur, initialStart + 30);
+      // Default to a focused 10-second clip window
+      const initialStart = Math.max(0, pos - 5);
+      const initialEnd = Math.min(maxDur, initialStart + 10);
       setStartTime(initialStart);
       setEndTime(initialEnd);
       setIsDownloading(false);
@@ -131,6 +139,7 @@ const VideoTrimModal = ({
         headers,
         saveToGallery,
         audioTrackIndex,
+        audioTrackName,
         onProgress: (p, phase) => {
           setProgress(p);
           if (phase) setProgressPhase(phase);
@@ -166,18 +175,40 @@ const VideoTrimModal = ({
       visible={visible}
       onRequestClose={isDownloading ? undefined : onClose}
     >
-      <View style={styles.overlay}>
-        <View style={[styles.container, { backgroundColor: theme?.colors?.cardBackground || '#1E1E24' }]}>
+      <View style={[
+        styles.overlay,
+        {
+          paddingTop: Math.max(10, insets.top),
+          paddingBottom: Math.max(10, insets.bottom),
+          paddingLeft: Math.max(12, insets.left),
+          paddingRight: Math.max(12, insets.right),
+        }
+      ]}>
+        <View style={[
+          styles.container,
+          {
+            backgroundColor: theme?.colors?.cardBackground || '#1E1E24',
+            maxHeight: isLandscape ? Math.min(height - 16, 380) : Math.min(height - (insets.top + insets.bottom + 20), 680),
+            paddingHorizontal: isLandscape ? 16 : 20,
+            paddingVertical: isLandscape ? 10 : 16,
+          }
+        ]}>
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
+            style={{ flexShrink: 1 }}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingBottom: Math.max(16, insets.bottom + 8) }
+            ]}
+            showsVerticalScrollIndicator={true}
+            nestedScrollEnabled={true}
+            keyboardShouldPersistTaps="handled"
             bounces={false}
           >
           {/* Header */}
-          <View style={styles.header}>
+          <View style={[styles.header, isLandscape && styles.compactHeader]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-              <Ionicons name="cut" size={20} color="#E50914" />
-              <Text style={[styles.headerTitle, { color: theme?.colors?.text || '#FFFFFF' }]} numberOfLines={1}>
+              <Ionicons name="cut" size={isLandscape ? 18 : 20} color="#E50914" />
+              <Text style={[styles.headerTitle, { color: theme?.colors?.text || '#FFFFFF', fontSize: isLandscape ? 15 : 17 }]} numberOfLines={1}>
                 Trim & Download Video Clip
               </Text>
             </View>
@@ -239,48 +270,56 @@ const VideoTrimModal = ({
             </View>
           ) : (
             <>
-              {/* Media Title & Current Time Preview */}
-              <View style={styles.metaRow}>
+              {/* Media Title & Current Time Preview & Audio Track */}
+              <View style={[styles.metaRow, isLandscape && styles.compactMetaRow]}>
                 <Text style={[styles.mediaTitle, { color: theme?.colors?.textSecondary || '#9CA3AF' }]} numberOfLines={1}>
                   {videoTitle}
                 </Text>
-                <Text style={[styles.currentPosBadge, { color: '#E50914' }]}>
-                  Current: {formatTimeSec(currentPosition)}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {audioTrackName ? (
+                    <View style={styles.audioBadge}>
+                      <Ionicons name="musical-notes" size={11} color="#A78BFA" />
+                      <Text style={styles.audioBadgeText} numberOfLines={1}>{audioTrackName}</Text>
+                    </View>
+                  ) : null}
+                  <Text style={[styles.currentPosBadge, { color: '#E50914' }]}>
+                    {formatTimeSec(currentPosition)}
+                  </Text>
+                </View>
               </View>
 
               {/* Time Range Selectors */}
-              <View style={styles.timeRangeContainer}>
+              <View style={[styles.timeRangeContainer, isLandscape && styles.compactTimeRange]}>
                 {/* Start Time Box */}
-                <View style={styles.timeBox}>
+                <View style={[styles.timeBox, isLandscape && styles.compactTimeBox]}>
                   <Text style={styles.timeBoxLabel}>START TIME</Text>
-                  <Text style={styles.timeBoxValue}>{formatTimeSec(startTime)}</Text>
+                  <Text style={[styles.timeBoxValue, isLandscape && styles.compactTimeBoxValue]}>{formatTimeSec(startTime)}</Text>
                   <View style={styles.adjustRow}>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('start', -10)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>-10s</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('start', -1)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>-1s</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('start', 1)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>+1s</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('start', 10)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>+10s</Text>
                     </TouchableOpacity>
@@ -289,39 +328,39 @@ const VideoTrimModal = ({
 
                 {/* Arrow */}
                 <View style={styles.arrowContainer}>
-                  <Ionicons name="arrow-forward" size={20} color="#9CA3AF" />
+                  <Ionicons name="arrow-forward" size={18} color="#9CA3AF" />
                 </View>
 
                 {/* End Time Box */}
-                <View style={styles.timeBox}>
+                <View style={[styles.timeBox, isLandscape && styles.compactTimeBox]}>
                   <Text style={styles.timeBoxLabel}>END TIME</Text>
-                  <Text style={styles.timeBoxValue}>{formatTimeSec(endTime)}</Text>
+                  <Text style={[styles.timeBoxValue, isLandscape && styles.compactTimeBoxValue]}>{formatTimeSec(endTime)}</Text>
                   <View style={styles.adjustRow}>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('end', -10)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>-10s</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('end', -1)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>-1s</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('end', 1)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>+1s</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       disabled={isDownloading}
                       onPress={() => adjustTime('end', 10)}
-                      style={styles.adjustBtn}
+                      style={[styles.adjustBtn, isLandscape && styles.compactAdjustBtn]}
                     >
                       <Text style={styles.adjustBtnText}>+10s</Text>
                     </TouchableOpacity>
@@ -330,58 +369,65 @@ const VideoTrimModal = ({
               </View>
 
               {/* Live Duration Indicator */}
-              <View style={styles.durationPill}>
-                <Ionicons name="timer-outline" size={16} color="#E50914" />
+              <View style={[styles.durationPill, isLandscape && styles.compactDurationPill]}>
+                <Ionicons name="timer-outline" size={15} color="#E50914" />
                 <Text style={styles.durationText}>
                   Clip Length: <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>{formatTimeSec(clipDuration)}</Text>
                 </Text>
               </View>
 
-              {/* Quick Preset Buttons */}
-              <Text style={styles.presetHeading}>QUICK PRESETS</Text>
-              <View style={styles.presetRow}>
+              {/* Quick Preset Buttons with 10s Options */}
+              <Text style={[styles.presetHeading, isLandscape && styles.compactHeading]}>QUICK PRESETS</Text>
+              <View style={[styles.presetRow, isLandscape && styles.compactPresetRow]}>
                 <TouchableOpacity
                   disabled={isDownloading}
-                  style={styles.presetBtn}
+                  style={[styles.presetBtn, isLandscape && styles.compactPresetBtn]}
+                  onPress={() => applyPreset(10, -5)}
+                >
+                  <Text style={styles.presetBtnText}>⚡ 10s (Current)</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={isDownloading}
+                  style={[styles.presetBtn, isLandscape && styles.compactPresetBtn]}
+                  onPress={() => applyPreset(10, 0)}
+                >
+                  <Text style={styles.presetBtnText}>⚡ 10s (Next)</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={isDownloading}
+                  style={[styles.presetBtn, isLandscape && styles.compactPresetBtn]}
                   onPress={() => applyPreset(30, -15)}
                 >
-                  <Text style={styles.presetBtnText}>Current 30s</Text>
+                  <Text style={styles.presetBtnText}>30s Clip</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   disabled={isDownloading}
-                  style={styles.presetBtn}
-                  onPress={() => applyPreset(30, 0)}
-                >
-                  <Text style={styles.presetBtnText}>Next 30s</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  disabled={isDownloading}
-                  style={styles.presetBtn}
+                  style={[styles.presetBtn, isLandscape && styles.compactPresetBtn]}
                   onPress={() => applyPreset(60, 0)}
                 >
-                  <Text style={styles.presetBtnText}>1 Min Clip</Text>
+                  <Text style={styles.presetBtnText}>1 Min</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   disabled={isDownloading}
-                  style={styles.presetBtn}
+                  style={[styles.presetBtn, isLandscape && styles.compactPresetBtn]}
                   onPress={() => applyPreset(120, 0)}
                 >
-                  <Text style={styles.presetBtnText}>2 Min Clip</Text>
+                  <Text style={styles.presetBtnText}>2 Min</Text>
                 </TouchableOpacity>
               </View>
 
               {/* Gallery Export Toggle */}
               <TouchableOpacity
                 disabled={isDownloading}
-                style={styles.toggleRow}
+                style={[styles.toggleRow, isLandscape && styles.compactToggleRow]}
                 onPress={() => setSaveToGallery(!saveToGallery)}
               >
                 <Ionicons
                   name={saveToGallery ? 'checkbox' : 'square-outline'}
-                  size={22}
+                  size={20}
                   color={saveToGallery ? '#E50914' : '#9CA3AF'}
                 />
-                <Text style={styles.toggleText}>
+                <Text style={[styles.toggleText, isLandscape && { fontSize: 12 }]}>
                   Save to Phone Gallery ("Streamer" Album)
                 </Text>
               </TouchableOpacity>
@@ -404,11 +450,11 @@ const VideoTrimModal = ({
                 </View>
               ) : (
                 <TouchableOpacity
-                  style={styles.downloadBtn}
+                  style={[styles.downloadBtn, isLandscape && styles.compactDownloadBtn]}
                   onPress={handleStartDownload}
                 >
-                  <Ionicons name="download" size={20} color="#FFFFFF" />
-                  <Text style={styles.downloadBtnText}>
+                  <Ionicons name="download" size={18} color="#FFFFFF" />
+                  <Text style={[styles.downloadBtnText, isLandscape && { fontSize: 14 }]}>
                     Download {formatTimeSec(clipDuration)} Clip
                   </Text>
                 </TouchableOpacity>
@@ -425,18 +471,14 @@ const VideoTrimModal = ({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.82)',
+    backgroundColor: 'rgba(0,0,0,0.85)',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 16,
   },
   container: {
     width: '100%',
     maxWidth: 560,
-    maxHeight: '92%',
     borderRadius: 20,
-    paddingHorizontal: 20,
-    paddingVertical: 16,
     borderWidth: 1,
     borderColor: '#2D2D38',
   },
@@ -448,6 +490,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 12,
+  },
+  compactHeader: {
+    marginBottom: 6,
   },
   headerTitle: {
     fontSize: 17,
@@ -461,7 +506,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
+    marginBottom: 14,
+  },
+  compactMetaRow: {
+    marginBottom: 8,
   },
   mediaTitle: {
     fontSize: 13,
@@ -472,12 +520,32 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  audioBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(167,139,250,0.15)',
+    borderColor: 'rgba(167,139,250,0.4)',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    gap: 4,
+    maxWidth: 120,
+  },
+  audioBadgeText: {
+    color: '#A78BFA',
+    fontSize: 11,
+    fontWeight: '700',
+  },
   timeRangeContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 14,
     gap: 8,
+  },
+  compactTimeRange: {
+    marginBottom: 8,
   },
   timeBox: {
     flex: 1,
@@ -487,6 +555,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: '#2D2D38',
+  },
+  compactTimeBox: {
+    padding: 8,
   },
   timeBoxLabel: {
     color: '#9CA3AF',
@@ -499,7 +570,11 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 20,
     fontWeight: '800',
-    marginBottom: 10,
+    marginBottom: 8,
+  },
+  compactTimeBoxValue: {
+    fontSize: 16,
+    marginBottom: 4,
   },
   adjustRow: {
     flexDirection: 'row',
@@ -514,6 +589,11 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     minWidth: 38,
     alignItems: 'center',
+  },
+  compactAdjustBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    minWidth: 32,
   },
   adjustBtnText: {
     color: '#E0E0E0',
@@ -535,6 +615,10 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(229,9,20,0.25)',
     marginBottom: 14,
   },
+  compactDurationPill: {
+    paddingVertical: 5,
+    marginBottom: 8,
+  },
   durationText: {
     color: '#E0E0E0',
     fontSize: 13,
@@ -547,19 +631,31 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 8,
   },
+  compactHeading: {
+    marginBottom: 4,
+    fontSize: 10,
+  },
   presetRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
     marginBottom: 16,
   },
+  compactPresetRow: {
+    gap: 6,
+    marginBottom: 8,
+  },
   presetBtn: {
     backgroundColor: 'rgba(255,255,255,0.08)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#2D2D38',
+  },
+  compactPresetBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
   },
   presetBtnText: {
     color: '#FFFFFF',
@@ -570,8 +666,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginBottom: 18,
+    marginBottom: 16,
     paddingVertical: 4,
+  },
+  compactToggleRow: {
+    marginBottom: 8,
+    paddingVertical: 2,
   },
   toggleText: {
     color: '#E0E0E0',
@@ -586,6 +686,10 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 14,
     borderRadius: 12,
+  },
+  compactDownloadBtn: {
+    paddingVertical: 10,
+    borderRadius: 10,
   },
   downloadBtnText: {
     color: '#FFFFFF',

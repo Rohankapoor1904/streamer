@@ -50,7 +50,29 @@ const normalizeStreamForUI = (stream) => {
     tier = isLoopback ? 2 : 1;
   }
 
-  // 3. Pre-calculate and standardize size representation robustly
+  // 3. Pre-calculate and standardize quality robustly
+  let rawQuality = stream.quality || '';
+  const combinedText = `${stream.name || ''} ${stream.title || ''} ${stream.description || ''} ${stream.server || ''}`;
+  if (!rawQuality || rawQuality === 'Unknown' || rawQuality === 'HD') {
+    const qMatch = combinedText.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?|UHD|FHD|HD|SD)\b/i);
+    if (qMatch) {
+      rawQuality = qMatch[1];
+    }
+  }
+  let quality = 'HD';
+  if (rawQuality) {
+    const qUpper = String(rawQuality).toUpperCase().trim();
+    if (/\b(4K|2160P?|UHD)\b/i.test(qUpper)) quality = '4K';
+    else if (/\b(1080P?|FHD)\b/i.test(qUpper)) quality = '1080p';
+    else if (/\b(720P?)\b/i.test(qUpper)) quality = '720p';
+    else if (/\b(480P?|SD)\b/i.test(qUpper)) quality = '480p';
+    else if (/\b(360P?)\b/i.test(qUpper)) quality = '360p';
+    else if (/^\d+p$/i.test(qUpper)) quality = qUpper.toLowerCase();
+    else if (/^\d+$/.test(qUpper)) quality = qUpper + 'p';
+    else quality = qUpper;
+  }
+
+  // 4. Pre-calculate and standardize size representation robustly
   let size = stream.size || '';
   const bytes = stream.behaviorHints?.videoSize || stream.size || stream.filesize;
   if (typeof bytes === 'number' && bytes > 0) {
@@ -61,8 +83,8 @@ const normalizeStreamForUI = (stream) => {
     } else {
       size = `${(bytes / 1024).toFixed(0)} KB`;
     }
-  } else if (typeof bytes === 'string' && /^\d+$/.test(bytes)) {
-    const bytesNum = parseInt(bytes, 10);
+  } else if (typeof bytes === 'string' && /^\d+$/.test(bytes.trim())) {
+    const bytesNum = parseInt(bytes.trim(), 10);
     if (bytesNum >= 1024 * 1024 * 1024) {
       size = `${(bytesNum / (1024 * 1024 * 1024)).toFixed(2)} GB`;
     } else if (bytesNum >= 1024 * 1024) {
@@ -70,12 +92,21 @@ const normalizeStreamForUI = (stream) => {
     } else {
       size = `${(bytesNum / 1024).toFixed(0)} KB`;
     }
-  } else if (stream.title || stream.description) {
-    const text = stream.title || stream.description || '';
-    const sizeMatch = text.match(/\b([\d.]+)\s*(GB|MB|GiB|MiB|gib|mib|gb|mb)\b/i);
+  } else if (typeof size === 'string' && size.trim() && size.trim() !== '?') {
+    const sizeMatch = size.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:GB|MB|GiB|MiB|gib|mib|gb|mb|kb|KB))\s*(?:\]|\)|\})?/i);
+    if (sizeMatch) {
+      const raw = sizeMatch[1].trim();
+      const parts = raw.match(/([\d.]+)\s*([a-zA-Z]+)/);
+      if (parts) {
+        size = `${parts[1]} ${parts[2].toUpperCase().replace('I', '')}`;
+      }
+    }
+  } else if (combinedText) {
+    const sizeMatch = combinedText.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:GB|MB|GiB|MiB|gib|mib|gb|mb|kb|KB))\s*(?:\]|\)|\})?/i);
     if (sizeMatch) {
       const val = parseFloat(sizeMatch[1]);
-      const unit = sizeMatch[2].toUpperCase().replace('I', ''); // standardise GiB -> GB, MiB -> MB
+      const unitMatch = sizeMatch[1].match(/[a-zA-Z]+/);
+      const unit = unitMatch ? unitMatch[0].toUpperCase().replace('I', '') : 'GB';
       if (!isNaN(val)) {
         size = `${val} ${unit}`;
       }
@@ -87,7 +118,8 @@ const normalizeStreamForUI = (stream) => {
     isLoopback,
     isDirectHttp,
     tier,
-    size,
+    quality,
+    size: size && size !== '?' ? size : null,
   };
 };
 
@@ -196,12 +228,28 @@ const resolvePlayableUrl = async (rawUrl) => {
   } catch (_) { return rawUrl; }
 };
 
+const extractStreamSpecs = (title) => {
+  if (!title || typeof title !== 'string') return [];
+  const specs = [];
+  const upper = title.toUpperCase();
+  if (upper.includes('10BIT') || upper.includes('10-BIT')) specs.push('10-Bit');
+  if (upper.includes('HEVC') || upper.includes('X265') || upper.includes('H.265') || upper.includes('H265')) specs.push('HEVC');
+  if (upper.includes('HDR10+') || upper.includes('HDR10') || upper.includes('HDR')) specs.push('HDR');
+  if (upper.includes('DOLBY VISION') || upper.includes('DV') || upper.includes('DOVI')) specs.push('DV');
+  if (upper.includes('ATMOS')) specs.push('Atmos');
+  else if (upper.includes('DDP5.1') || upper.includes('DDP 5.1') || upper.includes('DD5.1') || upper.includes('DD 5.1') || upper.includes('5.1')) specs.push('5.1 Audio');
+  if (upper.includes('DUAL AUDIO') || upper.includes('DUAL-AUDIO')) specs.push('Dual Audio');
+  else if (upper.includes('MULTI AUDIO') || upper.includes('MULTI-AUDIO')) specs.push('Multi Audio');
+  return specs;
+};
+
 const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
   // Determine stream "type" for visual treatment using precomputed values
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
   const isCachedDebrid = !!(stream.isCached && isDirectHttp);
+  const specs = extractStreamSpecs(stream.title || stream.name || '');
 
   const cardBorder = isCachedDebrid
     ? 'rgba(163, 196, 168, 0.55)'   // sage border for cached debrid
@@ -212,13 +260,13 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
         : 'rgba(255, 255, 255, 0.12)';
 
   const playIconBg = isCachedDebrid
-    ? '#A3C4A8'                     // sage for cached
+    ? '#10B981'                     // emerald for cached
     : stream.isProvider
       ? '#8EAEC6'                   // icy blue for providers
       : stream.isTorrent
         ? '#8EAEC6'                 // icy blue for torrent
         : isDirectHttp
-          ? '#A3C4A8'               // sage for direct
+          ? '#10B981'               // emerald for direct
           : theme.colors.primary;
 
   // Format seeder count as compact string
@@ -251,61 +299,62 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
           {stream.name || stream.addonName}
         </Text>
         {stream.quality && stream.quality !== 'Unknown' && (
-          <View style={[styles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '44' } : { backgroundColor: theme.colors.chipNeutral }]}>
+          <View style={[styles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '55' } : { backgroundColor: theme.colors.chipNeutral }]}>
             <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
               {stream.quality}
             </Text>
           </View>
         )}
-        {/* Debrid provider tag (RD / AD / PM â€¦) */}
+        {/* Debrid provider tag (RD / AD / PM …) */}
         {stream.debridTag && (
           <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.18)', borderColor: 'rgba(163,196,168,0.45)', borderWidth: 1 }]}>
             <Text style={[styles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>{stream.debridTag}</Text>
           </View>
         )}
-        {/* Cached badge â€” guaranteed instant playback */}
+        {/* Cached badge — guaranteed instant playback */}
         {isCachedDebrid && (
-          <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.22)', borderColor: '#A3C4A8', borderWidth: 1 }]}>
-            <Ionicons name="flash" size={9} color="#A3C4A8" />
-            <Text style={[styles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>Cached</Text>
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(16,185,129,0.18)', borderColor: '#10B981', borderWidth: 1 }]}>
+            <Ionicons name="flash" size={9} color="#10B981" />
+            <Text style={[styles.streamPillText, { color: '#10B981', fontWeight: '800' }]}>Cached</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
-          <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.12)' }]}>
-            <Text style={[styles.streamPillText, { color: '#A3C4A8' }]}>Direct</Text>
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
+            <Ionicons name="flash-outline" size={9} color="#10B981" />
+            <Text style={[styles.streamPillText, { color: '#10B981', fontWeight: '700' }]}>Direct</Text>
           </View>
         )}
         {isLoopback && (
-          <View style={[styles.streamPill, { backgroundColor: 'rgba(212,168,101,0.15)' }]}>
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(212,168,101,0.15)', borderColor: 'rgba(212,168,101,0.35)', borderWidth: 1 }]}>
             <Text style={[styles.streamPillText, { color: '#D4A865' }]}>Gateway</Text>
           </View>
         )}
         {stream.isTorrent && (
-          <View style={[styles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)' }]}>
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)', borderColor: 'rgba(142,174,198,0.35)', borderWidth: 1 }]}>
             <Text style={[styles.streamPillText, { color: '#8EAEC6' }]}>Torrent</Text>
           </View>
         )}
         {stream.isProvider && (
-          <View style={[styles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)' }]}>
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)', borderColor: 'rgba(142,174,198,0.35)', borderWidth: 1 }]}>
             <Text style={[styles.streamPillText, { color: '#8EAEC6' }]}>Site Stream</Text>
           </View>
         )}
       </View>
 
-      <Text style={[styles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>{stream.title}</Text>
+      <Text style={[styles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>{stream.title}</Text>
 
       <View style={styles.streamFooter}>
         {stream.size && stream.size !== '?' ? (
-          <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{stream.size}</Text>
+          <View style={[styles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
+            <Ionicons name="save-outline" size={11} color="#10B981" />
+            <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{stream.size}</Text>
           </View>
         ) : null}
         {/* Seeder count badge */}
         {seederLabel && (
           <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
             <Ionicons name="people-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel}</Text>
+            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel} seeds</Text>
           </View>
         )}
         {stream.languages && stream.languages.length > 0 && (
@@ -317,6 +366,11 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
             ))}
           </View>
         )}
+        {specs.map((spec, idx) => (
+          <View key={`series-stream-spec-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
+          </View>
+        ))}
       </View>
     </AnimatedCard>
   );
@@ -325,50 +379,53 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
 // Phase 1 Source Card for StreamListScreen (Vega Architecture)
 const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
   const qColor = getQualityColor(source.quality);
+  const specs = extractStreamSpecs(source.postTitle);
+
   return (
     <AnimatedCard
       style={[
         styles.streamCard,
-        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.28)', opacity: isLoading ? 0.6 : 1 },
+        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.3)', opacity: isLoading ? 0.7 : 1 },
       ]}
       onPress={() => onTap(source)}
     >
       <View style={styles.streamHeader}>
         <View style={[styles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
           {isLoading
-            ? <ActivityIndicator size={10} color="#fff" />
-            : <Ionicons name="server-outline" size={12} color="#fff" />}
+            ? <ActivityIndicator size={12} color="#fff" />
+            : <Ionicons name="server-outline" size={13} color="#fff" />}
         </View>
         <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {source.providerName}
         </Text>
         {source.quality && source.quality !== 'Unknown' && (
           <View style={[styles.qualityBadge, qColor
-            ? { backgroundColor: qColor + '22', borderColor: qColor + '44' }
+            ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
             : { backgroundColor: theme.colors.chipNeutral }]}>
             <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
               {source.quality}
             </Text>
           </View>
         )}
-        <View style={[styles.streamPill, { backgroundColor: 'rgba(167,139,250,0.12)' }]}>
-          <Text style={[styles.streamPillText, { color: '#A78BFA' }]}>
+        <View style={[styles.streamPill, { backgroundColor: 'rgba(167,139,250,0.18)', borderColor: 'rgba(167,139,250,0.4)', borderWidth: 1 }]}>
+          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color="#A78BFA" />
+          <Text style={[styles.streamPillText, { color: '#A78BFA', fontWeight: '800' }]}>
             {isLoading ? 'Loading...' : 'Tap to load'}
           </Text>
         </View>
       </View>
 
-      <Text style={[styles.streamTitle, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+      <Text style={[styles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>
         {source.postTitle}
       </Text>
 
       <View style={styles.streamFooter}>
-        {source.size && (
-          <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="archive-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{source.size}</Text>
+        {source.size ? (
+          <View style={[styles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
+            <Ionicons name="save-outline" size={11} color="#10B981" />
+            <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{source.size}</Text>
           </View>
-        )}
+        ) : null}
         {Array.isArray(source.languages) && source.languages.length > 0 && (
           <View style={{ flexDirection: 'row', gap: 4 }}>
             {source.languages.slice(0, 3).map((flag, idx) => (
@@ -378,6 +435,11 @@ const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) =
             ))}
           </View>
         )}
+        {specs.map((spec, idx) => (
+          <View key={`series-spec-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
+          </View>
+        ))}
       </View>
     </AnimatedCard>
   );
@@ -395,6 +457,7 @@ const StreamListScreen = ({ route, navigation }) => {
 
   const [streams, setStreams] = useState([]);
   const [sources, setSources] = useState([]);
+  const [providerStatuses, setProviderStatuses] = useState({});
   const [loadingStreams, setLoadingStreams] = useState(true);
   const [loadingSourceId, setLoadingSourceId] = useState(null);
   const [activeAddonTab, setActiveAddonTab] = useState(targetProviderName || 'All');
@@ -564,11 +627,27 @@ const StreamListScreen = ({ route, navigation }) => {
         });
       };
 
-      const scrapersPromise = extensionManager.getProviderPosts(effectiveMeta, streamType, signal, addSource)
-        .catch(err => {
-          console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
-          return [];
-        });
+      const handleProviderStatus = (statusObj) => {
+        if (signal?.aborted || !statusObj?.providerValue) return;
+        setProviderStatuses(prev => ({
+          ...prev,
+          [statusObj.providerValue]: {
+            ...(prev[statusObj.providerValue] || {}),
+            ...statusObj,
+          },
+        }));
+      };
+
+      const scrapersPromise = extensionManager.getProviderPosts(
+        effectiveMeta,
+        streamType,
+        signal,
+        addSource,
+        handleProviderStatus
+      ).catch(err => {
+        console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
+        return [];
+      });
 
       await Promise.allSettled([priorityStreamPromise, searchPromise, scrapersPromise]);
     } catch (e) {

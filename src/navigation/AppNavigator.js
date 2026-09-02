@@ -16,7 +16,7 @@ import AddonsScreen from '../screens/AddonsScreen';
 import PlayerScreen from '../screens/PlayerScreen';
 import DevTorrentScreen from '../screens/DevTorrentScreen';
 import OnboardingScreen from '../screens/OnboardingScreen';
-import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { lightTheme, darkTheme } from '../styles/theme';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { DeviceEventEmitter, View, ActivityIndicator, StyleSheet } from 'react-native';
@@ -67,46 +67,65 @@ const MainTabs = React.memo(function MainTabs() {
                     } else if (route.name === 'Download') {
                         iconName = focused ? 'download' : 'download-outline';
                     } else if (route.name === 'Library') {
-                        iconName = focused ? 'filmstrip-box-multiple' : 'filmstrip-box-multiple';
+                        iconName = focused ? 'film' : 'film-outline';
                     } else if (route.name === 'Addons') {
-                        iconName = focused ? 'puzzle' : 'puzzle-outline';
+                        iconName = focused ? 'extension-puzzle' : 'extension-puzzle-outline';
                     } else if (route.name === 'Settings') {
-                        iconName = focused ? 'cog' : 'cog-outline';
+                        iconName = focused ? 'settings-sharp' : 'settings-outline';
                     }
 
                     return (
-                        <MaterialCommunityIcons
-                            name={iconName}
-                            size={focused ? 24 : 22}
-                            color={color}
-                        />
+                        <View style={navStyles.tabItemContainer}>
+                            <Ionicons
+                                name={iconName}
+                                size={focused ? 23 : 21}
+                                color={color}
+                            />
+                            {focused && (
+                                <View
+                                    style={[
+                                        navStyles.activeIndicatorPill,
+                                        { backgroundColor: color }
+                                    ]}
+                                />
+                            )}
+                        </View>
                     );
                 },
                 tabBarActiveTintColor: theme.colors.primary,
-                tabBarInactiveTintColor: theme.colors.textSecondary,
-                tabBarActiveBackgroundColor: 'transparent',
-                tabBarActiveIndicatorStyle: {
-                    display: 'none',
-                    backgroundColor: 'transparent',
-                },
+                tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(0, 0, 0, 0.45)',
+                tabBarBackground: () => (
+                    <LinearGradient
+                        colors={isDark
+                            ? ['rgba(10, 10, 16, 0.0)', 'rgba(10, 10, 16, 0.82)', 'rgba(10, 10, 16, 0.98)']
+                            : ['rgba(255, 255, 255, 0.0)', 'rgba(255, 255, 255, 0.85)', 'rgba(255, 255, 255, 0.98)']}
+                        locations={[0, 0.35, 1]}
+                        style={StyleSheet.absoluteFill}
+                        pointerEvents="none"
+                    />
+                ),
                 tabBarStyle: {
-                    backgroundColor: isDark ? theme.colors.surface : '#ffffff',
-                    borderTopWidth: 1,
-                    borderTopColor: theme.colors.border,
-                    elevation: 8,
+                    position: 'absolute',
+                    backgroundColor: 'transparent',
+                    borderTopWidth: 0,
+                    elevation: 0,
+                    shadowOpacity: 0,
                     height: 58 + (insets.bottom || 0),
-                    paddingBottom: insets.bottom || 6,
+                    paddingBottom: Math.max(insets.bottom || 0, 6),
                     paddingTop: 6,
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
                 },
                 tabBarItemStyle: {
                     paddingVertical: 2,
                 },
                 tabBarHideOnKeyboard: true,
                 tabBarLabelStyle: {
-                    fontSize: 11,
-                    fontWeight: '700',
+                    fontSize: 10.5,
+                    fontWeight: '600',
                     letterSpacing: 0.2,
-                    marginTop: 2,
+                    marginTop: 1,
                 },
                 headerShown: false,
             })}
@@ -246,5 +265,19 @@ const styles = StyleSheet.create({
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
+    },
+});
+
+const navStyles = StyleSheet.create({
+    tabItemContainer: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        height: 32,
+    },
+    activeIndicatorPill: {
+        width: 14,
+        height: 2.5,
+        borderRadius: 2,
+        marginTop: 3,
     },
 });
