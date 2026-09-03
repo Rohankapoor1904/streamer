@@ -38,15 +38,23 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
             <TouchableOpacity
                 style={[styles.card, { backgroundColor: theme.colors.cardBackground, shadowColor: theme.colors.cardShadow }]}
                 activeOpacity={0.85}
-                onPress={() => navigation.navigate('Player', {
-                    url: item.url,
-                    title: item.title,
-                    mediaTitle: item.title,
-                    poster: securePoster,
-                    background: item.background || securePoster,
-                    startTime: item.position,
-                    id: item.id,
-                })}
+                onPress={() => {
+                    if (item.url && item.url.includes('/api/stream')) {
+                        fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+                    }
+                    navigation.navigate('Player', {
+                        url: item.url,
+                        title: item.title,
+                        mediaTitle: item.mediaTitle || item.title,
+                        poster: securePoster,
+                        background: item.background || securePoster,
+                        startTime: item.position,
+                        id: item.seriesId || item.id,
+                        season: item.season,
+                        episode: item.episode,
+                        mediaType: item.mediaType,
+                    });
+                }}
             >
                 <View style={[styles.posterWrap, { backgroundColor: theme.colors.skeletonBase }]}>
                     {hasPoster ? (
@@ -228,14 +236,20 @@ const SeeAllScreen = ({ navigation, route }) => {
                             onPress={() => {
                                 const item = selectedItem;
                                 setSelectedItem(null);
+                                if (item.url && item.url.includes('/api/stream')) {
+                                    fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+                                }
                                 navigation.navigate('Player', {
                                     url: item.url,
                                     title: item.title,
-                                    mediaTitle: item.title,
+                                    mediaTitle: item.mediaTitle || item.title,
                                     poster: item.poster,
                                     background: item.background || item.poster,
                                     startTime: item.position,
-                                    id: item.id,
+                                    id: item.seriesId || item.id,
+                                    season: item.season,
+                                    episode: item.episode,
+                                    mediaType: item.mediaType,
                                 });
                             }}
                         >
@@ -249,7 +263,7 @@ const SeeAllScreen = ({ navigation, route }) => {
                                 const item = selectedItem;
                                 setSelectedItem(null);
                                 try {
-                                    await ContinueWatching.removeContinueItem(item.id);
+                                    await ContinueWatching.removeContinueItem(item.id, item.season, item.episode);
                                 } catch (e) {
                                     console.error('Failed to remove item:', e);
                                 }

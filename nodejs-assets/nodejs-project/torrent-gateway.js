@@ -901,6 +901,45 @@ const requestHandler = async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/pause') {
+    const infoHash = normalizeInfoHash(urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash'));
+    if (infoHash) {
+      const session = sessions.get(infoHash);
+      if (session && session.torrent) {
+        try {
+          if (session.torrent.files && Array.isArray(session.torrent.files)) {
+            session.torrent.files.forEach((f) => {
+              if (f && typeof f.deselect === 'function') f.deselect();
+            });
+          }
+          if (typeof session.torrent.deselect === 'function' && session.torrent.pieces) {
+            session.torrent.deselect(0, session.torrent.pieces.length - 1, false);
+          }
+        } catch (_) {}
+        log(`[Gateway] paused stream piece downloading for ${infoHash} (zero background data/storage usage)`);
+      }
+      sendJson(res, 200, { ok: true, paused: true });
+    } else {
+      sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+    }
+    return;
+  }
+
+  if (pathname === '/api/resume') {
+    const infoHash = normalizeInfoHash(urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash'));
+    if (infoHash) {
+      const session = sessions.get(infoHash);
+      if (session) {
+        touchSession(session);
+        log(`[Gateway] resumed session for ${infoHash}`);
+      }
+      sendJson(res, 200, { ok: true, resumed: true, sessionActive: Boolean(session) });
+    } else {
+      sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+    }
+    return;
+  }
+
   if (pathname === '/api/destroy') {
     const infoHash = normalizeInfoHash(urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash'));
     if (infoHash) {

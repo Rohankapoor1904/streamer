@@ -376,6 +376,7 @@ const InlineStreamList = ({
           poster: meta?.poster || '',
           background: meta?.background || '',
           id: meta?.id || meta?.imdb_id,
+          mediaType: meta?.type || 'movie',
           availableStreams: streams,
           meta: meta,
         });
@@ -389,6 +390,7 @@ const InlineStreamList = ({
           poster: meta?.poster || '',
           background: meta?.background || '',
           id: meta?.id || meta?.imdb_id,
+          mediaType: meta?.type || 'movie',
           headers: stream.headers || null,
           availableStreams: streams,
           meta: meta,

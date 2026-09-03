@@ -1,0 +1,192 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import ContinueWatching, {
+  getContinueList,
+  getSavedProgress,
+  buildUniqueMediaId,
+  saveContinuePosition,
+  removeContinueItem,
+  clearContinueList,
+} from '../../src/utils/continueWatching';
+
+describe('ContinueWatching Service Unit Tests', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    await AsyncStorage.clear();
+  });
+
+  describe('buildUniqueMediaId', () => {
+    it('returns empty string if id is missing', () => {
+      expect(buildUniqueMediaId()).toBe('');
+      expect(buildUniqueMediaId(null)).toBe('');
+    });
+
+    it('returns base id when season and episode are undefined', () => {
+      expect(buildUniqueMediaId('tt1234567')).toBe('tt1234567');
+    });
+
+    it('builds series episode id formatted as baseId:season:episode', () => {
+      expect(buildUniqueMediaId('tt0903747', 1, 2)).toBe('tt0903747:1:2');
+      expect(buildUniqueMediaId('tt0903747:1:1', 2, 5)).toBe('tt0903747:2:5');
+    });
+  });
+
+  describe('saveContinuePosition & getSavedProgress for Movies', () => {
+    it('saves and retrieves movie playback position accurately', async () => {
+      await saveContinuePosition({
+        id: 'tt1375666',
+        url: 'http://stream.example.com/movie.mp4',
+        title: 'Inception',
+        position: 1850,
+        duration: 8880,
+      });
+
+      const list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].id).toBe('tt1375666');
+      expect(list[0].title).toBe('Inception');
+      expect(list[0].position).toBe(1850);
+      expect(list[0].duration).toBe(8880);
+
+      const matchedById = await getSavedProgress({ id: 'tt1375666' });
+      expect(matchedById).toBeTruthy();
+      expect(matchedById.position).toBe(1850);
+
+      const matchedByUrl = await getSavedProgress({ url: 'http://stream.example.com/movie.mp4' });
+      expect(matchedByUrl).toBeTruthy();
+      expect(matchedByUrl.position).toBe(1850);
+
+      const matchedByTitle = await getSavedProgress({ title: 'inception' });
+      expect(matchedByTitle).toBeTruthy();
+      expect(matchedByTitle.position).toBe(1850);
+    });
+
+    it('deduplicates movie entry when same movie is played with different stream url', async () => {
+      await saveContinuePosition({
+        id: 'tt1375666',
+        url: 'http://stream1.example.com/movie.mp4',
+        title: 'Inception',
+        position: 500,
+        duration: 8880,
+      });
+
+      await saveContinuePosition({
+        id: 'tt1375666',
+        url: 'http://stream2.example.com/movie.mp4',
+        title: 'Inception',
+        position: 1200,
+        duration: 8880,
+      });
+
+      const list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].position).toBe(1200);
+      expect(list[0].url).toBe('http://stream2.example.com/movie.mp4');
+    });
+  });
+
+  describe('saveContinuePosition & getSavedProgress for TV Series Episodes', () => {
+    it('saves distinct positions for different episodes of the same series without overwriting', async () => {
+      // User watches S1E1
+      await saveContinuePosition({
+        id: 'tt0903747',
+        url: 'http://stream.example.com/s1e1.mp4',
+        title: 'Breaking Bad',
+        mediaTitle: 'Breaking Bad - Pilot',
+        season: 1,
+        episode: 1,
+        mediaType: 'series',
+        position: 600,
+        duration: 3400,
+      });
+
+      // User watches S1E2
+      await saveContinuePosition({
+        id: 'tt0903747',
+        url: 'http://stream.example.com/s1e2.mp4',
+        title: 'Breaking Bad',
+        mediaTitle: 'Breaking Bad - Cat\'s in the Bag...',
+        season: 1,
+        episode: 2,
+        mediaType: 'series',
+        position: 1540,
+        duration: 2880,
+      });
+
+      const list = await getContinueList();
+      expect(list.length).toBe(2);
+
+      // Verify S1E2 is saved with its own progress
+      const ep2 = await getSavedProgress({ id: 'tt0903747', season: 1, episode: 2 });
+      expect(ep2).toBeTruthy();
+      expect(ep2.id).toBe('tt0903747:1:2');
+      expect(ep2.position).toBe(1540);
+
+      // Verify S1E1 progress was preserved and not overwritten
+      const ep1 = await getSavedProgress({ id: 'tt0903747', season: 1, episode: 1 });
+      expect(ep1).toBeTruthy();
+      expect(ep1.id).toBe('tt0903747:1:1');
+      expect(ep1.position).toBe(600);
+    });
+
+    it('updates existing episode progress when replayed without creating duplicate cards', async () => {
+      await saveContinuePosition({
+        id: 'tt0903747',
+        url: 'http://stream.example.com/s1e1.mp4',
+        title: 'Breaking Bad',
+        season: 1,
+        episode: 1,
+        position: 200,
+        duration: 3000,
+      });
+
+      await saveContinuePosition({
+        id: 'tt0903747',
+        url: 'http://stream.example.com/s1e1_alt.mp4',
+        title: 'Breaking Bad',
+        season: 1,
+        episode: 1,
+        position: 800,
+        duration: 3000,
+      });
+
+      const list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].id).toBe('tt0903747:1:1');
+      expect(list[0].position).toBe(800);
+    });
+  });
+
+  describe('removeContinueItem and clearContinueList', () => {
+    it('removes a specific item by id or series episode', async () => {
+      await saveContinuePosition({
+        id: 'tt0903747',
+        url: 'http://stream.example.com/s1e1.mp4',
+        title: 'Breaking Bad',
+        season: 1,
+        episode: 1,
+        position: 500,
+        duration: 3000,
+      });
+
+      await saveContinuePosition({
+        id: 'tt1375666',
+        url: 'http://stream.example.com/movie.mp4',
+        title: 'Inception',
+        position: 1000,
+        duration: 8000,
+      });
+
+      let list = await getContinueList();
+      expect(list.length).toBe(2);
+
+      await removeContinueItem('tt0903747', 1, 1);
+      list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].id).toBe('tt1375666');
+
+      await clearContinueList();
+      list = await getContinueList();
+      expect(list.length).toBe(0);
+    });
+  });
+});
