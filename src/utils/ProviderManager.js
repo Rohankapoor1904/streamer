@@ -217,6 +217,7 @@ export class ProviderManager {
   getMetaData = async ({
     link,
     provider,
+    signal,
   }) => {
     const providerKey = provider?.value || provider;
     const getMetaDataModule = await this.getModule(providerKey, 'meta');
@@ -229,6 +230,7 @@ export class ProviderManager {
         providerKey,
         'getMeta',
         { link, provider: providerKey },
+        signal,
       );
     } catch (error) {
       console.error('Error in meta data function:', error);
@@ -275,6 +277,7 @@ export class ProviderManager {
   getEpisodes = async ({
     url,
     providerValue,
+    signal,
   }) => {
     const getEpisodeLinksModule = await this.getModule(providerValue, 'episodes');
     if (!getEpisodeLinksModule) {
@@ -288,6 +291,7 @@ export class ProviderManager {
         providerValue,
         'getEpisodes',
         { url },
+        signal,
       );
       return this.requireArray(
         episodes,

@@ -19,6 +19,7 @@ import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/cont
 import { useTheme } from '../context/ThemeContext';
 import { useDownloads } from '../context/DownloadContext';
 import { darkTheme, lightTheme } from '../styles/theme';
+import EmptyState from '../components/EmptyState';
 
 const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
     const [imgError, setImgError] = useState(false);
@@ -36,7 +37,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
     return (
         <View style={styles.cardWrapper}>
             <TouchableOpacity
-                style={[styles.card, { backgroundColor: theme.colors.cardBackground, shadowColor: theme.colors.cardShadow }]}
+                style={[styles.card, { backgroundColor: theme.colors.cardBackground, shadowColor: theme.colors.cardShadow, borderColor: theme.colors.border }]}
                 activeOpacity={0.85}
                 onPress={() => {
                     if (item.url && item.url.includes('/api/stream')) {
@@ -152,13 +153,12 @@ const SeeAllScreen = ({ navigation, route }) => {
                     <ActivityIndicator size="large" color={theme.colors.primary} />
                 </View>
             ) : items.length === 0 ? (
-                <View style={styles.emptyState}>
-                    <Ionicons name="time-outline" size={56} color={theme.colors.textTertiary} />
-                    <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No Continue Watching items</Text>
-                    <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-                        Movies or series you start watching will show up here.
-                    </Text>
-                </View>
+                <EmptyState
+                    icon="time-outline"
+                    title="No Continue Watching items"
+                    subtitle="Movies or series you start watching will show up here."
+                    colors={theme.colors}
+                />
             ) : (
                 <FlashList
                     key="see-all-grid-list"
@@ -302,6 +302,7 @@ const styles = StyleSheet.create({
     card: {
         borderRadius: 16,
         overflow: 'hidden',
+        borderWidth: 1,
         elevation: 6,
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.15,
@@ -364,24 +365,7 @@ const styles = StyleSheet.create({
         zIndex: 20,
         elevation: 5,
     },
-    emptyState: {
-        flex: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingHorizontal: 24,
-    },
-    emptyTitle: {
-        marginTop: 16,
-        fontSize: 18,
-        fontWeight: '700',
-    },
-    emptySubtitle: {
-        marginTop: 6,
-        textAlign: 'center',
-        fontSize: 13,
-    },
-    modalOverlay: {
-        flex: 1,
+    modalOverlay: {        flex: 1,
         backgroundColor: 'rgba(0, 0, 0, 0.65)',
         justifyContent: 'flex-end',
     },

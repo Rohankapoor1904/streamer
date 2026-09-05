@@ -24,6 +24,8 @@ import { formatBytes } from '../utils/formatters';
 import { darkTheme, lightTheme, timeAgo } from '../styles/theme';
 import { useNavigation } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
+import SegmentedControl from '../components/SegmentedControl';
+import EmptyState from '../components/EmptyState';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const COLUMN_WIDTH = (SCREEN_WIDTH - 48) / 3;
@@ -35,12 +37,12 @@ const LibraryGridItem = memo(({ item, theme, navigation }) => {
 
   return (
     <TouchableOpacity
-      style={[styles.likedCard, { shadowColor: theme.colors.cardShadow }]}
+      style={[styles.likedCard, { shadowColor: theme.colors.cardShadow, borderColor: theme.colors.border }]}
       activeOpacity={0.85}
       onPress={() => navigation.navigate('Discover', { screen: 'MovieDetails', params: { item, type: item.type || 'movie' } })}
     >
       <View style={styles.poster}>
-        <View style={[StyleSheet.absoluteFill, styles.posterSkeleton]} />
+        <View style={[StyleSheet.absoluteFill, styles.posterSkeleton, { backgroundColor: theme.colors.skeletonBase }]} />
         {secureUri && !imgError ? (
           <Image
             source={{ uri: secureUri }}
@@ -52,8 +54,8 @@ const LibraryGridItem = memo(({ item, theme, navigation }) => {
           />
         ) : (
           <View style={[StyleSheet.absoluteFill, styles.posterFallback]}>
-            <Ionicons name="film-outline" size={28} color="#4A4A5A" />
-            <Text style={styles.posterFallbackText} numberOfLines={2}>{item.name || ''}</Text>
+            <Ionicons name="film-outline" size={28} color={theme.colors.textTertiary} />
+            <Text style={[styles.posterFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>{item.name || ''}</Text>
           </View>
         )}
       </View>
@@ -216,11 +218,17 @@ export default function LibraryScreen() {
         <View style={styles.actions}>
           {(isVideo(itemFilename) || isItemClip) && (
             <TouchableOpacity
-              style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
+              style={styles.playBtnWrap}
               onPress={() => handlePlay(item)}
             >
-              <Ionicons name="play" size={14} color="#fff" />
-              <Text style={styles.playBtnText}>Play</Text>
+              <LinearGradient
+                colors={theme.colors.primaryGradient}
+                start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                style={styles.playBtn}
+              >
+                <Ionicons name="play" size={14} color="#fff" />
+                <Text style={styles.playBtnText}>Play</Text>
+              </LinearGradient>
             </TouchableOpacity>
           )}
           <TouchableOpacity
@@ -266,30 +274,36 @@ export default function LibraryScreen() {
           </Text>
         </View>
         {activeSegment === 'downloaded' && !!completedDownloads.length && (
-          <TouchableOpacity style={[styles.clearBtn, { backgroundColor: theme.colors.errorLight }]} onPress={clearCompleted}>
-            <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
-            <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
+          <TouchableOpacity style={styles.clearBtn} onPress={clearCompleted}>
+            <LinearGradient
+              colors={['rgba(239,68,68,0.18)', 'rgba(239,68,68,0.10)']}
+              start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+              style={styles.clearBtnGradient}
+            >
+              <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+              <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
+            </LinearGradient>
           </TouchableOpacity>
         )}
       </View>
 
       {/* Segmented Controller */}
-      <View style={[styles.segmentContainer, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-        <TouchableOpacity
-          style={[styles.segmentButton, activeSegment === 'liked' && { backgroundColor: theme.colors.primary }]}
-          onPress={() => switchSegment('liked')}
-        >
-          <Ionicons name="heart" size={16} color={activeSegment === 'liked' ? '#fff' : theme.colors.textSecondary} />
-          <Text style={[styles.segmentText, { color: activeSegment === 'liked' ? '#fff' : theme.colors.textSecondary }]}>Liked</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.segmentButton, activeSegment === 'downloaded' && { backgroundColor: theme.colors.primary }]}
-          onPress={() => switchSegment('downloaded')}
-        >
-          <Ionicons name="download" size={16} color={activeSegment === 'downloaded' ? '#fff' : theme.colors.textSecondary} />
-          <Text style={[styles.segmentText, { color: activeSegment === 'downloaded' ? '#fff' : theme.colors.textSecondary }]}>Downloaded</Text>
-        </TouchableOpacity>
-      </View>
+      <SegmentedControl
+        segments={[
+          { key: 'liked', label: 'Liked', icon: 'heart', count: safeLikedItems.length },
+          { key: 'downloaded', label: 'Downloaded', icon: 'download', count: completedDownloads.length },
+        ]}
+        active={activeSegment}
+        onChange={switchSegment}
+        colors={{
+          primary: theme.colors.primary,
+          primaryLight: theme.colors.primaryLight,
+          trackBg: theme.colors.surface,
+          trackBorder: theme.colors.border,
+          labelMuted: theme.colors.textSecondary,
+        }}
+        style={styles.segmentWrap}
+      />
 
       <View style={{ flex: 1 }}>
 
@@ -303,15 +317,12 @@ export default function LibraryScreen() {
           estimatedItemSize={210}
           contentContainerStyle={styles.likedList}
           ListEmptyComponent={(
-            <View style={styles.emptyWrap}>
-              <View style={[styles.emptyIcon, { backgroundColor: theme.colors.chipNeutral }]}>
-                <Ionicons name="heart-dislike-outline" size={36} color={theme.colors.textSecondary} />
-              </View>
-              <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No liked movies or series</Text>
-              <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-                Save favorites while browsing discover catalog.
-              </Text>
-            </View>
+            <EmptyState
+              icon="heart-outline"
+              title="No liked movies or series"
+              subtitle="Tap the heart while browsing to save favorites here."
+              colors={theme.colors}
+            />
           )}
         />
       ) : (
@@ -323,15 +334,12 @@ export default function LibraryScreen() {
           estimatedItemSize={120}
           contentContainerStyle={styles.list}
           ListEmptyComponent={(
-            <View style={styles.emptyWrap}>
-              <View style={[styles.emptyIcon, { backgroundColor: theme.colors.chipNeutral }]}>
-                <Ionicons name="checkmark-done-outline" size={36} color={theme.colors.textSecondary} />
-              </View>
-              <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No completed downloads</Text>
-              <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-                Finished downloads will appear here.
-              </Text>
-            </View>
+            <EmptyState
+              icon="checkmark-done-outline"
+              title="No completed downloads"
+              subtitle="Finished downloads will appear here."
+              colors={theme.colors}
+            />
           )}
         />
       )}
@@ -350,31 +358,17 @@ const styles = StyleSheet.create({
   title: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
   subtitle: { marginTop: 2, fontSize: 14 },
   clearBtn: {
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  clearBtnGradient: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12,
+    paddingHorizontal: 14, paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(239,68,68,0.3)',
   },
   clearBtnText: { fontSize: 13, fontWeight: '700' },
-  segmentContainer: {
-    flexDirection: 'row',
-    marginHorizontal: 16,
-    marginVertical: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 4,
-  },
-  segmentButton: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
+  segmentWrap: { marginHorizontal: 16, marginVertical: 12 },
   list: { paddingHorizontal: 16, paddingBottom: 100 },
   card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 12, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 8 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
@@ -386,19 +380,15 @@ const styles = StyleSheet.create({
   metaDot: { fontSize: 12 },
   doneChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, gap: 3 },
   doneChipText: { fontSize: 11, fontWeight: '700' },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, alignItems: 'center' },
   actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12 },
   actionBtnText: { fontSize: 14, fontWeight: '700' },
-  playBtn: { paddingHorizontal: 16 },
+  playBtnWrap: { borderRadius: 12, overflow: 'hidden' },
+  playBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 16, paddingVertical: 10 },
   playBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
-  emptyWrap: { marginTop: 60, alignItems: 'center', paddingHorizontal: 32 },
-  emptyIcon: { width: 80, height: 80, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
-  emptyTitle: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
-  emptySubtitle: { marginTop: 6, fontSize: 13, textAlign: 'center' },
 
   // Grid Styles for Liked
   likedList: { paddingHorizontal: 12, paddingBottom: 100 },
-  likedRow: { justifyContent: 'flex-start', gap: 8 },
   likedCard: {
     flex: 1,
     aspectRatio: 2 / 3,
@@ -407,14 +397,15 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     marginHorizontal: 4,
     position: 'relative',
+    borderWidth: 1,
     elevation: 4,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.2,
     shadowRadius: 4,
   },
   poster: { flex: 1, backgroundColor: '#0c101b' },
-  posterSkeleton: { backgroundColor: '#141a29' },
-  posterFallback: { alignItems: 'center', justifyContent: 'center', padding: 8 },
+  posterSkeleton: {},
+  posterFallback: { alignItems: 'center', justifyContent: 'center', padding: 8, gap: 6 },
   posterFallbackText: { color: '#8E8E9F', fontSize: 10, fontWeight: '700', textAlign: 'center', marginTop: 4 },
   ratingBadge: {
     position: 'absolute', top: 8, left: 8,
@@ -430,5 +421,5 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   posterTitle: { color: '#fff', fontSize: 11, fontWeight: '800', textShadowColor: 'rgba(0,0,0,0.5)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 },
-  posterYear: { color: '#A0A0B0', fontSize: 9, fontWeight: '700', marginTop: 2 },
+  posterYear: { color: 'rgba(255,255,255,0.75)', fontSize: 9, fontWeight: '700', marginTop: 2 },
 });

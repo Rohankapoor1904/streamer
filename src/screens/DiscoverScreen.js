@@ -28,6 +28,7 @@ import { lightTheme, darkTheme } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
+import EmptyState from '../components/EmptyState';
 import { FlashList } from '@shopify/flash-list';
 import { extensionManager } from '../utils/ExtensionManager';
 
@@ -96,7 +97,7 @@ const GridItem = memo(({ item, theme }) => {
 
     return (
         <View
-            style={[styles.card, { shadowColor: theme.colors.cardShadow, backgroundColor: theme.colors.cardBackground, width: '100%' }]}
+            style={[styles.card, { shadowColor: theme.colors.cardShadow, backgroundColor: theme.colors.cardBackground, width: '100%', borderColor: theme.colors.border }]}
         >
             {/* Wrapper view owns the aspect-ratio; skeleton & image layer inside with absoluteFill */}
             <View style={[styles.poster, { backgroundColor: theme.colors.skeletonBase }]}>
@@ -642,7 +643,7 @@ const DiscoverScreen = ({ navigation }) => {
                         style={[
                             styles.searchBar,
                             {
-                                backgroundColor: isSearchFocused ? 'rgba(18, 22, 36, 0.85)' : theme.colors.glassBackground,
+                                backgroundColor: isSearchFocused ? theme.colors.inputBackground : theme.colors.glassBackground,
                                 borderColor: isSearchFocused ? theme.colors.primary : theme.colors.glassBorder,
                                 borderWidth: isSearchFocused ? 1.5 : 1.2,
                                 shadowColor: theme.colors.glassShadow,
@@ -708,23 +709,30 @@ const DiscoverScreen = ({ navigation }) => {
                 {!isSearching && (
                     <View>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.genreTabs}>
-                            {genresList.map((genre) => (
-                                <TouchableOpacity
-                                    key={genre}
-                                    style={[
-                                        styles.genreTab,
-                                        { borderBottomColor: activeGenre === genre ? theme.colors.primary : 'transparent' }
-                                    ]}
-                                    onPress={() => { activeGenreRef.current = genre; setActiveGenre(genre); }}
-                                >
-                                    <Text style={[
-                                        styles.genreTabText,
-                                        { color: activeGenre === genre ? theme.colors.text : theme.colors.textSecondary, fontWeight: activeGenre === genre ? '800' : '600' }
-                                    ]}>
-                                        {genre}
-                                    </Text>
-                                </TouchableOpacity>
-                            ))}
+                            {genresList.map((genre) => {
+                                const isGenreActive = activeGenre === genre;
+                                return (
+                                    <TouchableOpacity
+                                        key={genre}
+                                        style={[
+                                            styles.genreTab,
+                                            {
+                                                backgroundColor: isGenreActive ? theme.colors.primaryLight : theme.colors.surface,
+                                                borderColor: isGenreActive ? theme.colors.primary : theme.colors.border,
+                                            },
+                                        ]}
+                                        activeOpacity={0.75}
+                                        onPress={() => { activeGenreRef.current = genre; setActiveGenre(genre); }}
+                                    >
+                                        <Text style={[
+                                            styles.genreTabText,
+                                            { color: isGenreActive ? theme.colors.primary : theme.colors.textSecondary, fontWeight: isGenreActive ? '800' : '600' }
+                                        ]}>
+                                            {genre}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </ScrollView>
                     </View>
                 )}
@@ -770,13 +778,12 @@ const DiscoverScreen = ({ navigation }) => {
                             )}
                         </ScrollView>
                     ) : (
-                        <View style={styles.emptyState}>
-                            <Ionicons name="search-outline" size={40} color={theme.colors.textSecondary} />
-                            <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No results found</Text>
-                            <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-                                Try another title or a shorter keyword.
-                            </Text>
-                        </View>
+                        <EmptyState
+                            icon="search-outline"
+                            title="No results found"
+                            subtitle="Try another title or a shorter keyword."
+                            colors={theme.colors}
+                        />
                     )
                 ) : (
                     <FlashList
@@ -798,9 +805,16 @@ const DiscoverScreen = ({ navigation }) => {
                                 {continueList && continueList.length > 0 && (
                                     <View style={{ marginTop: 12, marginBottom: 16 }}>
                                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                                            <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>Continue Watching</Text>
-                                            <TouchableOpacity onPress={() => navigation.navigate('SeeAll', { title: 'Continue Watching' })}>
-                                                <Text style={{ color: theme.colors.primary, fontWeight: '700', fontSize: 13 }}>SEE ALL ›</Text>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <Ionicons name="play-circle-outline" size={18} color={theme.colors.primary} />
+                                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>Continue Watching</Text>
+                                            </View>
+                                            <TouchableOpacity
+                                                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+                                                onPress={() => navigation.navigate('SeeAll', { title: 'Continue Watching' })}
+                                            >
+                                                <Text style={{ color: theme.colors.primary, fontWeight: '700', fontSize: 13 }}>See All</Text>
+                                                <Ionicons name="chevron-forward" size={14} color={theme.colors.primary} />
                                             </TouchableOpacity>
                                         </View>
                                         <FlatList
@@ -826,12 +840,19 @@ const DiscoverScreen = ({ navigation }) => {
                                     </View>
                                 )}
                                 <View style={[styles.sectionHeader, { paddingHorizontal: 0, marginTop: (activeGenre !== 'Default' && activeGenre !== 'Popular') ? 12 : 4, marginBottom: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
-                                    <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
-                                        {activeGenre === 'Default' || activeGenre === 'Popular'
-                                            ? (activeTab === 'movie' ? '🔥 Popular Movies' : '🔥 Popular Series')
-                                            : `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
-                                        }
-                                    </Text>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                        <Ionicons
+                                            name={activeTab === 'movie' ? 'flame-outline' : 'tv-outline'}
+                                            size={18}
+                                            color={theme.colors.primary}
+                                        />
+                                        <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                                            {activeGenre === 'Default' || activeGenre === 'Popular'
+                                                ? (activeTab === 'movie' ? 'Popular Movies' : 'Popular Series')
+                                                : `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
+                                            }
+                                        </Text>
+                                    </View>
                                     <TouchableOpacity
                                         style={[styles.filterButton, { backgroundColor: theme.colors.cardBackgroundAlt }]}
                                         onPress={() => setIsFilterModalVisible(true)}
@@ -1063,10 +1084,17 @@ const styles = StyleSheet.create({
     },
     typeChipRow: { flexDirection: 'row' },
     typeChipText: { fontSize: 13, fontWeight: '700' },
-    // Genre Tabs
+    // Genre Tabs (pill style)
     genreTabs: { paddingHorizontal: 16, paddingBottom: 12 },
-    genreTab: { backgroundColor: 'transparent', borderRadius: 999, paddingHorizontal: 16, paddingVertical: 8, marginRight: 8 },
-    genreTabText: { fontSize: 14, fontWeight: '600' },
+    genreTab: {
+        backgroundColor: 'transparent',
+        borderRadius: 999,
+        paddingHorizontal: 14,
+        paddingVertical: 7,
+        marginRight: 8,
+        borderWidth: 1,
+    },
+    genreTabText: { fontSize: 13, fontWeight: '600' },
     // Hero Banner
     heroBanner: {
         width: '100%',
@@ -1154,6 +1182,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.15,
         shadowRadius: 12,
+        borderWidth: 1,
     },
     poster: {
         width: '100%',
@@ -1239,13 +1268,6 @@ const styles = StyleSheet.create({
         fontWeight: '600',
         lineHeight: 16,
     },
-    emptyState: {
-        marginTop: 56,
-        alignItems: 'center',
-        paddingHorizontal: 24,
-    },
-    emptyTitle: { marginTop: 12, fontSize: 18, fontWeight: '700' },
-    emptySubtitle: { marginTop: 6, textAlign: 'center', fontSize: 13 },
     // Continue Watching
     cwSectionTitle: { fontSize: 20, fontWeight: '800' },
     cwCard: {

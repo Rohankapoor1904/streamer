@@ -2,12 +2,14 @@ import React, { useState, useRef, memo } from 'react';
 import { View, Text, TextInput, StyleSheet, ScrollView, TouchableOpacity, Alert, ActivityIndicator, Linking, KeyboardAvoidingView, Platform, Switch } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { fetchAddonManifest } from '../utils/addons';
 import { lightTheme, darkTheme } from '../styles/theme';
 import { Ionicons } from '@expo/vector-icons';
 import { extensionManager } from '../utils/ExtensionManager';
+import EmptyState from '../components/EmptyState';
 
 const AddonLogo = memo(({ uri, isCommunity, theme }) => {
   const [imgError, setImgError] = useState(false);
@@ -306,24 +308,30 @@ export default function AddonsScreen() {
 
         <View style={styles.filterStrip}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
-            {filters.map(filter => (
-               <TouchableOpacity 
-                 key={filter} 
-                 style={[
-                   styles.filterChip, 
-                   activeFilter === filter && { backgroundColor: theme.colors.primary, borderWidth: 0 },
-                   activeFilter !== filter && { borderColor: theme.colors.border }
-                 ]}
-                 onPress={() => setActiveFilter(filter)}
-               >
-                 <Text style={[
-                   styles.filterText, 
-                   activeFilter === filter ? { color: '#fff', fontWeight: 'bold' } : { color: theme.colors.textSecondary }
-                 ]}>
-                   {filter}
-                 </Text>
-               </TouchableOpacity>
-            ))}
+            {filters.map(filter => {
+               const isFilterActive = activeFilter === filter;
+               return (
+                 <TouchableOpacity
+                   key={filter}
+                   style={[
+                     styles.filterChip,
+                     {
+                       backgroundColor: isFilterActive ? theme.colors.primary : theme.colors.surface,
+                       borderColor: isFilterActive ? theme.colors.primary : theme.colors.border,
+                     },
+                   ]}
+                   activeOpacity={0.75}
+                   onPress={() => setActiveFilter(filter)}
+                 >
+                   <Text style={[
+                     styles.filterText,
+                     { color: isFilterActive ? '#fff' : theme.colors.textSecondary, fontWeight: isFilterActive ? '700' : '500' }
+                   ]}>
+                     {filter}
+                   </Text>
+                 </TouchableOpacity>
+               );
+            })}
           </ScrollView>
         </View>
 
@@ -331,7 +339,7 @@ export default function AddonsScreen() {
           {activeFilter === 'Providers' && (
             <View style={{ marginBottom: 12 }}>
               {/* Repository Source Config */}
-              <View style={[styles.addonCard, { backgroundColor: theme.colors.surface, padding: 18 }]}>
+              <View style={[styles.addonCard, { backgroundColor: theme.colors.surface, padding: 18, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
                 <Text style={[styles.addonName, { color: theme.colors.text, fontSize: 16 }]}>Active Repository Source</Text>
                 <Text style={[styles.addonDescription, { color: theme.colors.textSecondary, fontSize: 13, marginVertical: 8 }]}>
                   Current: {activeSource.author} ({activeSource.url})
@@ -450,7 +458,7 @@ export default function AddonsScreen() {
                   const isEnabled = !extensionManager.isProviderDisabled(prov.value);
 
                   return (
-                    <View key={`prov-${i}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface }]}>
+                    <View key={`prov-${i}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
                       <View style={styles.addonHeader}>
                         <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
                           <Ionicons name="cloud-download-outline" size={24} color={theme.colors.text} />
@@ -542,7 +550,7 @@ export default function AddonsScreen() {
               {filteredCommunityAddons.map((c, i) => {
                 const installed = (addons || []).some(a => a.url && c.url && a.url === c.url);
                 return (
-                  <View key={`comm-${i}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface }]}>
+                  <View key={`comm-${i}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
                     <View style={styles.addonHeader}>
                       <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
                         <AddonLogo uri={c.logo} isCommunity={true} theme={theme} />
@@ -635,7 +643,7 @@ export default function AddonsScreen() {
               {filteredProviders.map((prov, index) => {
                 const isEnabled = !extensionManager.isProviderDisabled(prov.value);
                 return (
-                  <View key={`scraper-prov-${index}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface }]}>
+                  <View key={`scraper-prov-${index}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
                     <View style={styles.addonHeader}>
                       <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
                         <Ionicons name="cloud-download-outline" size={24} color={theme.colors.text} />
@@ -680,7 +688,7 @@ export default function AddonsScreen() {
               )}
 
               {filteredAddons.map((addon, index) => (
-                <View key={index} style={[styles.addonCard, { backgroundColor: theme.colors.surface }]}>
+                <View key={index} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
                   <View style={styles.addonHeader}>
                     <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
                       <AddonLogo uri={addon.logo} isCommunity={false} theme={theme} />
@@ -753,16 +761,16 @@ export default function AddonsScreen() {
           )}
 
           {activeFilter !== 'Providers' && activeFilter !== 'Community' && filteredAddons.length === 0 && filteredProviders.length === 0 && (
-            <View style={{ alignItems: 'center', paddingTop: 40 }}>
-              <Ionicons name="extension-puzzle-outline" size={40} color={theme.colors.textSecondary} style={{ opacity: 0.4 }} />
-              <Text style={{ color: theme.colors.textSecondary, marginTop: 12, fontSize: 14, textAlign: 'center' }}>
-                No extensions found. Install one below or switch to "Providers".
-              </Text>
-            </View>
+            <EmptyState
+              icon="extension-puzzle-outline"
+              title="No extensions found"
+              subtitle="Install one below or switch to the Providers tab."
+              colors={theme.colors}
+            />
           )}
 
           {/* Input for adding custom manifests */}
-          <View style={[styles.addonCard, { backgroundColor: theme.colors.surface, padding: 20 }]}>
+          <View style={[styles.addonCard, { backgroundColor: theme.colors.surface, padding: 20, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
              <Text style={[styles.addonName, { color: theme.colors.text, marginBottom: 10 }]}>Install Custom Addon</Text>
              <Text style={[styles.addonDescription, { color: theme.colors.textSecondary, marginBottom: 15 }]}>
                 Paste a Stremio manifest.json URL here to install community addons.
@@ -784,29 +792,33 @@ export default function AddonsScreen() {
                   setIsInstallingCustom(true);
                     try {
                       const result = await addAddon(newAddonUrl.trim());
-                    const ok = result?.success ?? result === true;
-                    if (ok && result?.partial) {
-                      Alert.alert('Installed (offline)', 'Addon URL saved as a placeholder — manifest fetch failed. The app will retry fetching the manifest later.');
-                      setNewAddonUrl('');
-                    } else if (ok) {
-                      // Silently installed
-                      setNewAddonUrl('');
-                    } else if (result?.reason === 'already_exists') {
-                      Alert.alert('Already Installed', 'This addon is already in your list.');
-                    } else if (result?.reason === 'invalid_url') {
-                      Alert.alert('Invalid URL', 'Please enter a valid Stremio manifest URL.');
-                    } else {
-                      Alert.alert('Installation Failed', 'Could not fetch the addon manifest. Check the URL and your internet connection.');
+                      const ok = result?.success ?? result === true;
+                      if (ok && result?.partial) {
+                        Alert.alert('Installed (offline)', 'Addon URL saved as a placeholder — manifest fetch failed. The app will retry fetching the manifest later.');
+                        setNewAddonUrl('');
+                      } else if (ok) {
+                        // Silently installed
+                        setNewAddonUrl('');
+                      } else if (result?.reason === 'already_exists') {
+                        Alert.alert('Already Installed', 'This addon is already in your list.');
+                      } else if (result?.reason === 'invalid_url') {
+                        Alert.alert('Invalid URL', 'Please enter a valid Stremio manifest URL.');
+                      } else {
+                        Alert.alert('Installation Failed', 'Could not fetch the addon manifest. Check the URL and your internet connection.');
+                      }
+                    } finally {
+                      setIsInstallingCustom(false);
                     }
-                  } finally {
-                    setIsInstallingCustom(false);
-                  }
                 }}
              >
-                {isInstallingCustom
-                  ? <ActivityIndicator size="small" color="#fff" />
-                  : <Text style={styles.installBtnText}>Install Addon</Text>
-                }
+                {isInstallingCustom ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                    <Ionicons name="add-circle-outline" size={16} color="#fff" />
+                    <Text style={styles.installBtnText}>Install Addon</Text>
+                  </View>
+                )}
              </TouchableOpacity>
           </View>
         </ScrollView>
@@ -875,6 +887,13 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 18,
     marginBottom: 16,
+    borderWidth: 1,
+    overflow: 'hidden',
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
   },
   addonHeader: {
     flexDirection: 'row',

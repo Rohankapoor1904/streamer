@@ -923,3 +923,30 @@ npm run type-check  # Run compiler diagnostics check
 
 
 
+
+- **v1.2.15 — App-wide UI Polish & Component Refactor (Session 61 - 2026-09-05)**:
+  * **USER DIRECTIVE**:
+    - Polish and refactor the app UI, making it more enhanced and attractive ("app ui ko polish and refactor karo ... enhance and more attractive banao").
+  * **NEW SHARED COMPONENTS (src/components/)**:
+    1. `SegmentedControl.js` — Animated pill-style segmented tab selector with a spring-sliding active thumb, count badges, and theme-injected colors. Replaces 3 duplicated per-screen segmented controller implementations (Downloads, Library).
+    2. `EmptyState.js` — Polished, reusable empty-state placeholder with an accent-glow icon tile, consistent typography, and optional CTA pill. Replaces 6 ad-hoc empty-state blocks across screens.
+  * **SCREEN POLISH & REFACTOR**:
+    1. `HomeScreen.js` (Downloads): Composer card upgraded to gradient surface with elevated shadow; "Add Download" button converted to LinearGradient accent button; "Clear All" became a gradient-outlined destructive chip; Play action on finished cards converted to gradient pill; icon-only action buttons given fixed square tappable targets; segmented control replaced with `SegmentedControl` (with live queue/finished counts).
+    2. `DiscoverScreen.js`: Genre tabs converted from underline links to pill chips (active accent fill + border); removed emoji from section headers and replaced with proper Ionicons (flame/tv); "SEE ALL ›" text upgraded to "See All ›" with chevron icon; search bar focus background switched from hardcoded dark rgba to theme `inputBackground` (fixes light theme); poster grid cards gained theme borders.
+    3. `LibraryScreen.js`: Segmented control replaced with shared `SegmentedControl` (liked/downloaded counts); Play button converted to gradient pill; liked grid poster fallback colors made theme-aware (was hardcoded `#4A4A5A`/`#141a29`); cards gained theme borders; empty states unified via `EmptyState`.
+    4. `SettingsScreen.js`: Section headers upgraded with accent-tinted icon badges; gateway status dot gained glow shadow + "LIVE" badge; gateway stats rows gained icons; accent color picker redesigned with ringed swatches, wrap layout, and live accent-name label; footer restructured into a divider + logo + version block.
+    5. `AddonsScreen.js`: Filter chips given consistent active/inactive border+fill states; addon cards gained theme borders, shadow tint, and overflow clipping; "Install Addon" button gained an icon; empty state unified via `EmptyState`.
+    6. `SeeAllScreen.js`: Poster cards gained theme borders; empty state unified via `EmptyState`; removed dead empty-state styles.
+  * **VERIFICATION**:
+    - `npx tsc --noEmit`: Passed with 0 errors.
+    - `npm test` (+ new `__tests__/unit/uiPolishSmoke.test.js` for the two new components): 21 suites passed, 259 tests passed (255 existing + 4 new).
+    - Babel parse check on all 8 touched files: all OK.
+    - Kotlin Compilation: `gradlew compileDebugKotlin` BUILD SUCCESSFUL in 1m 55s.
+    - Note: `npx eslint` fails repo-wide due to missing `@react-native` eslint config package (pre-existing issue, unrelated to this change).
+  * **E2E EMULATOR VERIFICATION (v1.2.15 — Session 61 contd., 2026-09-05)**:
+    - Device: `emulator-5554` (Pixel 10 Pro XL AVD, x86_64), fresh install of `app-x86_64-release.apk`.
+    - **FIX — Android versionName was stuck at `1.0.0`**: `android/app/build.gradle` had hardcoded `versionCode 1 / versionName "1.0.0"` instead of Expo-synced values. Updated to `versionCode 1215 / versionName "1.2.15"`, rebuilt, reinstalled, and verified via `dumpsys package` (`versionCode=1215`, `versionName=1.2.15`).
+    - **Passed flows**: App launch → Discover (hero banner + featured tag + Stream Now/Details buttons render; genre pills; Movies↔Series tab switch verified via "FEATURED MOVIE"→"FEATURED SERIES" text change) → search (typed "avatar", live Cinemeta API results for Series + Movies with ratings, clear button resets state) → MovieDetails (Ted Lasso metadata, genres, cast, runtime loaded) → Downloads (SegmentedControl Queue/Finished render with counts, composer input + Add Download flow reached gateway probe) → Library (SegmentedControl Liked/Downloaded + new EmptyState visible) → Addons (51 scraper providers synced from repository, filter chips render) → Settings (all sections render).
+    - **Theme engine live-verified via screenshot pixel decoding**: Dark → Light (bg pixel `248,250,252` = `#F8FAFC` exact match), Light → OLED Black (bg pixel `0,0,0` pure black, surface `10,10,10` = `#0A0A0A`), accent Violet → Emerald (swatch pixel `52,211,153` = `#34D399` exact match + label updated to "Cyber Emerald").
+    - **Logcat health**: 0 JS errors, 0 fatal exceptions, 0 ANR across the full session. Only warnings: deprecated `expo-av` notice, Legacy Architecture notice, addon manifest fetch `Aborted` timeouts (network-limited emulator), and expected 404 probe of the test URL `example.com/video.mp4`.
+    - **Environment note (not an app bug)**: "Stream not reachable" alert when adding a download on the emulator is caused by the emulator's restricted networking to the local torrent gateway, not app logic.

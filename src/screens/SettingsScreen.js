@@ -293,7 +293,9 @@ export default function SettingsScreen() {
 
   const SectionHeader = ({ icon, title }) => (
     <View style={styles.sectionHeader}>
-      <Ionicons name={icon} size={18} color={theme.colors.primary} />
+      <View style={[styles.sectionIcon, { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }]}>
+        <Ionicons name={icon} size={14} color={theme.colors.primary} />
+      </View>
       <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{title}</Text>
     </View>
   );
@@ -346,38 +348,43 @@ export default function SettingsScreen() {
             </View>
 
             {/* Accent Color Picker */}
-            <Text style={[styles.label, { color: theme.colors.text, marginBottom: 8 }]}>Accent Color</Text>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 }}>
+            <Text style={[styles.label, { color: theme.colors.text, marginBottom: 10 }]}>Accent Color</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, alignItems: 'center', paddingVertical: 4, marginBottom: 4 }}>
               {Object.keys(accents || {}).map((key) => {
                 const item = accents[key];
                 const isActive = accentColor === key;
                 return (
                   <TouchableOpacity
                     key={key}
-                    style={{
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      width: 40,
-                      height: 40,
-                      borderRadius: 20,
-                      backgroundColor: item.primary,
-                      borderWidth: isActive ? 3 : 0,
-                      borderColor: '#fff',
-                      elevation: isActive ? 4 : 1,
-                      shadowColor: item.primary,
-                      shadowOffset: { width: 0, height: 2 },
-                      shadowOpacity: isActive ? 0.6 : 0.2,
-                      shadowRadius: 4,
-                    }}
+                    style={[
+                      styles.accentSwatchOuter,
+                      { borderColor: isActive ? item.primary : 'transparent' },
+                    ]}
                     onPress={() => setAccentColor(key)}
+                    activeOpacity={0.8}
                   >
-                    {isActive && (
-                      <Ionicons name="checkmark" size={18} color="#fff" />
-                    )}
+                    <View
+                      style={[
+                        styles.accentSwatch,
+                        {
+                          backgroundColor: item.primary,
+                          elevation: isActive ? 6 : 2,
+                          shadowColor: item.primary,
+                          shadowOpacity: isActive ? 0.55 : 0.2,
+                        },
+                      ]}
+                    >
+                      {isActive && (
+                        <Ionicons name="checkmark" size={16} color="#fff" />
+                      )}
+                    </View>
                   </TouchableOpacity>
                 );
               })}
             </View>
+            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontWeight: '600', marginTop: 2 }}>
+              {accents?.[accentColor]?.name || 'Custom'}
+            </Text>
           </View>
 
           {/* Downloads */}
@@ -447,10 +454,21 @@ export default function SettingsScreen() {
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: gatewayInfo.status === 'online' ? theme.colors.success : gatewayInfo.status === 'checking' ? theme.colors.warning : theme.colors.error }} />
+                <View style={[
+                  styles.statusDot,
+                  {
+                    backgroundColor: gatewayInfo.status === 'online' ? theme.colors.success : gatewayInfo.status === 'checking' ? theme.colors.warning : theme.colors.error,
+                    shadowColor: gatewayInfo.status === 'online' ? theme.colors.success : gatewayInfo.status === 'checking' ? theme.colors.warning : theme.colors.error,
+                  },
+                ]} />
                 <Text style={[styles.label, { color: theme.colors.text }]}>
                   {gatewayInfo.status === 'online' ? 'Online' : gatewayInfo.status === 'checking' ? 'Checking...' : 'Offline'}
                 </Text>
+                {gatewayInfo.status === 'online' && (
+                  <View style={[styles.gatewayBadge, { backgroundColor: theme.colors.successLight }]}>
+                    <Text style={[styles.gatewayBadgeText, { color: theme.colors.success }]}>LIVE</Text>
+                  </View>
+                )}
               </View>
               {gatewayInfo.status === 'online' && (
                 <Text style={{ fontSize: 13, color: theme.colors.textSecondary, fontWeight: '600' }}>
@@ -460,16 +478,25 @@ export default function SettingsScreen() {
             </View>
 
             {gatewayInfo.status === 'online' && (
-              <View style={{ marginBottom: 12, padding: 10, borderRadius: 12, backgroundColor: theme.colors.inputBackground }}>
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginBottom: 4 }}>
-                  Uptime: {Math.floor(gatewayInfo.uptimeSec / 60)}m {gatewayInfo.uptimeSec % 60}s
-                </Text>
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginBottom: 4 }}>
-                  Active Streams: {gatewayInfo.activeStreams}
-                </Text>
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
-                  Loaded Torrents: {gatewayInfo.torrents}
-                </Text>
+              <View style={{ marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: theme.colors.inputBackground, gap: 6 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="time-outline" size={13} color={theme.colors.textSecondary} />
+                  <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                    Uptime: {Math.floor(gatewayInfo.uptimeSec / 60)}m {gatewayInfo.uptimeSec % 60}s
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="play-circle-outline" size={13} color={theme.colors.textSecondary} />
+                  <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                    Active Streams: {gatewayInfo.activeStreams}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="magnet-outline" size={13} color={theme.colors.textSecondary} />
+                  <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                    Loaded Torrents: {gatewayInfo.torrents}
+                  </Text>
+                </View>
               </View>
             )}
 
@@ -616,7 +643,14 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>ADM Stream Downloader v{Constants.expoConfig?.version ?? Constants.manifest?.version ?? '1.2.4'}</Text>
+          <View style={[styles.footerWrap, { borderColor: theme.colors.border }]}>
+            <View style={[styles.footerLogo, { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }]}>
+              <Ionicons name="play-circle" size={16} color={theme.colors.primary} />
+            </View>
+            <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>
+              ADM Stream Downloader v{Constants.expoConfig?.version ?? Constants.manifest?.version ?? '1.2.4'}
+            </Text>
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -673,9 +707,36 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { padding: 20, paddingBottom: 100 },
   pageTitle: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8, marginBottom: 16 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8, marginTop: 8 },
-  sectionTitle: { fontSize: 16, fontWeight: '700' },
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, marginTop: 14 },
+  sectionIcon: {
+    width: 26, height: 26, borderRadius: 8,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1,
+  },
+  sectionTitle: { fontSize: 15, fontWeight: '800', letterSpacing: 0.2 },
+  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14, overflow: 'hidden' },
+  statusDot: {
+    width: 10, height: 10, borderRadius: 5,
+    shadowOpacity: 0.6,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 3,
+  },
+  gatewayBadge: {
+    paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6,
+  },
+  gatewayBadgeText: { fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
+  accentSwatchOuter: {
+    width: 44, height: 44, borderRadius: 22,
+    borderWidth: 2,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  accentSwatch: {
+    width: 32, height: 32, borderRadius: 16,
+    alignItems: 'center', justifyContent: 'center',
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
+  },
 
 
 
@@ -705,7 +766,19 @@ const styles = StyleSheet.create({
   providerText: { fontSize: 13, fontWeight: '700' },
   linkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   linkText: { flex: 1, fontSize: 16, fontWeight: '700' },
-  footer: { marginTop: 12, textAlign: 'center', fontSize: 13 },
+  footer: { marginTop: 4, textAlign: 'center', fontSize: 13, fontWeight: '600' },
+  footerWrap: {
+    marginTop: 22, marginBottom: 8,
+    borderTopWidth: 1,
+    paddingTop: 16,
+    alignItems: 'center',
+    gap: 6,
+  },
+  footerLogo: {
+    width: 30, height: 30, borderRadius: 10,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1,
+  },
   selectBox: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -23,6 +23,8 @@ import { useTheme } from '../context/ThemeContext';
 import { formatBytes } from '../utils/formatters';
 import { darkTheme, lightTheme, timeAgo } from '../styles/theme';
 import { useNavigation } from '@react-navigation/native';
+import SegmentedControl from '../components/SegmentedControl';
+import EmptyState from '../components/EmptyState';
 
 const getFileIcon = (filename) => {
   if (!filename) return 'document-outline';
@@ -173,10 +175,10 @@ export default function HomeScreen() {
     const fileIcon = getFileIcon(item.filename);
 
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
         <View style={styles.cardHeader}>
-          <View style={[styles.fileIconWrap, { backgroundColor: statusCfg.bg }]}>
-            <Ionicons name={fileIcon} size={16} color={statusCfg.color} />
+          <View style={[styles.fileIconWrap, { backgroundColor: statusCfg.bg, borderColor: `${String(statusCfg.color).startsWith('#') ? statusCfg.color : theme.colors.primary}26` }]}>
+            <Ionicons name={fileIcon} size={17} color={statusCfg.color} />
           </View>
           <View style={styles.cardTitleWrap}>
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
@@ -268,12 +270,12 @@ export default function HomeScreen() {
     const itemDate = item.timestamp || item.addedAt || item.completedAt || Date.now();
 
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : theme.colors.border }]}>
+      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
         <View style={styles.cardHeader}>
-          <View style={[styles.fileIconWrap, { backgroundColor: isItemClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight }]}>
+          <View style={[styles.fileIconWrap, { backgroundColor: isItemClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : 'rgba(16,185,129,0.3)' }]}>
             <Ionicons
               name={isItemClip ? 'cut' : isVideo(itemFilename) ? 'videocam' : 'document'}
-              size={16}
+              size={17}
               color={isItemClip ? '#E50914' : theme.colors.success}
             />
           </View>
@@ -308,11 +310,17 @@ export default function HomeScreen() {
         <View style={styles.actionRow}>
           {(isVideo(itemFilename) || isItemClip) && (
             <TouchableOpacity
-              style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
+              style={styles.playBtnWrap}
               onPress={() => handlePlay(item)}
             >
-              <Ionicons name="play" size={14} color="#fff" />
-              <Text style={styles.playBtnText}>Play</Text>
+              <LinearGradient
+                colors={theme.colors.primaryGradient}
+                start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                style={styles.playBtn}
+              >
+                <Ionicons name="play" size={14} color="#fff" />
+                <Text style={styles.playBtnText}>Play</Text>
+              </LinearGradient>
             </TouchableOpacity>
           )}
 
@@ -334,13 +342,13 @@ export default function HomeScreen() {
             <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>Share</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.chipNeutral }]}
+            style={[styles.iconActionBtn, { backgroundColor: theme.colors.chipNeutral }]}
             onPress={() => handleShowInfo(item)}
           >
             <Ionicons name="folder-open-outline" size={14} color={theme.colors.textSecondary} />
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.errorLight }]}
+            style={[styles.iconActionBtn, { backgroundColor: theme.colors.errorLight }]}
             onPress={() => handleDelete(item.id)}
           >
             <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
@@ -365,30 +373,36 @@ export default function HomeScreen() {
           </Text>
         </View>
         {activeSegment === 'finished' && !!completedDownloads.length && (
-          <TouchableOpacity style={[styles.clearBtn, { backgroundColor: theme.colors.errorLight }]} onPress={clearCompleted}>
-            <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
-            <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
+          <TouchableOpacity style={styles.clearBtn} onPress={clearCompleted}>
+            <LinearGradient
+              colors={['rgba(239,68,68,0.18)', 'rgba(239,68,68,0.10)']}
+              start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+              style={styles.clearBtnGradient}
+            >
+              <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+              <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
+            </LinearGradient>
           </TouchableOpacity>
         )}
       </View>
 
       {/* Segmented Controller */}
-      <View style={[styles.segmentContainer, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-        <TouchableOpacity
-          style={[styles.segmentButton, activeSegment === 'queue' && { backgroundColor: theme.colors.primary }]}
-          onPress={() => switchSegment('queue')}
-        >
-          <Ionicons name="time" size={16} color={activeSegment === 'queue' ? '#fff' : theme.colors.textSecondary} />
-          <Text style={[styles.segmentText, { color: activeSegment === 'queue' ? '#fff' : theme.colors.textSecondary }]}>Queue</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.segmentButton, activeSegment === 'finished' && { backgroundColor: theme.colors.primary }]}
-          onPress={() => switchSegment('finished')}
-        >
-          <Ionicons name="checkmark-circle" size={16} color={activeSegment === 'finished' ? '#fff' : theme.colors.textSecondary} />
-          <Text style={[styles.segmentText, { color: activeSegment === 'finished' ? '#fff' : theme.colors.textSecondary }]}>Finished</Text>
-        </TouchableOpacity>
-      </View>
+      <SegmentedControl
+        segments={[
+          { key: 'queue', label: 'Queue', icon: 'time', count: activeDownloads.length },
+          { key: 'finished', label: 'Finished', icon: 'checkmark-circle', count: completedDownloads.length },
+        ]}
+        active={activeSegment}
+        onChange={switchSegment}
+        colors={{
+          primary: theme.colors.primary,
+          primaryLight: theme.colors.primaryLight,
+          trackBg: theme.colors.surface,
+          trackBorder: theme.colors.border,
+          labelMuted: theme.colors.textSecondary,
+        }}
+        style={styles.segmentWrap}
+      />
 
       <View style={{ flex: 1 }}>
         <KeyboardAvoidingView
@@ -405,43 +419,57 @@ export default function HomeScreen() {
             keyboardShouldPersistTaps="handled"
             ListHeaderComponent={(
               <>
-                <View style={[styles.composer, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-                  <View style={[styles.inputRow, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border }]}>
-                    <Ionicons name="link-outline" size={18} color={theme.colors.textSecondary} style={{ marginRight: 8 }} />
-                    <TextInput
-                      style={[styles.input, { color: theme.colors.text }]}
-                      placeholder="Paste URL or magnet link..."
-                      placeholderTextColor={theme.colors.textSecondary}
-                      value={url}
-                      onChangeText={setUrl}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  </View>
+                <View style={[styles.composer, { borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+                  <LinearGradient
+                    colors={[theme.colors.surface, theme.colors.cardBackgroundAlt]}
+                    start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }}
+                    style={styles.composerGradient}
+                  >
+                    <View style={styles.composerInner}>
+                      <View style={[styles.inputRow, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border }]}>
+                        <Ionicons name="link-outline" size={18} color={theme.colors.textSecondary} style={{ marginRight: 8 }} />
+                        <TextInput
+                          style={[styles.input, { color: theme.colors.text }]}
+                          placeholder="Paste URL or magnet link..."
+                          placeholderTextColor={theme.colors.textSecondary}
+                          value={url}
+                          onChangeText={setUrl}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                        />
+                      </View>
 
-                  <View style={styles.composerActions}>
-                    <TouchableOpacity style={[styles.ghostBtn, { borderColor: theme.colors.border }]} onPress={handlePaste}>
-                      <Ionicons name="clipboard-outline" size={15} color={theme.colors.text} />
-                      <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>Paste</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[styles.primaryBtn, { backgroundColor: theme.colors.primary }]} onPress={handleAdd}>
-                      <Ionicons name="add-circle-outline" size={15} color="#fff" />
-                      <Text style={styles.primaryBtnText}>Add Download</Text>
-                    </TouchableOpacity>
-                  </View>
+                      <View style={styles.composerActions}>
+                        <TouchableOpacity style={[styles.ghostBtn, { borderColor: theme.colors.border }]} onPress={handlePaste}>
+                          <Ionicons name="clipboard-outline" size={15} color={theme.colors.text} />
+                          <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>Paste</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.primaryBtn}
+                          onPress={handleAdd}
+                        >
+                          <LinearGradient
+                            colors={theme.colors.primaryGradient}
+                            start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                            style={styles.primaryBtnGradient}
+                          >
+                            <Ionicons name="add-circle-outline" size={15} color="#fff" />
+                            <Text style={styles.primaryBtnText}>Add Download</Text>
+                          </LinearGradient>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </LinearGradient>
                 </View>
               </>
             )}
             ListEmptyComponent={(
-              <View style={styles.emptyWrap}>
-                <View style={[styles.emptyIcon, { backgroundColor: theme.colors.chipNeutral }]}>
-                  <Ionicons name="cloud-download-outline" size={36} color={theme.colors.textSecondary} />
-                </View>
-                <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No active downloads</Text>
-                <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-                  Add a link above to start downloading.
-                </Text>
-              </View>
+              <EmptyState
+                icon="cloud-download-outline"
+                title="No active downloads"
+                subtitle="Add a link above to start downloading."
+                colors={theme.colors}
+              />
             )}
           />
         ) : (
@@ -452,15 +480,12 @@ export default function HomeScreen() {
             keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
             contentContainerStyle={styles.list}
             ListEmptyComponent={(
-              <View style={styles.emptyWrap}>
-                <View style={[styles.emptyIcon, { backgroundColor: theme.colors.chipNeutral }]}>
-                  <Ionicons name="checkmark-done-outline" size={36} color={theme.colors.textSecondary} />
-                </View>
-                <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>No completed downloads</Text>
-                <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-                  Finished files will appear here.
-                </Text>
-              </View>
+              <EmptyState
+                icon="checkmark-done-outline"
+                title="No completed downloads"
+                subtitle="Finished files will appear here."
+                colors={theme.colors}
+              />
             )}
           />
         )}
@@ -481,32 +506,29 @@ const styles = StyleSheet.create({
   heroTitle: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
   heroSubtitle: { fontSize: 14, marginTop: 2 },
   clearBtn: {
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  clearBtnGradient: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12,
+    paddingHorizontal: 14, paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(239,68,68,0.3)',
   },
   clearBtnText: { fontSize: 13, fontWeight: '700' },
-  segmentContainer: {
-    flexDirection: 'row',
-    marginHorizontal: 16,
-    marginVertical: 12,
-    borderRadius: 14,
+  segmentWrap: { marginHorizontal: 16, marginVertical: 12 },
+  composer: {
     borderWidth: 1,
-    padding: 4,
+    borderRadius: 20,
+    marginBottom: 16,
+    overflow: 'hidden',
+    elevation: 4,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
   },
-  segmentButton: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  composer: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 16 },
+  composerGradient: { flex: 1 },
+  composerInner: { padding: 16 },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -523,14 +545,26 @@ const styles = StyleSheet.create({
   },
   ghostBtnText: { fontSize: 14, fontWeight: '600' },
   primaryBtn: {
-    flex: 1.4, borderRadius: 12, paddingVertical: 10,
+    flex: 1.4, borderRadius: 12,
+    overflow: 'hidden',
+  },
+  primaryBtnGradient: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 10,
   },
   primaryBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   // Card
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 10, overflow: 'hidden' },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10, gap: 10 },
-  fileIconWrap: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  card: {
+    borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14,
+    elevation: 4, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 10,
+    overflow: 'hidden',
+  },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
+  fileIconWrap: {
+    width: 42, height: 42, borderRadius: 13,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1,
+  },
   cardTitleWrap: { flex: 1, gap: 4 },
   filename: { fontSize: 15, fontWeight: '700' },
   statusBadge: {
@@ -551,12 +585,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10,
   },
   actionBtnText: { fontSize: 13, fontWeight: '700' },
-  playBtn: { paddingHorizontal: 12 },
+  playBtnWrap: { borderRadius: 10, overflow: 'hidden' },
+  playBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    paddingHorizontal: 14, paddingVertical: 8,
+  },
   playBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  emptyWrap: { marginTop: 40, alignItems: 'center' },
-  emptyIcon: { width: 80, height: 80, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
-  emptyTitle: { fontSize: 18, fontWeight: '700' },
-  emptySubtitle: { marginTop: 6, fontSize: 13 },
+  iconActionBtn: {
+    width: 34, height: 34, borderRadius: 10,
+    alignItems: 'center', justifyContent: 'center',
+  },
   doneChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, gap: 3 },
   doneChipText: { fontSize: 11, fontWeight: '700' },
   metaInline: { flexDirection: 'row', alignItems: 'center', gap: 6 },

@@ -17,7 +17,11 @@ const DEFAULT_SOURCE = {
 
 // Phase 1 (source-card discovery) budget per query
 const PHASE1_POSTS_TIMEOUT_MS = 15000;
-const PHASE1_CONCURRENCY = 15;
+// Phase-1 provider fan-out. The sandbox rate limiter caps total in-flight
+// HTTP at 24 across all hosts; reserving headroom for Phase-2 auto stream
+// extraction keeps requests from queueing up to maxQueueWaitMs (20s) and
+// then failing with "Rate limit wait exceeded".
+const PHASE1_CONCURRENCY = 10;
 
 export const PROVIDER_URL_KEY_ALIASES = {
   mod: 'Moviesmod',
@@ -81,12 +85,13 @@ const resolveProviderBaseUrl = (providerValue, urlsJson, domains, fallbacks = nu
     if (!registry || typeof registry !== 'object') return '';
     const keys = Object.keys(registry);
     for (const candidate of candidates) {
-      if (!candidate) continue;
+      if (!candidate || candidate === '_fetchedAt') continue;
       const exact = registry[candidate] !== undefined
         ? candidate
         : keys.find(k => k.toLowerCase() === candidate.toLowerCase());
       if (!exact) continue;
       const val = registry[exact];
+      if (val && typeof val === 'number') continue; // internal metadata keys (e.g. _fetchedAt)
       const resolved = typeof val === 'object' && val?.url ? val.url : (typeof val === 'string' ? val : '');
       if (resolved) return String(resolved).replace(/\/+$/, '');
     }
@@ -96,13 +101,20 @@ const resolveProviderBaseUrl = (providerValue, urlsJson, domains, fallbacks = nu
   return readFrom(urlsJson) || readFrom(domains) || readFrom(fallbacks) || '';
 };
 
-const withTimeout = (promise, ms, label = 'operation') =>
-  Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`[ExtensionManager] Timeout: ${label} exceeded ${ms}ms`)), ms)
-    ),
-  ]);
+// Timeout wrapper that cancels the underlying work when the deadline hits.
+// Accepts an optional AbortController so long-running sandbox invokes are
+// actually cancelled — otherwise orphaned invokes keep occupying rate-limiter
+// slots and worker capacity (root cause of providers randomly not responding).
+const withTimeout = (promise, ms, label = 'operation', controller = null) => {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try { controller?.abort(); } catch (_) {}
+      reject(new Error(`[ExtensionManager] Timeout: ${label} exceeded ${ms}ms`));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+};
 
 export const normalizeQuality = (quality = '') => {
   if (!quality) return 'HD';
@@ -363,24 +375,28 @@ export class ExtensionManager {
   }
 
   getSeedUrls() {
+    // Seed URLs double as offline fallbacks when the domain registries
+    // (urls.json / modflix.json) are still fetching or unreachable, so they
+    // are kept aligned with the upstream registry values. Registry entries
+    // still take precedence at resolve time via ensureDomainRegistries().
     const seed = {
       vega: { name: 'vegamovies', url: 'https://new2.vegamovies.futbol' },
       vegamovies: { name: 'vegamovies', url: 'https://new2.vegamovies.futbol' },
       vmovies: { name: 'vegamovies', url: 'https://new2.vegamovies.futbol' },
-      drive: { name: 'moviesdrive', url: 'https://new3.moviesdrive.futbol' },
-      moviesdrive: { name: 'moviesdrive', url: 'https://new3.moviesdrive.futbol' },
+      drive: { name: 'moviesdrive', url: 'https://new3.moviesdrive.christmas' },
+      moviesdrive: { name: 'moviesdrive', url: 'https://new3.moviesdrive.christmas' },
       multi: { name: 'multimovies', url: 'https://multimovies.fyi' },
       multimovies: { name: 'multimovies', url: 'https://multimovies.fyi' },
       '4khdhub': { name: '4khdhub', url: 'https://4khdhub.one' },
-      '1cinevood': { name: '1cinevood', url: 'https://1cinevood.run' },
-      cinewood: { name: '1cinevood', url: 'https://1cinevood.run' },
-      cinevood: { name: '1cinevood', url: 'https://1cinevood.run' },
-      w4u: { name: 'world4ufree', url: 'https://world4ufree.diy' },
-      world4u: { name: 'world4ufree', url: 'https://world4ufree.diy' },
-      world4ufree: { name: 'world4ufree', url: 'https://world4ufree.diy' },
-      kat: { name: 'katmovies', url: 'https://katmoviehd.pet' },
-      katmovies: { name: 'katmovies', url: 'https://katmoviehd.pet' },
-      katmovieshd: { name: 'katmovies', url: 'https://katmoviehd.pet' },
+      '1cinevood': { name: '1cinevood', url: 'https://cinevood.bingo' },
+      cinewood: { name: '1cinevood', url: 'https://cinevood.bingo' },
+      cinevood: { name: '1cinevood', url: 'https://cinevood.bingo' },
+      w4u: { name: 'world4ufree', url: 'https://world4ufree.farm' },
+      world4u: { name: 'world4ufree', url: 'https://world4ufree.farm' },
+      world4ufree: { name: 'world4ufree', url: 'https://world4ufree.farm' },
+      kat: { name: 'katmovies', url: 'https://new.katmoviehd.top' },
+      katmovies: { name: 'katmovies', url: 'https://new.katmoviehd.top' },
+      katmovieshd: { name: 'katmovies', url: 'https://new.katmoviehd.top' },
       katmoviefix: { name: 'katmoviefix', url: 'https://katmoviefix.study' },
       mod: { name: 'moviesmod', url: 'https://moviesmod.zone' },
       moviesmod: { name: 'moviesmod', url: 'https://moviesmod.zone' },
@@ -389,39 +405,39 @@ export class ExtensionManager {
       lux: { name: 'luxmovies', url: 'https://new2.rogmovies.click' },
       luxmovies: { name: 'luxmovies', url: 'https://new2.rogmovies.click' },
       rogmovies: { name: 'luxmovies', url: 'https://new2.rogmovies.click' },
-      hdhub: { name: 'hdhub4u', url: 'https://hdhub4u.observer' },
-      hdhub4u: { name: 'hdhub4u', url: 'https://hdhub4u.observer' },
-      protonmovies: { name: 'protonmovies', url: 'https://protonmovies.lat' },
-      cinemaluxe: { name: 'cinemaluxe', url: 'https://cinemaluxe.town' },
-      filmyfly: { name: 'filmyfly', url: 'https://filmyfly.diy' },
+      hdhub: { name: 'hdhub4u', url: 'https://new5.hdhub4u.cl' },
+      hdhub4u: { name: 'hdhub4u', url: 'https://new5.hdhub4u.cl' },
+      protonmovies: { name: 'protonmovies', url: 'https://m.protonmovies.space' },
+      cinemaluxe: { name: 'cinemaluxe', url: 'https://cinemalux.cyou' },
+      filmyfly: { name: 'filmyfly', url: 'https://filmyfiy.co.in' },
       gokuhd: { name: 'gokuhd', url: 'https://gokuhd.com' },
-      mkvdrama: { name: 'mkvdrama', url: 'https://mkvdrama.com' },
-      eonmovies: { name: 'eonmovies', url: 'https://eonmovies.com' },
-      movies4u: { name: 'movies4u', url: 'https://movies4u.ax' },
+      mkvdrama: { name: 'mkvdrama', url: 'https://mkvdrama.net' },
+      eonmovies: { name: 'eonmovies', url: 'https://new4.eonmovies.click' },
+      movies4u: { name: 'movies4u', url: 'https://movies4u.ag' },
       kmmovies: { name: 'kmmovies', url: 'https://kmmovies.online' },
-      zeefliz: { name: 'zeefliz', url: 'https://zeefliz.life' },
+      zeefliz: { name: 'zeefliz', url: 'https://zeefliz.beer' },
       ringz: { name: 'ringz', url: 'https://ringz.top' },
-      netflixmirror: { name: 'nfmirror', url: 'https://netflixmirror.com' },
-      nfmirror: { name: 'nfmirror', url: 'https://netflixmirror.com' },
+      netflixmirror: { name: 'nfmirror', url: 'https://net22.cc' },
+      nfmirror: { name: 'nfmirror', url: 'https://net22.cc' },
       primemirror: { name: 'primemirror', url: 'https://primemirror.com' },
       ogomovies: { name: 'ogomovies', url: 'https://ogomovies.lat' },
       a111477: { name: 'a111477', url: 'https://a.111477.xyz' },
       vadapav: { name: 'vadapav', url: 'https://vadapav.mov' },
-      moviezwap: { name: 'moviezwap', url: 'https://moviezwap.org' },
-      showbox: { name: 'showbox', url: 'https://showbox.media' },
+      moviezwap: { name: 'moviezwap', url: 'https://www.moviezwap.best' },
+      showbox: { name: 'showbox', url: 'https://www.showbox.media' },
       ridomovies: { name: 'ridomovies', url: 'https://ridomovies.tv' },
       flixhq: { name: 'flixhq', url: 'https://flixhq.to' },
       consumet: { name: 'consumet', url: 'https://api.consumet.org' },
-      primewire: { name: 'primewire', url: 'https://primewire.tf' },
+      primewire: { name: 'primewire', url: 'https://primewire.pw' },
       hianime: { name: 'hianime', url: 'https://hianime.to' },
       animetsu: { name: 'animetsu', url: 'https://animetsu.cc' },
-      tokyoinsider: { name: 'tokyoinsider', url: 'https://tokyoinsider.com' },
-      kisskh: { name: 'kisskh', url: 'https://kisskh.co' },
+      tokyoinsider: { name: 'tokyoinsider', url: 'https://www.tokyoinsider.com' },
+      kisskh: { name: 'kisskh', url: 'https://kisskh.is' },
       dooflix: { name: 'dooflix', url: 'https://dooflix.app' },
       topmovies: { name: 'topmovies', url: 'https://moviesleech.art' },
       guardahd: { name: 'guardahd', url: 'https://guardahd.stream' },
-      skymovieshd: { name: 'skymovieshd', url: 'https://skymovieshd.ink' },
-      skymoviehd: { name: 'skymovieshd', url: 'https://skymovieshd.ink' },
+      skymovieshd: { name: 'skymovieshd', url: 'https://skymovieshd.meme' },
+      skymoviehd: { name: 'skymovieshd', url: 'https://skymovieshd.meme' },
       joya9tv: { name: 'joya9tv', url: 'https://joya9tv1.com' },
       cinefreak: { name: 'cinefreak', url: 'https://cinefreak.net' },
       anikoto: { name: 'anikoto', url: 'https://anikototv.to' },
@@ -437,7 +453,7 @@ export class ExtensionManager {
 
     if (this.cachedDomainsData && typeof this.cachedDomainsData === 'object') {
       for (const [k, v] of Object.entries(this.cachedDomainsData)) {
-        if (v) {
+        if (v && k !== '_fetchedAt') {
           const entry = typeof v === 'string' ? { name: k, url: v } : v;
           seed[k] = entry;
           seed[k.toLowerCase()] = entry;
@@ -447,7 +463,7 @@ export class ExtensionManager {
 
     if (this.cachedUrlsData && typeof this.cachedUrlsData === 'object') {
       for (const [k, v] of Object.entries(this.cachedUrlsData)) {
-        if (v) {
+        if (v && k !== '_fetchedAt') {
           const entry = typeof v === 'string' ? { name: k, url: v } : v;
           seed[k] = entry;
           seed[k.toLowerCase()] = entry;
@@ -466,42 +482,59 @@ export class ExtensionManager {
   }
 
   async ensureDomainRegistries() {
-    if (this.cachedUrlsData || this.cachedDomainsData) {
+    // Registry TTL: stale domain registries are the #1 cause of providers
+    // pointing at dead mirrors (these sites rotate TLDs constantly). Re-fetch
+    // at most once per 6 hours while a fresh fetch is in flight.
+    const REGISTRY_TTL_MS = 6 * 60 * 60 * 1000;
+    const URLS_KEY = '@adm_provider_urls_json_v2';
+    const DOMAINS_KEY = '@adm_provider_domains_v2';
+    const URLS_TS_KEY = '@adm_provider_urls_json_ts_v2';
+    const DOMAINS_TS_KEY = '@adm_provider_domains_ts_v2';
+
+    const isFresh = (ts) => typeof ts === 'number' && (Date.now() - ts) < REGISTRY_TTL_MS;
+
+    if (
+      (this.cachedUrlsData && isFresh(this.cachedUrlsData?._fetchedAt)) ||
+      (this.cachedDomainsData && isFresh(this.cachedDomainsData?._fetchedAt))
+    ) {
       return { urlsJson: this.cachedUrlsData, domains: this.cachedDomainsData };
     }
 
-    const URLS_KEY = '@adm_provider_urls_json_v2';
-    const DOMAINS_KEY = '@adm_provider_domains_v2';
-
     try {
-      const [uStr, dStr] = await Promise.all([
+      const [uStr, dStr, uTs, dTs] = await Promise.all([
         AsyncStorage.getItem(URLS_KEY),
         AsyncStorage.getItem(DOMAINS_KEY),
+        AsyncStorage.getItem(URLS_TS_KEY),
+        AsyncStorage.getItem(DOMAINS_TS_KEY),
       ]);
-      if (uStr) this.cachedUrlsData = JSON.parse(uStr);
-      if (dStr) this.cachedDomainsData = JSON.parse(dStr);
+      if (uStr) this.cachedUrlsData = { ...JSON.parse(uStr), ...(isFresh(Number(uTs)) ? { _fetchedAt: Number(uTs) } : {}) };
+      if (dStr) this.cachedDomainsData = { ...JSON.parse(dStr), ...(isFresh(Number(dTs)) ? { _fetchedAt: Number(dTs) } : {}) };
     } catch (_) {}
 
     const tasks = [];
-    if (!this.cachedUrlsData) {
+    const urlsExpired = !isFresh(this.cachedUrlsData?._fetchedAt);
+    if (!this.cachedUrlsData || urlsExpired) {
       tasks.push(
         axios.get('https://raw.githubusercontent.com/vega-org/vega-providers/main/urls.json', { timeout: 8000 })
           .then(res => {
             if (res.data && typeof res.data === 'object') {
-              this.cachedUrlsData = res.data;
+              this.cachedUrlsData = { ...res.data, _fetchedAt: Date.now() };
               AsyncStorage.setItem(URLS_KEY, JSON.stringify(res.data)).catch(() => {});
+              AsyncStorage.setItem(URLS_TS_KEY, String(Date.now())).catch(() => {});
             }
           })
           .catch(e => console.warn('[ExtensionManager] urls.json fetch failed:', e?.message || e))
       );
     }
-    if (!this.cachedDomainsData) {
+    const domainsExpired = !isFresh(this.cachedDomainsData?._fetchedAt);
+    if (!this.cachedDomainsData || domainsExpired) {
       tasks.push(
         axios.get('https://raw.githubusercontent.com/Moat6/providers/main/modflix.json', { timeout: 8000 })
           .then(res => {
             if (res.data && typeof res.data === 'object') {
-              this.cachedDomainsData = res.data;
+              this.cachedDomainsData = { ...res.data, _fetchedAt: Date.now() };
               AsyncStorage.setItem(DOMAINS_KEY, JSON.stringify(res.data)).catch(() => {});
+              AsyncStorage.setItem(DOMAINS_TS_KEY, String(Date.now())).catch(() => {});
             }
           })
           .catch(e => console.warn('[ExtensionManager] modflix domains fetch failed:', e?.message || e))
@@ -859,10 +892,6 @@ export class ExtensionManager {
     if (!metaName) return [];
 
     const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const metaNameNoQuotes = metaName.replace(/[''\""]/g, '').trim();
-    const queryYear = (String(effectiveMeta?.year || '').match(/\b(19\d{2}|20\d{2})\b/) || [])[1] || '';
-    const titleWithYear = queryYear ? `${cleanMetaName} ${queryYear}` : cleanMetaName;
-    const shortMetaName = cleanMetaName.split(' ').slice(0, 3).join(' ');
 
     const allSourceCards = [];
     const isAnimeQuery = (effectiveMeta.genres || effectiveMeta.genre || []).some(g => /anime|animation/i.test(String(g))) ||
@@ -890,19 +919,32 @@ export class ExtensionManager {
       let lastError = null;
       const tried = new Set();
 
-      for (const q of [metaName, metaNameNoQuotes, cleanMetaName, titleWithYear, shortMetaName]) {
+      // Keep at most 2 query variants (raw name first, then clean fallback).
+      // Trying 5 variants sequentially multiplied worst-case latency by 5 and
+      // exhausted per-host rate budgets before other providers even started.
+      const queryVariants = [metaName, cleanMetaName !== metaName ? cleanMetaName : null]
+        .filter(Boolean);
+      for (const q of queryVariants) {
         if (!q || tried.has(q) || abortSignal?.aborted) continue;
         tried.add(q);
+        // Per-query abort controller: on timeout the sandbox invoke is truly
+        // cancelled so the worker + rate-limiter slots are freed immediately.
+        const queryController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        if (queryController && abortSignal) {
+          const onOuterAbort = () => queryController.abort();
+          abortSignal.addEventListener('abort', onOuterAbort, { once: true });
+        }
         try {
           const found = await withTimeout(
             providerManager.getSearchPosts({
               searchQuery: q,
               page: 1,
               providerValue: provider.value,
-              signal: abortSignal,
+              signal: queryController ? queryController.signal : abortSignal,
             }),
             PHASE1_POSTS_TIMEOUT_MS,
-            `${provider.display_name}::p1-posts`
+            `${provider.display_name}::p1-posts`,
+            queryController
           );
           if (Array.isArray(found) && found.length > 0) {
             posts = found;
@@ -1135,13 +1177,16 @@ export class ExtensionManager {
       } else {
         // 1. Fetch metadata first to discover quality and episode links
         try {
+          const metaController = typeof AbortController !== 'undefined' ? new AbortController() : null;
           const detailMeta = await withTimeout(
             providerManager.getMetaData({
               link: absolutePostLink,
               provider: provider.value,
+              signal: metaController ? metaController.signal : undefined,
             }),
             15000,
-            `${provider.display_name}::getMeta`
+            `${provider.display_name}::getMeta`,
+            metaController
           );
 
           if (detailMeta?.linkList?.length > 0) {
@@ -1169,13 +1214,16 @@ export class ExtensionManager {
                   }
                 } else if (seasonEntry.episodesLink) {
                   try {
+                    const epController = typeof AbortController !== 'undefined' ? new AbortController() : null;
                     const episodesList = await withTimeout(
                       providerManager.getEpisodes({
                         url: seasonEntry.episodesLink,
                         providerValue: provider.value,
+                        signal: epController ? epController.signal : undefined,
                       }),
                       15000,
-                      `${provider.display_name}::getEpisodes`
+                      `${provider.display_name}::getEpisodes`,
+                      epController
                     );
                     if (Array.isArray(episodesList)) {
                       let targetEps = episodesList.filter(e => e && matchEpisode(e.title || e.name || '', episode));
@@ -1241,15 +1289,20 @@ export class ExtensionManager {
         if (abortSignal?.aborted) break;
         const p = (async () => {
           try {
+            const streamController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            if (streamController && abortSignal) {
+              abortSignal.addEventListener('abort', () => streamController.abort(), { once: true });
+            }
             const rawStreams = await withTimeout(
               providerManager.getStream({
                 link: target.link,
                 type: streamType === 'series' ? 'series' : 'movie',
-                signal: abortSignal,
+                signal: streamController ? streamController.signal : abortSignal,
                 providerValue: provider.value,
               }),
               30000,
-              `${provider.display_name}::getStream`
+              `${provider.display_name}::getStream`,
+              streamController
             );
 
             if (Array.isArray(rawStreams) && rawStreams.length > 0) {
