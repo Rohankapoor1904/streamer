@@ -21,6 +21,13 @@ class SandboxBridge {
     this.pending = new Map();
     this.reloadRequester = null;
     this.readyTimer = null;
+    // Reload-storm guard: the sandbox document already terminates the worker
+    // behind a timed-out invoke, so a single slow provider must NOT reload the
+    // whole WebView — that kills every other in-flight invoke. Only reload
+    // when several invokes time out back-to-back (the signature of a wedged
+    // WebView), and at most once per cooldown window.
+    this.timeoutStrikes = 0;
+    this.lastReloadAt = 0;
   }
 
   /** Called by the host component once the WebView is mounted. */
@@ -163,6 +170,9 @@ class SandboxBridge {
           if (entry && message.state) {
             onStateSaved?.(entry.providerValue, message.state);
           }
+          // A successful invoke is proof the WebView is healthy — reset the
+          // timeout strike counter so one slow provider never trips a reload.
+          this.timeoutStrikes = 0;
           this.settle(message.token, null, message.result);
         }
         return;
@@ -184,7 +194,13 @@ class SandboxBridge {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.settle(token, new Error(`Provider ${providerValue} timed out`));
-        this.reloadRequester?.();
+        this.timeoutStrikes += 1;
+        const now = Date.now();
+        if (this.timeoutStrikes >= 2 && now - this.lastReloadAt > 120_000) {
+          this.timeoutStrikes = 0;
+          this.lastReloadAt = now;
+          this.reloadRequester?.();
+        }
       }, SANDBOX_INVOKE_TIMEOUT_MS + 5_000);
 
       const onAbort = () => {

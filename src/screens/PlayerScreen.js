@@ -70,6 +70,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as FileSystem from 'expo-file-system';
 import { saveClipToMediaLibrary, sanitizeFileName, formatTimeSec } from '../utils/videoClipService';
 import VideoTrimModal from '../components/VideoTrimModal';
+import { useTheme } from '../context/ThemeContext';
 
 // --- VLC Player ----------------------------------------------------------------
 let VlcPlayer = null;
@@ -106,6 +107,13 @@ const EXTERNAL_PLAYER_PACKAGES = [
 // Mid-play errors (stream was already running) get 20 s to self-recover.
 const ERROR_DEBOUNCE_INITIAL_MS = 10000;
 const ERROR_DEBOUNCE_MIDPLAY_MS = 20000;
+
+// The cinematic intro (title/logo wipe over the backdrop) is the first thing
+// the user sees when opening a video. Guarantee it a minimum showcase window
+// before the overlay fades out to reveal playback — VLC can report the very
+// first progress tick / full buffer within ~0.5s, which used to cut the intro
+// before it was even visible.
+const MIN_OVERLAY_DISPLAY_MS = 2800;
 
 // Default UA used when a stream does not carry its own User-Agent header.
 const DEFAULT_VLC_USER_AGENT =
@@ -474,6 +482,10 @@ export default function PlayerScreen() {
     const route = useRoute();
     const insets = useSafeAreaInsets();
     const { setIsPlayerActive, settings, addClipDownload } = useDownloads();
+    // Accent-aware player skin: the loading intro, spinners and highlights
+    // follow the accent chosen in Settings instead of a hardcoded violet.
+    const { theme: playerTheme } = useTheme();
+    const accentColor = playerTheme?.colors?.primary || '#8B5CF6';
     const {
         url,
         title,
@@ -581,14 +593,6 @@ export default function PlayerScreen() {
         return null;
     }, [currentEpIndex, sortedEpisodes, isSeries, currentSeason, currentEpisode]);
 
-    const showNextEpOverlay = Boolean(
-        nextEpisodeObj &&
-        duration > 60 &&
-        currentTime > 0 &&
-        (currentTime / duration >= 0.80) &&
-        !isLocked
-    );
-
     const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
     const landscapeWidth = Math.max(screenWidth, screenHeight);
     const containerWidth = landscapeWidth * 0.85;
@@ -692,6 +696,18 @@ export default function PlayerScreen() {
     // UI state
     const [isControlsVisible, setIsControlsVisible] = useState(true);
     const [isLocked, setIsLocked] = useState(false);
+
+    // Next-episode teaser near the end of an episode. Declared AFTER the
+    // duration/currentTime/isLocked state hooks above — reading them any
+    // earlier is a temporal-dead-zone ReferenceError that crashes the screen
+    // for every series.
+    const showNextEpOverlay = Boolean(
+        nextEpisodeObj &&
+        duration > 60 &&
+        currentTime > 0 &&
+        (currentTime / duration >= 0.80) &&
+        !isLocked
+    );
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [audioMenuOpen, setAudioMenuOpen] = useState(false);
     const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
@@ -710,12 +726,14 @@ export default function PlayerScreen() {
     // Long-press the centre play/pause button to temporarily play at 2x.
     const [isBoosting, setIsBoosting] = useState(false);
     const boostTimerRef = useRef(null);
-    const boostRestoreRef = useRef(null);
     const boostRestoreIndexRef = useRef(2);
     const boostToastAnim = useRef(new Animated.Value(0)).current;
     // While locked, the screen is otherwise inert. Tapping it shows a floating
     // unlock button for 10s, then it fades. unlockHintAnim drives that fade.
     const [showUnlockHint, setShowUnlockHint] = useState(false);
+    // Keeps the hint mounted while its fade-out animation plays (unmounting
+    // on state alone would cut the fade after 0 frames).
+    const [unlockHintMounted, setUnlockHintMounted] = useState(false);
     const unlockHintAnim = useRef(new Animated.Value(0)).current;
     const unlockHideTimerRef = useRef(null);
     const [progressWidth, setProgressWidth] = useState(0);
@@ -763,6 +781,13 @@ export default function PlayerScreen() {
         return 0;
     }, [selectedVlcAudioTrack, availableAudioTracks, settings?.audioLanguage]);
 
+    // Audio tracks — declared BEFORE activeAudioTrackName which reads them.
+    const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
+    const audioLanguages = useMemo(
+        () => languages || (languageUrls ? Object.keys(languageUrls) : ['Original']),
+        [languages, languageUrls],
+    );
+
     // Compute active audio track name/label for matching in trimming engines
     const activeAudioTrackName = useMemo(() => {
         if (Array.isArray(availableAudioTracks) && availableAudioTracks.length > 0) {
@@ -784,13 +809,6 @@ export default function PlayerScreen() {
         }
         return '';
     }, [selectedVlcAudioTrack, availableAudioTracks, activeAudioTrackIndex, settings?.audioLanguage, audioLanguages, selectedAudioIndex]);
-
-    // Audio tracks
-    const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
-    const audioLanguages = useMemo(
-        () => languages || (languageUrls ? Object.keys(languageUrls) : ['Original']),
-        [languages, languageUrls],
-    );
 
     // Auto-select preferred language for multi-URL / multi-language stream definitions on load
     useEffect(() => {
@@ -881,6 +899,10 @@ export default function PlayerScreen() {
     // Wall-clock fallback: if VLC keeps reporting ct=0 for more than 2.5s but
     // progress callbacks ARE firing (audio is playing), force-dismiss the overlay.
     const overlayFallbackTimerRef = useRef(null);
+    // Intro showcase window: timestamp of when the overlay became visible and
+    // the timer used to defer dismissal until MIN_OVERLAY_DISPLAY_MS elapsed.
+    const overlayShownAtRef = useRef(Date.now());
+    const overlayDismissTimerRef = useRef(null);
     const [showInitialLoad, setShowInitialLoad] = useState(true);
     const overlayOpacity = useRef(new Animated.Value(1)).current;
     const [isExiting, setIsExiting] = useState(false);
@@ -904,7 +926,13 @@ export default function PlayerScreen() {
             clearTimeout(overlayFallbackTimerRef.current);
             overlayFallbackTimerRef.current = null;
         }
+        if (overlayDismissTimerRef.current) {
+            clearTimeout(overlayDismissTimerRef.current);
+            overlayDismissTimerRef.current = null;
+        }
+        overlayShownAtRef.current = Date.now();
         setShowInitialLoad(true);
+        overlayOpacity.stopAnimation();
         overlayOpacity.setValue(1);
         setLoadProgress(0);
         setTorrentStats(null);
@@ -928,12 +956,7 @@ export default function PlayerScreen() {
     // Prevents duplicate goBack calls when users tap back repeatedly.
     const isClosingRef = useRef(false);
 
-    // Loading animation
-    const loadingRotateAnim = useRef(new Animated.Value(0)).current;
-    const loadingPulseAnim = useRef(new Animated.Value(0)).current;
-    const loadingRingRotate = loadingRotateAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
-    const loadingPulseScale = loadingPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1.26] });
-    const loadingPulseOpacity = loadingPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.38, 0] });
+    // Loading intro animations (progress wipe + pulse — see effects below)
     const progressAnim = useRef(new Animated.Value(0)).current;
     const stremioPulseAnim = useRef(new Animated.Value(0)).current;
     const controlsOpacity = useRef(new Animated.Value(1)).current;
@@ -956,15 +979,14 @@ export default function PlayerScreen() {
     // back-stack and re-fire on a different screen.
     useEffect(() => () => {
         if (boostTimerRef.current) clearTimeout(boostTimerRef.current);
-        if (boostRestoreRef.current) clearTimeout(boostRestoreRef.current);
         if (unlockHideTimerRef.current) clearTimeout(unlockHideTimerRef.current);
         boostTimerRef.current = null;
-        boostRestoreRef.current = null;
         unlockHideTimerRef.current = null;
     }, []);
 
     // Surface a transient unlock button whenever the user taps the locked screen.
     const flashUnlockHint = useCallback(() => {
+        setUnlockHintMounted(true);
         setShowUnlockHint(true);
         if (unlockHideTimerRef.current) clearTimeout(unlockHideTimerRef.current);
         unlockHideTimerRef.current = setTimeout(() => {
@@ -972,13 +994,20 @@ export default function PlayerScreen() {
         }, 10_000);
     }, []);
 
-    // Drive the unlock-hint fade animation from state.
+    // Drive the unlock-hint fade animation from state, and unmount the hint
+    // only after the fade-out completes.
     useEffect(() => {
         Animated.timing(unlockHintAnim, {
             toValue: showUnlockHint ? 1 : 0,
             duration: showUnlockHint ? 160 : 240,
             useNativeDriver: true,
         }).start();
+        if (showUnlockHint) {
+            setUnlockHintMounted(true);
+            return undefined;
+        }
+        const unmountTimer = setTimeout(() => setUnlockHintMounted(false), 260);
+        return () => clearTimeout(unmountTimer);
     }, [showUnlockHint, unlockHintAnim]);
 
     const unlockPlayer = useCallback(() => {
@@ -1299,6 +1328,8 @@ export default function PlayerScreen() {
             if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
             // Clean up the overlay fallback dismiss timer
             if (overlayFallbackTimerRef.current) { clearTimeout(overlayFallbackTimerRef.current); overlayFallbackTimerRef.current = null; }
+            // Clean up the intro dismissal timers (grace + fade safety net)
+            if (overlayDismissTimerRef.current) { clearTimeout(overlayDismissTimerRef.current); overlayDismissTimerRef.current = null; }
             // Clean up single-tap timer from handleVideoTap
             if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
             // Clean up paused seek buffer timeout
@@ -1434,76 +1465,10 @@ export default function PlayerScreen() {
         setSelectedVlcAudioTrack(-1);
     }, [safeUrl, selectedAudioIndex]);
 
-    // Android TV remote control event handler
-    useEffect(() => {
-        if (!Platform.isTV) return undefined;
-
-        const tvHandler = new TVEventHandler();
-        tvHandler.enable(null, (cmp, evt) => {
-            if (!evt) return;
-            const { eventType, eventKeyAction } = evt;
-            if (eventKeyAction === 1) return; // ignore key up events, act on key down
-
-            // Debounce setLastInteraction to prevent cascade control-hide timer
-            // re-fires from rapid D-pad key repeats on TV. Only update if the
-            // last update was more than TV_INTERACTION_DEBOUNCE_MS ago.
-            const nowMs = Date.now();
-            if (nowMs - lastInteractionUpdateMsRef.current >= TV_INTERACTION_DEBOUNCE_MS) {
-                lastInteractionUpdateMsRef.current = nowMs;
-                setLastInteraction(nowMs);
-            }
-
-            if (!isControlsVisible) {
-                // If controls are hidden, any button except back will show them
-                if (eventType !== 'back') {
-                    setIsControlsVisible(true);
-                } else {
-                    // Back button when controls are hidden exits the player
-                    handleCloseRef.current?.();
-                }
-                return;
-            }
-
-            // If controls are visible:
-            switch (eventType) {
-                case 'left':
-                    if (isProgressBarFocused) {
-                        seekBy(-SEEK_STEP_S);
-                        // Trigger ripple animation
-                        doubleTapLeftAnim.setValue(0);
-                        Animated.sequence([
-                            Animated.timing(doubleTapLeftAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
-                            Animated.timing(doubleTapRightAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
-                        ]).start();
-                    }
-                    break;
-                case 'right':
-                    if (isProgressBarFocused) {
-                        seekBy(SEEK_STEP_S);
-                        // Trigger ripple animation
-                        doubleTapRightAnim.setValue(0);
-                        Animated.sequence([
-                            Animated.timing(doubleTapRightAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
-                            Animated.timing(doubleTapRightAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
-                        ]).start();
-                    }
-                    break;
-                case 'playPause':
-                    togglePlayPause();
-                    break;
-                case 'back':
-                    // Back button when controls are visible hides them
-                    setIsControlsVisible(false);
-                    break;
-                default:
-                    break;
-            }
-        });
-
-        return () => {
-            tvHandler.disable();
-        };
-    }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim]);
+    // Android TV remote control event handler lives further down in this file,
+    // AFTER the seekBy / togglePlayPause callbacks it references — its deps
+    // array is evaluated during render, so reading them here was a
+    // temporal-dead-zone ReferenceError that crashed the screen on mount.
 
     // Automatically focus the timeline progress bar when player controls are shown on TV
     useEffect(() => {
@@ -1516,32 +1481,24 @@ export default function PlayerScreen() {
         return undefined;
     }, [isControlsVisible]);
 
-    // Loading animation
-    useEffect(() => {
-        if (!isBuffering || errorMsg) {
-            loadingRotateAnim.stopAnimation();
-            loadingPulseAnim.stopAnimation();
-            return undefined;
-        }
-        // reset values so subsequent buffering sessions animate correctly
-        loadingRotateAnim.setValue(0);
-        loadingPulseAnim.setValue(0);
-        const rotateLoop = Animated.loop(
-            Animated.timing(loadingRotateAnim, { toValue: 1, duration: 1200, easing: Easing.linear, useNativeDriver: true }),
-        );
-        const pulseLoop = Animated.loop(
-            Animated.sequence([
-                Animated.timing(loadingPulseAnim, { toValue: 1, duration: 850, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-                Animated.timing(loadingPulseAnim, { toValue: 0, duration: 850, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-            ]),
-        );
-        rotateLoop.start();
-        pulseLoop.start();
-        return () => { rotateLoop.stop(); pulseLoop.stop(); };
-    }, [isBuffering, errorMsg, loadingRotateAnim, loadingPulseAnim]);
+    const displayTitle = mediaTitle || cleanTitle(title) || 'Streaming Video';
+
+    // Derived loading flags — declared BEFORE the animation effects below that
+    // read `isLoadingActive` (reading it earlier was a temporal-dead-zone
+    // ReferenceError). They are now driven purely by state, not by refs read
+    // during render: the overlay stays mounted for the whole fade-out because
+    // showInitialLoad only flips false once the dismiss animation finishes.
+    const isInitialLoading = showInitialLoad;
+    const isMidPlayBuffering = (isBuffering || isSeekingRef.current) && !showInitialLoad;
+    const isLoadingActive = (isInitialLoading || isMidPlayBuffering) && !errorMsg;
 
     // Smoothly animate the title progress fill to match actual download progress
     useEffect(() => {
+        // The dismiss sequence owns progressAnim from here on (wipe completion
+        // + fade) — never let a late loadProgress update fight it.
+        if (overlayDismissedRef.current) {
+            return;
+        }
         if (!isLoadingActive) {
             progressAnim.setValue(0);
             return;
@@ -1578,10 +1535,12 @@ export default function PlayerScreen() {
                     useNativeDriver: true,
                 }).start();
             } else if (showInitialLoad) {
-                // Smoothly animate progressAnim from 0 to 0.85 over 6 seconds for realistic visual progression on mobile
+                // Smoothly wipe the title/logo from 0 to ~0.9 — sized so the
+                // reveal is nearly complete when the MIN_OVERLAY_DISPLAY_MS
+                // window ends and dismissal fades the overlay out.
                 Animated.timing(progressAnim, {
-                    toValue: 0.85,
-                    duration: 6000,
+                    toValue: 0.9,
+                    duration: 3200,
                     easing: Easing.out(Easing.ease),
                     useNativeDriver: true,
                 }).start();
@@ -1663,25 +1622,59 @@ export default function PlayerScreen() {
         };
     }, [safeUrl, showInitialLoad, isBuffering]);
 
-    // Shared helper: trigger the initial overlay dismiss animation.
+    // Shared helper: trigger the initial overlay dismiss sequence.
     // Called from onVlcProgress, onVlcBuffer (rate=100), onVlcLoad, or the
-    // wall-clock fallback timer. Idempotent â€” safe to call multiple times.
+    // wall-clock fallback timer. Idempotent — safe to call multiple times.
     const dismissInitialOverlay = useCallback(() => {
-        if (overlayDismissedRef.current) return; // already dismissed â€” no-op
+        if (overlayDismissedRef.current) return; // already dismissed — no-op
+        // Guarantee the intro logo/title wipe a minimum showcase window. If
+        // VLC is ready sooner, defer the dismiss until the window elapses
+        // instead of cutting the animation off before it was visible.
+        const elapsed = Date.now() - overlayShownAtRef.current;
+        const remaining = MIN_OVERLAY_DISPLAY_MS - elapsed;
+        if (remaining > 0) {
+            if (overlayDismissTimerRef.current) return; // dismissal already scheduled
+            overlayDismissTimerRef.current = setTimeout(() => {
+                overlayDismissTimerRef.current = null;
+                dismissInitialOverlay();
+            }, remaining + 30);
+            return;
+        }
         overlayDismissedRef.current = true;
         hasReceivedProgressRef.current = true;
         if (overlayFallbackTimerRef.current) {
             clearTimeout(overlayFallbackTimerRef.current);
             overlayFallbackTimerRef.current = null;
         }
-        // Immediately clear both state flags so that `isLoadingActive` becomes
-        // false RIGHT NOW. Previously showInitialLoad stayed true during a
-        // 650ms animation, which let any interleaved VLC event (onLoad,
-        // onBuffer) keep the overlay visible while audio was already playing.
-        setIsBuffering(false);
-        setShowInitialLoad(false);
+        // Complete the title/logo wipe, then fade the whole overlay out.
+        // The overlay stays mounted during the fade (showInitialLoad only
+        // flips once the animation finishes); every VLC handler already
+        // respects overlayDismissedRef, so audio/video can start underneath
+        // without the old "audio playing behind a stuck overlay" bug.
         progressAnim.stopAnimation();
-        overlayOpacity.setValue(0);
+        Animated.parallel([
+            Animated.timing(progressAnim, {
+                toValue: 1,
+                duration: 320,
+                easing: Easing.out(Easing.ease),
+                useNativeDriver: true,
+            }),
+            Animated.timing(overlayOpacity, {
+                toValue: 0,
+                duration: 480,
+                delay: 160,
+                easing: Easing.in(Easing.ease),
+                useNativeDriver: true,
+            }),
+        ]).start();
+        // Hard safety net: whatever happens to the animation (interruption,
+        // dropped frame callback), the overlay always unmounts.
+        if (overlayDismissTimerRef.current) clearTimeout(overlayDismissTimerRef.current);
+        overlayDismissTimerRef.current = setTimeout(() => {
+            overlayDismissTimerRef.current = null;
+            setIsBuffering(false);
+            setShowInitialLoad(false);
+        }, 1100);
     }, [progressAnim, overlayOpacity]);
 
     const onVlcLoad = useCallback((meta) => {
@@ -1809,8 +1802,9 @@ export default function PlayerScreen() {
         }
 
         if (!overlayDismissedRef.current) {
-            // VLC is delivering data â€” start a wall-clock fallback on the very
+            // VLC is delivering data — start a wall-clock fallback on the very
             // first tick so the overlay can't stay stuck if ct never leaves 0.
+            // (The dismiss itself is gated on MIN_OVERLAY_DISPLAY_MS.)
             if (progressTicksRef.current === 1 && !overlayFallbackTimerRef.current) {
                 // TV needs more time for the first decoded frame after data arrives.
                 const progressFallbackMs = Platform.isTV ? 10000 : 2500;
@@ -1818,9 +1812,10 @@ export default function PlayerScreen() {
                     dismissInitialOverlay();
                 }, progressFallbackMs);
             }
-            // Dismiss immediately when ct has advanced OR on first progress tick
-            // (tick >= 1 means VLC's decoder is actively running).
-            if (ct > 0 || progressTicksRef.current >= 1) {
+            // Dismiss only when playback time is genuinely advancing. Progress
+            // ticks alone prove nothing — VLC emits them while ct is still 0,
+            // which used to cut the intro logo after a single ~0.3s tick.
+            if (ct > 0) {
                 dismissInitialOverlay();
             }
         } else if (ct > lastProgressTimeRef.current + 0.05) {
@@ -2048,12 +2043,9 @@ export default function PlayerScreen() {
         if (boostTimerRef.current) return;
         boostTimerRef.current = setTimeout(() => {
             boostRestoreIndexRef.current = speedIndex;
-            // 2.0 is index 5 in our SPEED_OPTIONS; create it ad-hoc if absent.
-            const TWO_X_INDEX = 5;
-            if (SPEED_OPTIONS[TWO_X_INDEX] !== 2) {
-                SPEED_OPTIONS.push(2);
-            }
-            boostRestoreRef.current = setTimeout(() => {}, 0);
+            // 2.0x lives at a fixed index of SPEED_OPTIONS — never mutate the
+            // module-level array (a previous push() grew it on every boost).
+            const TWO_X_INDEX = SPEED_OPTIONS.indexOf(2);
             setSpeedIndex(TWO_X_INDEX);
             setIsBoosting(true);
             Animated.timing(boostToastAnim, { toValue: 1, duration: 160, useNativeDriver: true }).start();
@@ -2108,6 +2100,78 @@ export default function PlayerScreen() {
         setCurrentTime(target);
         setIsControlsVisible(true);
     }, [isPlaying, startErrorDebounce]);
+
+    // Android TV remote control event handler. Declared here (after seekBy and
+    // togglePlayPause) because its dependency array is evaluated during render.
+    useEffect(() => {
+        if (!Platform.isTV) return undefined;
+
+        const tvHandler = new TVEventHandler();
+        tvHandler.enable(null, (cmp, evt) => {
+            if (!evt) return;
+            const { eventType, eventKeyAction } = evt;
+            if (eventKeyAction === 1) return; // ignore key up events, act on key down
+
+            // Debounce setLastInteraction to prevent cascade control-hide timer
+            // re-fires from rapid D-pad key repeats on TV. Only update if the
+            // last update was more than TV_INTERACTION_DEBOUNCE_MS ago.
+            const nowMs = Date.now();
+            if (nowMs - lastInteractionUpdateMsRef.current >= TV_INTERACTION_DEBOUNCE_MS) {
+                lastInteractionUpdateMsRef.current = nowMs;
+                setLastInteraction(nowMs);
+            }
+
+            if (!isControlsVisible) {
+                // If controls are hidden, any button except back will show them
+                if (eventType !== 'back') {
+                    setIsControlsVisible(true);
+                } else {
+                    // Back button when controls are hidden exits the player
+                    handleCloseRef.current?.();
+                }
+                return;
+            }
+
+            // If controls are visible:
+            switch (eventType) {
+                case 'left':
+                    if (isProgressBarFocused) {
+                        seekBy(-SEEK_STEP_S);
+                        // Trigger ripple animation
+                        doubleTapLeftAnim.setValue(0);
+                        Animated.sequence([
+                            Animated.timing(doubleTapLeftAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
+                            Animated.timing(doubleTapRightAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
+                        ]).start();
+                    }
+                    break;
+                case 'right':
+                    if (isProgressBarFocused) {
+                        seekBy(SEEK_STEP_S);
+                        // Trigger ripple animation
+                        doubleTapRightAnim.setValue(0);
+                        Animated.sequence([
+                            Animated.timing(doubleTapRightAnim, { toValue: 1, duration: 180, useNativeDriver: true }),
+                            Animated.timing(doubleTapRightAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
+                        ]).start();
+                    }
+                    break;
+                case 'playPause':
+                    togglePlayPause();
+                    break;
+                case 'back':
+                    // Back button when controls are visible hides them
+                    setIsControlsVisible(false);
+                    break;
+                default:
+                    break;
+            }
+        });
+
+        return () => {
+            tvHandler.disable();
+        };
+    }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim]);
 
     const seekTo = useCallback((seconds) => {
         const dur = vlcDurationRef.current;
@@ -2587,10 +2651,8 @@ export default function PlayerScreen() {
         return 'help-circle-outline';
     }, [activeVideoHeight]);
 
-    const displayTitle = mediaTitle || cleanTitle(title) || 'Streaming Video';
-    const isInitialLoading = showInitialLoad && !hasReceivedProgressRef.current;
-    const isMidPlayBuffering = (isBuffering || isSeekingRef.current) && hasReceivedProgressRef.current && !showInitialLoad;
-    const isLoadingActive = (isInitialLoading || isMidPlayBuffering) && !errorMsg;
+    // (displayTitle / loading flags are declared earlier, above the animation
+    // effects that consume them.)
 
     // Stable callbacks for BottomMenuRow props so React.memo can actually bail out
     // on re-renders triggered by currentTime / duration progress ticks.
@@ -3130,7 +3192,7 @@ export default function PlayerScreen() {
                         ]} 
                         pointerEvents="auto"
                     >
-                        {/* Full-screen Background Banner */}
+                        {/* Full-screen Background Banner with layered cinematic scrim */}
                         {finalBackground ? (
                             <>
                                 <Image
@@ -3140,8 +3202,18 @@ export default function PlayerScreen() {
                                 />
                                 <View style={[
                                     StyleSheet.absoluteFillObject,
-                                    { backgroundColor: 'rgba(0, 0, 0, 0.72)' }
+                                    { backgroundColor: 'rgba(5, 6, 10, 0.60)' }
                                 ]} />
+                                <LinearGradient
+                                    style={StyleSheet.absoluteFillObject}
+                                    colors={[
+                                        'rgba(5, 6, 10, 0.92)',
+                                        'rgba(5, 6, 10, 0.10)',
+                                        'rgba(5, 6, 10, 0.12)',
+                                        'rgba(5, 6, 10, 0.96)',
+                                    ]}
+                                    locations={[0, 0.32, 0.55, 1]}
+                                />
                             </>
                         ) : null}
 
@@ -3195,19 +3267,23 @@ export default function PlayerScreen() {
                                             })
                                         }]
                                     }}>
-                                        <Animated.View style={{
-                                            width: Math.min(300, containerWidth * 0.8),
-                                            height: 80,
-                                            transform: [{
-                                                translateX: progressAnim.interpolate({
-                                                    inputRange: [0, 1],
-                                                    outputRange: [Math.min(300, containerWidth * 0.8), 0],
-                                                })
-                                            }]
-                                        }}>
+                                    <Animated.View style={{
+                                        width: Math.min(300, containerWidth * 0.8),
+                                        height: 80,
+                                        shadowColor: accentColor,
+                                        shadowOffset: { width: 0, height: 0 },
+                                        shadowOpacity: 0.55,
+                                        shadowRadius: 18,
+                                        transform: [{
+                                            translateX: progressAnim.interpolate({
+                                                inputRange: [0, 1],
+                                                outputRange: [Math.min(300, containerWidth * 0.8), 0],
+                                            })
+                                        }]
+                                    }}>
                                             <Image
                                                 source={{ uri: logoUrl }}
-                                                style={{ width: '100%', height: '100%', tintColor: '#A78BFA' }}
+                                                style={{ width: '100%', height: '100%', tintColor: accentColor }}
                                                 contentFit="contain"
                                             />
                                         </Animated.View>
@@ -3252,9 +3328,12 @@ export default function PlayerScreen() {
 
                             {/* Buffering Status/Details */}
                             <View style={styles.stremioStatusContainer}>
-                                <Text style={styles.stremioStatusText}>
-                                    {subtitleText}
-                                </Text>
+                                <View style={styles.stremioStatusPill}>
+                                    <View style={[styles.stremioStatusDot, { backgroundColor: accentColor }]} />
+                                    <Text style={styles.stremioStatusText}>
+                                        {subtitleText}
+                                    </Text>
+                                </View>
                             </View>
                         </Animated.View>
                     </Animated.View>
@@ -3263,7 +3342,7 @@ export default function PlayerScreen() {
                 {/* Non-Intrusive Mid-Play Buffering Spinner (When playback has already started) */}
                 {isMidPlayBuffering && !errorMsg && (
                     <View style={styles.midPlayBufferContainer} pointerEvents="none">
-                        <ActivityIndicator size="large" color="#A78BFA" />
+                        <ActivityIndicator size="large" color={accentColor} />
                     </View>
                 )}
 
@@ -3368,7 +3447,7 @@ export default function PlayerScreen() {
                     <View style={styles.lockBadgePill} pointerEvents="none">
                         <Ionicons name="lock-closed" size={12} color="#fff" />
                     </View>
-                    {(showUnlockHint || unlockHintAnim.__getValue() > 0) && (
+                    {unlockHintMounted && (
                         <Animated.View
                             pointerEvents="box-none"
                             style={[styles.unlockHint, { opacity: unlockHintAnim }]}
@@ -4037,76 +4116,44 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         zIndex: 4,
     },
-    stremioLoaderPoster: {
-        width: 140,
-        height: 210,
-        borderRadius: 12,
-        marginBottom: 20,
-        borderWidth: 2,
-        borderColor: 'rgba(0, 229, 255, 0.45)',
-        backgroundColor: '#151520',
-        shadowColor: '#00E5FF',
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
-    },
-    stremioLoaderPosterFallback: {
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderStyle: 'dashed',
-    },
     stremioStatusContainer: {
         alignItems: 'center',
-        marginTop: 10,
+        marginTop: 16,
         paddingHorizontal: 20,
     },
+    stremioStatusPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingVertical: 7,
+        paddingHorizontal: 14,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255, 255, 255, 0.07)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+    },
+    stremioStatusDot: {
+        width: 7,
+        height: 7,
+        borderRadius: 4,
+    },
     stremioStatusText: {
-        color: 'rgba(255, 255, 255, 0.72)',
-        fontSize: 13,
+        color: 'rgba(255, 255, 255, 0.78)',
+        fontSize: 12.5,
         fontWeight: '600',
-        letterSpacing: 0.5,
+        letterSpacing: 0.4,
         textAlign: 'center',
-    },
-    stremioSpinnerWrapper: {
-        width: 100,
-        height: 100,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    stremioOuterRing: {
-        position: 'absolute',
-        width: 80,
-        height: 80,
-        borderRadius: 40,
-        borderWidth: 4,
-        borderColor: 'rgba(138, 86, 172, 0.15)',
-        borderTopColor: '#8A56AC',
-        borderLeftColor: '#8A56AC',
-    },
-    stremioCenterCircle: {
-        position: 'absolute',
-        width: 52,
-        height: 52,
-        borderRadius: 26,
-        backgroundColor: '#8A56AC',
-        alignItems: 'center',
-        justifyContent: 'center',
-        shadowColor: '#8A56AC',
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.6,
-        shadowRadius: 10,
-        elevation: 8,
     },
     loadingBackButton: {
         position: 'absolute',
-        width: 48,
-        height: 48,
-        borderRadius: 24,
+        width: 46,
+        height: 46,
+        borderRadius: 23,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(0, 0, 0, 0.45)',
+        backgroundColor: 'rgba(10, 12, 18, 0.55)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.15)',
+        borderColor: 'rgba(255, 255, 255, 0.16)',
         zIndex: 15,
     },
     stremioTextProgressContainer: {

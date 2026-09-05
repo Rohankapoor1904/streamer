@@ -8,15 +8,19 @@ const PROVIDERS_KEY = '@adm_installed_providers_v2';
 const ACTIVE_SOURCE_KEY = '@adm_active_provider_source_v2';
 const PROVIDER_SOURCES_KEY = '@adm_provider_sources_v2';
 const DISABLED_PROVIDERS_KEY = '@adm_disabled_providers_v2';
-const PROVIDER_MODULES_PREFIX = '@adm_provider_modules_v2_';
+// v3: keys are not versioned per-module, so bumping the prefix once forces a
+// clean re-download of any stale/broken cached modules from previous builds.
+const PROVIDER_MODULES_PREFIX = '@adm_provider_modules_v3_';
 
 const DEFAULT_SOURCE = {
   author: 'vega-org',
   url: 'https://raw.githubusercontent.com/vega-org/vega-providers/main',
 };
 
-// Phase 1 (source-card discovery) budget per query
-const PHASE1_POSTS_TIMEOUT_MS = 15000;
+// Phase 1 (source-card discovery) budget per query. Must leave room for a
+// cold sandbox invoke on a slow site — module code itself is pre-warmed at
+// startup by prefetchProviderModules().
+const PHASE1_POSTS_TIMEOUT_MS = 25000;
 // Phase-1 provider fan-out. The sandbox rate limiter caps total in-flight
 // HTTP at 24 across all hosts; reserving headroom for Phase-2 auto stream
 // extraction keeps requests from queueing up to maxQueueWaitMs (20s) and
@@ -593,11 +597,41 @@ export class ExtensionManager {
       this.isInitialized = true;
       this._notifyProvidersUpdated();
       void this.ensureDomainRegistries();
+      // Pre-warm provider module code in the background. Without this, the
+      // first Phase-1 query for each provider pays a 4-file download inside
+      // its posts-timeout window — cold starts would drop slow providers.
+      void this.prefetchProviderModules();
     } catch (e) {
       console.warn('[ExtensionManager] Initialization error:', e?.message || e);
       this.installedProviders = DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: DEFAULT_SOURCE }));
       this.isInitialized = true;
     }
+  }
+
+  /**
+   * Background warm-up: download module code for the most likely providers so
+   * getSearchPosts/getStream never block on module downloads. Failures are
+   * non-fatal — on-demand download still exists.
+   */
+  async prefetchProviderModules() {
+    if (this._prefetchStarted) return;
+    this._prefetchStarted = true;
+    try {
+      const candidates = this.installedProviders
+        .filter(p => p && p.value && p.value !== 'torrentio' && !this.cachedModules.has(p.value))
+        .slice(0, 16);
+      const PREFETCH_CONCURRENCY = 4;
+      const executing = new Set();
+      for (const provider of candidates) {
+        const p = this.getProviderModules(provider.value)
+          .catch(() => null)
+          .finally(() => executing.delete(p));
+        executing.add(p);
+        if (executing.size >= PREFETCH_CONCURRENCY) await Promise.race(executing);
+      }
+      await Promise.allSettled(Array.from(executing));
+      console.log('[ExtensionManager] Provider module prefetch complete');
+    } catch (_) {}
   }
 
   async toggleProvider(providerValue, isEnabled) {
@@ -1280,8 +1314,8 @@ export class ExtensionManager {
       }
 
       // 2. Resolve stream links in parallel via ProviderManager.getStream
-      const activeTargets = streamTargets.slice(0, 10);
-      const TARGET_CONCURRENCY = 4;
+      const activeTargets = streamTargets.slice(0, 20);
+      const TARGET_CONCURRENCY = 5;
       const targetExecuting = new Set();
       const resolvedStreams = [];
 

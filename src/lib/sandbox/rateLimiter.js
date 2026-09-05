@@ -1,9 +1,12 @@
 export const DEFAULT_RATE_LIMIT = {
   requestsPerSecond: 5,
   burst: 10,
-  maxConcurrentPerHost: 6,
-  maxConcurrentTotal: 24,
-  maxQueueWaitMs: 20_000,
+  // Headroom sized for Phase-1 fan-out (10 providers) running alongside
+  // Phase-2 auto stream extraction (5 targets each) — too small a pool makes
+  // queued requests hit maxQueueWaitMs and fail whole provider invokes.
+  maxConcurrentPerHost: 8,
+  maxConcurrentTotal: 32,
+  maxQueueWaitMs: 25_000,
   maxQueuedPerHost: 64,
 };
 

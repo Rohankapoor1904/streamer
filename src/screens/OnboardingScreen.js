@@ -12,7 +12,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import * as Brightness from 'expo-brightness';
-import { requestBrightnessPermission } from '../utils/permissions';
+import * as FileSystem from 'expo-file-system';
+import { requestBrightnessPermission, requestStoragePermission } from '../utils/permissions';
 import { useTheme } from '../context/ThemeContext';
 import { lightTheme, darkTheme } from '../styles/theme';
 
@@ -194,9 +195,13 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
           setPermissionsGranted((prev) => ({ ...prev, brightness: true }));
         }
       } else if (permId === 'storage') {
-        // Storage access on Android >= 10 is scoped -- FileSystem access is always available.
-        // Confirm documentDirectory is accessible, then mark as granted.
-        await FileSystem.getInfoAsync(FileSystem.documentDirectory || '');
+        // Storage access on Android >= 10 is scoped — use the shared helper
+        // (it verifies documentDirectory and persists the grant), then fall
+        // back to a direct FileSystem probe before marking as granted.
+        const result = await requestStoragePermission();
+        if (!result.granted) {
+          await FileSystem.getInfoAsync(FileSystem.documentDirectory || '');
+        }
         setPermissionsGranted((prev) => ({ ...prev, storage: true }));
       }
     } catch (_) {

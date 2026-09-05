@@ -316,17 +316,23 @@ const InlineStreamList = ({
   const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
   const [isGatewayConnecting, setIsGatewayConnecting] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const [loadingSourceId, setLoadingSourceId] = useState(null); // providerValue being loaded
+  const [loadingSourceIds, setLoadingSourceIds] = useState(() => new Set()); // providerValues being loaded
 
   const handleSourceTap = useCallback(async (source) => {
-    if (loadingSourceId) return; // prevent double-tap while loading
-    setLoadingSourceId(source.providerValue);
+    // Per-source guard: tapping a different provider while one resolves is
+    // allowed (parallel Phase-2 extraction); only the same card is blocked.
+    if (loadingSourceIds.has(source.providerValue)) return;
+    setLoadingSourceIds(prev => new Set(prev).add(source.providerValue));
     try {
       if (onSourceTap) await onSourceTap(source);
     } finally {
-      setLoadingSourceId(null);
+      setLoadingSourceIds(prev => {
+        const next = new Set(prev);
+        next.delete(source.providerValue);
+        return next;
+      });
     }
-  }, [onSourceTap, loadingSourceId]);
+  }, [onSourceTap, loadingSourceIds]);
 
   const handlePlay = useCallback(async (stream) => {
     // Auto-mark movie as watched
@@ -540,6 +546,19 @@ const InlineStreamList = ({
     ? sortedStreams
     : sortedStreams.filter(s => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
 
+  // Live per-provider status roll-up (searching / available / unavailable / error)
+  const statusEntries = Object.values(providerStatuses || {});
+  const statusCounts = statusEntries.reduce((acc, s) => {
+    const key = s?.status === 'available' ? 'available'
+      : s?.status === 'searching' ? 'searching'
+        : (s?.status === 'error' ? 'error' : 'unavailable');
+    acc[key] = (acc[key] || 0) + 1;
+    return acc;
+  }, { available: 0, unavailable: 0, searching: 0, error: 0 });
+  const activeTabStatus = activeAddonTab !== 'All'
+    ? statusEntries.find(s => s.providerName === activeAddonTab || s.providerValue === activeAddonTab)
+    : null;
+
   return (
     <View style={{ marginTop: 18 }}>
       {isGatewayConnecting && (
@@ -554,6 +573,14 @@ const InlineStreamList = ({
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '800' }}>Sources</Text>
         {loadingStreams && (
           <ActivityIndicator size="small" color={theme.colors.primary} />
+        )}
+        {statusEntries.length > 0 && (
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600', marginLeft: 'auto' }}>
+            {statusCounts.available} found
+            {statusCounts.searching > 0 ? ` • ${statusCounts.searching} checking` : ''}
+            {statusCounts.unavailable > 0 ? ` • ${statusCounts.unavailable} no match` : ''}
+            {statusCounts.error > 0 ? ` • ${statusCounts.error} failed` : ''}
+          </Text>
         )}
       </View>
 
@@ -578,9 +605,27 @@ const InlineStreamList = ({
             index={idx}
             theme={theme}
             onTap={handleSourceTap}
-            isLoading={loadingSourceId === source.providerValue}
+            isLoading={loadingSourceIds.has(source.providerValue)}
           />
         ))}
+
+        {/* Provider tab status: why a selected provider has no card/streams */}
+        {activeTabStatus && filteredSources.length === 0 && displayStreams.length === 0 && (
+          <View style={[localStyles.providerStatusRow, { borderColor: theme.colors.border }]}>
+            <Ionicons
+              name={activeTabStatus.status === 'searching' ? 'search' : activeTabStatus.status === 'error' ? 'alert-circle-outline' : 'information-circle-outline'}
+              size={15}
+              color={activeTabStatus.status === 'error' ? theme.colors.error : theme.colors.textSecondary}
+            />
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', flex: 1 }}>
+              {activeTabStatus.status === 'searching'
+                ? `Searching ${activeTabStatus.providerName}…`
+                : activeTabStatus.status === 'error'
+                  ? `${activeTabStatus.providerName}: ${activeTabStatus.reason || 'error'}`
+                  : `${activeTabStatus.providerName}: ${activeTabStatus.reason || 'no match found'}`}
+            </Text>
+          </View>
+        )}
 
         {/* Addon/Torrent streams — already have URLs, play directly */}
         {displayStreams.slice(0, showAll ? undefined : 10).map((stream, idx) => (
@@ -641,6 +686,7 @@ const InlineStreamList = ({
 const localStyles = StyleSheet.create({
   addonTab: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
   addonTabText: { fontWeight: '700', fontSize: 12 },
+  providerStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, marginBottom: 12 },
   streamCard: { padding: 14, borderRadius: 14, marginBottom: 12, borderWidth: 1 },
   streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
   playIconContainer: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },

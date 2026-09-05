@@ -76,11 +76,13 @@ const MainTabs = React.memo(function MainTabs() {
 
                     return (
                         <View style={navStyles.tabItemContainer}>
-                            <Ionicons
-                                name={iconName}
-                                size={focused ? 23 : 21}
-                                color={color}
-                            />
+                            <View style={focused ? [navStyles.activeIconGlow, { shadowColor: color }] : null}>
+                                <Ionicons
+                                    name={iconName}
+                                    size={focused ? 23 : 21}
+                                    color={color}
+                                />
+                            </View>
                             {focused && (
                                 <View
                                     style={[
@@ -274,8 +276,13 @@ const navStyles = StyleSheet.create({
         justifyContent: 'center',
         height: 32,
     },
+    activeIconGlow: {
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.5,
+        shadowRadius: 9,
+    },
     activeIndicatorPill: {
-        width: 14,
+        width: 16,
         height: 2.5,
         borderRadius: 2,
         marginTop: 3,

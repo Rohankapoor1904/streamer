@@ -290,6 +290,12 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
     const cacheKey = `${addon.id}:${type}:${queryId}`;
     try {
         if (signal?.aborted) return [];
+        // Offline stubs (saved when a manifest fetch failed) have no baseUrl —
+        // querying them just builds "undefined/stream/..." and fails every time.
+        if (addon?._offlineStub) {
+            console.warn(`[Addon: ${addon.name}] Skipping offline stub (no manifest)`);
+            return [];
+        }
         const baseUrl = addon.baseUrl;
         const gatewayHost = normalizeGatewayHost(addon.gatewayIp);
         const streamUrl = `${baseUrl}/stream/${type}/${queryId}.json`;
@@ -458,10 +464,14 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
             return mappedStreams;
         })(); // â”€â”€ close streamFetchPromise IIFE â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-        // Ensure the key is always cleaned up â€” even if an unexpected error escapes the IIFE
-        const trackedPromise = streamFetchPromise.catch(err => {
+        // Ensure the key is ALWAYS cleaned up. The IIFE has several early
+        // `return []` exits (retry failed, HTTP error, JSON parse error, no
+        // streams) that resolve WITHOUT throwing — a .catch-only cleanup never
+        // fires for those, leaking the entry so every later call for this
+        // addon+title awaits the same resolved-empty promise for the whole
+        // session. .finally() covers both success and failure paths.
+        const trackedPromise = streamFetchPromise.finally(() => {
             inflightRequests.delete(cacheKey);
-            throw err;
         });
         inflightRequests.set(cacheKey, trackedPromise);
         return trackedPromise;
@@ -488,10 +498,13 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
         console.warn('[searchAllAddons] Failed to load gateway host from storage:', e.message);
     }
 
-    // Allow addons enough time to respond â€” many Stremio addon servers need 10-20s
-    const GLOBAL_TIMEOUT_MS = 30000;
-    // Generous cap â€” we want as many quality streams as possible
-    const MAX_STREAMS = 300;
+    // Allow addons enough time to respond — many Stremio addon servers need
+    // 10-20s, and the inbuilt resolver's YTS/TPB/RARBG/Nyaa fallbacks routinely
+    // take 30s+. Streams still arrive progressively via onStreamFound, so the
+    // extra window only delays the final "done" state, not the first results.
+    const GLOBAL_TIMEOUT_MS = 55000;
+    // Generous cap — we want as many quality streams as possible
+    const MAX_STREAMS = 500;
 
     let totalStreamsFound = 0;
     let searchComplete = false;
@@ -499,8 +512,11 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
     if (signal?.aborted) return [];
 
     const promises = addonList.map(async (addon, index) => {
-        // Per-addon timeout â€” slightly under global to allow cleanup
-        const ADDON_TIMEOUT_MS = 20000;
+        // Per-addon timeout — must cover the worst-case fetch ladder inside
+        // fetchStreamsFromAddon (15s attempt + 1s backoff + 15s retry ≈ 32s),
+        // otherwise a healthy addon is discarded while its request is still
+        // in flight and its results are orphaned.
+        const ADDON_TIMEOUT_MS = 35000;
 
         // Yield slightly so we don't dump all parallel requests onto the event loop at once
         await new Promise(resolve => {
@@ -556,7 +572,10 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
                         signal
                     });
                     if (signal?.aborted) return [];
-                    if (streams && streams.length > 0 && !searchComplete) {
+                    // Count toward the global cap even after searchComplete —
+                    // late deliveries from already-running resolvers are still
+                    // valuable and are delivered via onStreamFound below.
+                    if (streams && streams.length > 0) {
                         totalStreamsFound += streams.length;
                         if (totalStreamsFound >= MAX_STREAMS) {
                             searchComplete = true;
@@ -567,11 +586,14 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
 
                 const streams = await fetchStreamsFromAddon({ ...addon, gatewayIp }, type, id, season, episode, signal);
                 if (signal?.aborted) return [];
-                if (streams && streams.length > 0 && onStreamFound && !searchComplete) {
+                // Deliver even after the global cutoff fired — searchComplete only
+                // stops NEW addons from starting. An addon that already finished
+                // its fetch must not have its streams silently dropped.
+                if (streams && streams.length > 0 && onStreamFound) {
                     totalStreamsFound += streams.length;
                     // Yield to UI before flushing streams
                     await new Promise(resolve => setTimeout(resolve, 16));
-                    if (!signal?.aborted && !searchComplete) {
+                    if (!signal?.aborted) {
                         onStreamFound(streams);
                     }
 

@@ -370,12 +370,16 @@ const queueStreams = (newStreams, signal) => {
       };
 
       const streamType = mediaType || (isSeries ? 'series' : 'movie');
+      // Pass addStream so matched providers auto-extract playable streams
+      // progressively (Phase-2) instead of only showing tap-to-resolve cards —
+      // the details screen then lists the maximum number of streams.
       const scraperPostsPromise = extensionManager.getProviderPosts(
         queryMeta,
         streamType,
         signal,
         addSource,
-        handleProviderStatus
+        handleProviderStatus,
+        addStream
       ).catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
       await Promise.allSettled([addonPromise, scraperPostsPromise]);

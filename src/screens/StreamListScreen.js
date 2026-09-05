@@ -459,7 +459,7 @@ const StreamListScreen = ({ route, navigation }) => {
   const [sources, setSources] = useState([]);
   const [providerStatuses, setProviderStatuses] = useState({});
   const [loadingStreams, setLoadingStreams] = useState(true);
-  const [loadingSourceId, setLoadingSourceId] = useState(null);
+  const [loadingSourceIds, setLoadingSourceIds] = useState(() => new Set());
   const [activeAddonTab, setActiveAddonTab] = useState(targetProviderName || 'All');
   const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
   const pendingStreamBatchRef = useRef([]);
@@ -663,8 +663,10 @@ const StreamListScreen = ({ route, navigation }) => {
 
   // PHASE 2: When user taps a provider source card, extract streams for THAT provider & episode
   const handleSourceTap = useCallback(async (source) => {
-    if (loadingSourceId) return;
-    setLoadingSourceId(source.providerValue);
+    // Per-source guard: tapping a different provider while one resolves is
+    // allowed (parallel Phase-2 extraction); only the same card is blocked.
+    if (loadingSourceIds.has(source.providerValue)) return;
+    setLoadingSourceIds(prev => new Set(prev).add(source.providerValue));
     try {
       let effectiveMeta = {
         name: meta?.name || meta?.title || 'Media',
@@ -704,9 +706,13 @@ const StreamListScreen = ({ route, navigation }) => {
       console.warn('[StreamListScreen] handleSourceTap error:', e?.message || e);
       Alert.alert('Playback Error', 'Failed to extract stream for this source.');
     } finally {
-      setLoadingSourceId(null);
+      setLoadingSourceIds(prev => {
+        const next = new Set(prev);
+        next.delete(source.providerValue);
+        return next;
+      });
     }
-  }, [loadingSourceId, meta, id, streamType, season, episode, queueStreams]);
+  }, [loadingSourceIds, meta, id, streamType, season, episode, queueStreams]);
 
   const handlePlay = useCallback(async (stream) => {
     // Abort loading immediately to free up network and JS thread for VLC/gateway warm-up
@@ -974,7 +980,7 @@ const StreamListScreen = ({ route, navigation }) => {
           ListHeaderComponent={
             filteredSources.length > 0 ? (
               <View style={{ marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
                     Available Providers ({filteredSources.length})
                   </Text>
@@ -982,6 +988,14 @@ const StreamListScreen = ({ route, navigation }) => {
                     Tap provider to load streams
                   </Text>
                 </View>
+                {Object.keys(providerStatuses).length > 0 && (
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textSecondary, marginBottom: 6 }}>
+                    {Object.values(providerStatuses).filter(s => s?.status === 'available').length} found
+                    {Object.values(providerStatuses).some(s => s?.status === 'searching') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'searching').length} checking` : ''}
+                    {Object.values(providerStatuses).some(s => s?.status === 'unavailable') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'unavailable').length} no match` : ''}
+                    {Object.values(providerStatuses).some(s => s?.status === 'error') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'error').length} failed` : ''}
+                  </Text>
+                )}
                 {filteredSources.map((source, idx) => (
                   <SourceCardItem
                     key={`series-source-${source.providerValue}-${idx}`}
@@ -989,7 +1003,7 @@ const StreamListScreen = ({ route, navigation }) => {
                     index={idx}
                     theme={theme}
                     onTap={handleSourceTap}
-                    isLoading={loadingSourceId === source.providerValue}
+                    isLoading={loadingSourceIds.has(source.providerValue)}
                   />
                 ))}
 
