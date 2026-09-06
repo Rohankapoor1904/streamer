@@ -598,8 +598,13 @@ export default function PlayerScreen() {
     const containerWidth = landscapeWidth * 0.85;
 
     const safeUrl = activeStreamUrl || url || '';
+    // Stable content key for episodes without an external id — the media
+    // title (movie/series name) instead of a generic 'series' constant that
+    // collided across every series without an id.
+    const contentSlug = String(mediaTitle || title || '')
+        .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     const routeId = isSeries && season !== undefined && episode !== undefined
-        ? `${id || 'series'}:${season}:${episode}`
+        ? `${id || contentSlug || 'series'}:${season}:${episode}`
         : (id || (safeUrl + '::' + (title || '')));
 
     const [logoError, setLogoError] = useState(false);
@@ -1199,10 +1204,18 @@ export default function PlayerScreen() {
                         setSavedDuration(dur);
                         console.log(`[PlayerScreen] Loaded saved progress for ${routeId}: ${pos}s / ${dur}s`);
 
-                        // If duration is already known from VLC and seek hasn't executed yet, seek immediately
-                        const effectiveDur = vlcDurationRef.current > 0 ? vlcDurationRef.current : dur;
-                        if (!initialSeekDoneRef.current && effectiveDur > 0) {
+                        // Only seek IMMEDIATELY when VLC has already reported a
+                        // duration (media loaded). Seeking via the seek prop
+                        // before the media is open is silently dropped by the
+                        // native player — and initialSeekDoneRef=true then blocks
+                        // the onVlcLoad/onVlcProgress re-seek, so playback always
+                        // restarted from 0 (and the 5s auto-save overwrote the
+                        // real saved position). When vlcDurationRef is still 0,
+                        // leave the resume to onVlcLoad/onVlcProgress which fire
+                        // exactly when VLC is ready.
+                        if (!initialSeekDoneRef.current && vlcDurationRef.current > 0) {
                             initialSeekDoneRef.current = true;
+                            const effectiveDur = vlcDurationRef.current;
                             const ratio = clamp(pos / effectiveDur, 0, 1);
                             setVlcSeek(ratio);
                             setCurrentTime(pos);

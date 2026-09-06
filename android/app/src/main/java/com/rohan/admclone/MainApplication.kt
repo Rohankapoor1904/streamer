@@ -20,6 +20,59 @@ import expo.modules.ApplicationLifecycleDispatcher
 
 class MainApplication : Application(), ReactApplication {
 
+    /**
+     * Captures every native (Java/Kotlin) uncaught exception — e.g. OutOfMemoryError —
+     * into files/native_crash_log.txt as JSON lines BEFORE the process dies, then
+     * chains to the previous handler so normal crash behaviour is preserved.
+     * The JS logger merges this file into Settings → View Error Logs.
+     */
+    private fun installNativeCrashLogger() {
+        try {
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val crashFile = java.io.File(filesDir, "native_crash_log.txt")
+                    // Rotation: keep the file from growing unbounded across crashes.
+                    try {
+                        if (crashFile.length() > 256 * 1024) {
+                            val kept = crashFile.readLines().takeLast(40)
+                            crashFile.writeText(kept.joinToString("\n") + "\n")
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    val timestamp = java.text.SimpleDateFormat(
+                        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US
+                    ).apply {
+                        timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    }.format(java.util.Date())
+                    val stackBuilder = StringBuilder(throwable?.stackTraceToString() ?: "")
+                    var cause = throwable?.cause
+                    var depth = 0
+                    while (cause != null && depth < 6) {
+                        stackBuilder.append("\nCaused by: ").append(cause.javaClass.name)
+                            .append(": ").append(cause.message).append("\n")
+                            .append(cause.stackTraceToString())
+                        cause = cause.cause
+                        depth += 1
+                    }
+                    val entry = org.json.JSONObject()
+                    entry.put("timestamp", timestamp)
+                    entry.put("thread", thread?.name ?: "unknown")
+                    entry.put("exception", throwable?.javaClass?.name ?: "Unknown")
+                    entry.put("message", throwable?.message ?: "")
+                    entry.put("stack", stackBuilder.toString().take(12000))
+                    entry.put("version", BuildConfig.VERSION_NAME)
+                    entry.put("versionCode", BuildConfig.VERSION_CODE)
+                    crashFile.appendText(entry.toString() + "\n")
+                } catch (_: Throwable) {
+                    // Never let the crash logger itself break crash handling.
+                }
+                previousHandler?.uncaughtException(thread, throwable)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override val reactNativeHost: ReactNativeHost by lazy {
       object : DefaultReactNativeHost(this) {
         override fun getPackages(): List<ReactPackage> =
@@ -28,6 +81,7 @@ class MainApplication : Application(), ReactApplication {
               // add(MyReactNativePackage())
               try {
                 add(ForegroundBridgePackage())
+                add(ProviderHttpPackage())
               } catch (e: Throwable) {
                 // ignore if package cannot be added
               }
@@ -50,6 +104,8 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    // Must be first: capture crashes that happen during early startup too.
+    installNativeCrashLogger()
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
       ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
     } catch (e: IllegalArgumentException) {

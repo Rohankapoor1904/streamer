@@ -19,6 +19,21 @@ const getErrorMessage = (error, fallback) => {
   }
 };
 
+// Cancellation/blocking outcomes that the UI already handles (user navigated
+// away, invoke timeout, WAF dialog cancelled/dismissed). Logging them as
+// errors buried real provider failures in the Error Logs viewer.
+const isExpectedCancellation = (error) => {
+  const message = String(error?.message || error || '');
+  return /abort|cancel|suppressed|domain.blocked/i.test(message) || error?.name === 'AbortError';
+};
+
+const logProviderError = (fnLabel, error) => {
+  if (isExpectedCancellation(error)) {
+    return;
+  }
+  console.error(`Error in ${fnLabel}:`, error);
+};
+
 export class ProviderManager {
   constructor() {
     this.providerState = new Map();
@@ -174,7 +189,7 @@ export class ProviderManager {
       );
       return this.requireArray(posts, providerValue, 'getPosts');
     } catch (error) {
-      console.error('Error in posts function:', error);
+      logProviderError('posts function', error);
       throw new Error(
         getErrorMessage(
           error,
@@ -204,7 +219,7 @@ export class ProviderManager {
       );
       return this.requireArray(posts, providerValue, 'getSearchPosts');
     } catch (error) {
-      console.error('Error in search posts function:', error);
+      logProviderError('search posts function', error);
       throw new Error(
         getErrorMessage(
           error,
@@ -233,7 +248,7 @@ export class ProviderManager {
         signal,
       );
     } catch (error) {
-      console.error('Error in meta data function:', error);
+      logProviderError('meta data function', error);
       throw new Error(
         getErrorMessage(
           error,
@@ -264,7 +279,7 @@ export class ProviderManager {
       );
       return this.requireArray(streams, providerValue, 'getStream');
     } catch (error) {
-      console.error('Error in stream function:', error);
+      logProviderError('stream function', error);
       throw new Error(
         getErrorMessage(
           error,
@@ -299,7 +314,7 @@ export class ProviderManager {
         'getEpisodes',
       );
     } catch (error) {
-      console.error('Error in episodes function:', error);
+      logProviderError('episodes function', error);
       throw new Error(
         getErrorMessage(
           error,

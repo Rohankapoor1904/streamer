@@ -88,8 +88,7 @@ export const DEFAULT_ADDONS = [
     'https://mediafusion.elfhosted.com/manifest.json',
     'https://comet.elfhosted.com/manifest.json',
     'https://peerflix.mov/manifest.json',
-    'https://stremio.torbox.app/manifest.json',
-    'https://vidsrc-api-stremio.vercel.app/manifest.json'
+    'https://stremio.torbox.app/manifest.json'
     , 'https://torrent-catalogs.strem.fun/manifest.json'
     , 'https://mycine.alwaysdata.net/manifest.json'
     , 'https://stremio-torrentfreak.krazykayaker.com/manifest.json'
@@ -97,6 +96,16 @@ export const DEFAULT_ADDONS = [
     , 'https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json'
     , 'https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json'
 ];
+
+/**
+ * Stremio manifests declare capabilities as either legacy strings
+ * (['catalog','stream']) or objects ({name:'stream', types:[...]}).
+ * Returns true when the addon explicitly does NOT provide streams.
+ */
+export const isStreamCapableAddon = (resources) => {
+    if (!Array.isArray(resources) || resources.length === 0) return true; // unknown → attempt
+    return resources.some(r => (typeof r === 'string' ? r : r?.name) === 'stream');
+};
 
 const normalizeGatewayHost = (value) => {
     if (!value || typeof value !== 'string') return '';
@@ -165,6 +174,10 @@ const timeIt = async (label, fn) => {
  */
 export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
     try {
+        // Defensive: a bare `array.map(fetchAddonManifest)` passes the element
+        // INDEX as timeoutMs (0, 1, 2...), aborting every fetch within
+        // milliseconds. Guard so a non-positive timeout falls back to default.
+        const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 20000;
         // Validate manifest URL
         const validation = validateAddonManifestUrl(manifestUrl);
         if (!validation.valid) {
@@ -190,7 +203,7 @@ export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
         const manifestPromise = (async () => {
             try {
                 const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+                const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
                 let response;
                 try {
                     response = await fetch(manifestUrl, {
@@ -251,6 +264,9 @@ export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
                     version: data.version || '1.0.0',
                     description: data.description || '',
                     logo,
+                    // Capability list used to skip catalog-only addons during
+                    // stream queries (their /stream/... endpoints just 404).
+                    resources: Array.isArray(data.resources) ? data.resources : null,
                     configure,
                     configureUrl,
                 };
@@ -294,6 +310,12 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
         // querying them just builds "undefined/stream/..." and fails every time.
         if (addon?._offlineStub) {
             console.warn(`[Addon: ${addon.name}] Skipping offline stub (no manifest)`);
+            return [];
+        }
+        // Catalog-only addons (TMDB, TorrentFreaks Top-10, Torrent Catalogs,
+        // Streaming Catalogs, ...) never declare a 'stream' resource — their
+        // /stream/... endpoints 404 and flooded the logs on every search.
+        if (!isStreamCapableAddon(addon.resources)) {
             return [];
         }
         const baseUrl = addon.baseUrl;

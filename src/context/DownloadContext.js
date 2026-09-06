@@ -9,7 +9,9 @@ import { getFilenameFromUrl } from '../utils/formatters';
 import { DEFAULT_ADDONS, fetchAddonManifest, getInbuiltAddons } from '../utils/addons';
 import { validateStreamUrl } from '../utils/urlValidator';
 import { logError, logWarning } from '../utils/logger';
+import { cleanupStaleStorageKeys } from '../utils/storageMaintenance';
 import { extensionManager } from '../utils/ExtensionManager';
+import { updateProvidersService } from '../utils/UpdateProviders';
 
 const DownloadContext = createContext();
 
@@ -437,12 +439,19 @@ export const DownloadProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
+    // Free pages held by dead pre-migration keys so AsyncStorage writes
+    // cannot fail with SQLITE_FULL (logging/downloads persistence depend on it).
+    cleanupStaleStorageKeys().catch(() => {});
     loadData();
+    // Vega parity (App.tsx): check the provider repo for updated modules
+    // immediately at startup and every 6 hours while the app is alive.
+    updateProvidersService.startAutomaticUpdateCheck();
     const unsub = extensionManager.onProvidersUpdated((updated) => {
       setProviders([...updated]);
     });
     return () => {
       if (typeof unsub === 'function') unsub();
+      updateProvidersService.stopAutomaticUpdateCheck();
     };
   }, []);
 
@@ -623,20 +632,26 @@ export const DownloadProvider = ({ children }) => {
           // background so it doesn't block the app start-up.
           const savedUrls = new Set(userAddons.map(a => a.url).filter(Boolean));
           const missingDefaults = DEFAULT_ADDONS.filter(url => !savedUrls.has(url));
+          // Stored manifests pre-dating the `resources` field lack the
+          // capability data used to skip catalog-only addons during stream
+          // queries — refresh them once so it lands in storage too.
+          const legacyUrls = userAddons
+            .filter(a => a.url && !Array.isArray(a.resources))
+            .map(a => a.url);
 
-          if (missingDefaults.length > 0) {
+          if (missingDefaults.length > 0 || legacyUrls.length > 0) {
             // Fire-and-forget: update state and storage when manifests arrive.
             // Re-read AsyncStorage before saving to avoid overwriting addons that
             // were added after app startup (stale-closure bug fix).
             (async () => {
               try {
-                const settled = await Promise.allSettled(missingDefaults.map(fetchAddonManifest));
-                const freshDefaults = settled
+                const urlsToFetch = [...new Set([...missingDefaults, ...legacyUrls])];
+                const settled = await Promise.allSettled(urlsToFetch.map((url) => fetchAddonManifest(url)));
+                const freshManifests = settled
                   .filter(res => res.status === 'fulfilled' && res.value)
-                  .map(res => res.value)
-                  .filter(a => !savedUrls.has(a.url));
+                  .map(res => res.value);
 
-                if (freshDefaults.length > 0) {
+                if (freshManifests.length > 0) {
                   // Re-read latest saved addons to safely merge (avoids overwriting
                   // any addons the user installed while manifests were loading).
                   let latestSaved = userAddons;
@@ -648,10 +663,12 @@ export const DownloadProvider = ({ children }) => {
                     }
                   } catch (_) { }
 
-                  const freshUrls = new Set(freshDefaults.map(a => a.url));
+                  const freshByUrl = new Map(freshManifests.map(a => [a.url, a]));
                   const combined = [
-                    ...latestSaved.filter(a => !freshUrls.has(a.url)), // keep user addons not being refreshed
-                    ...freshDefaults,
+                    // Upgrade stored entries in place (resources refresh)…
+                    ...latestSaved.map(a => freshByUrl.get(a.url) || a),
+                    // …and add default manifests that were missing entirely.
+                    ...freshManifests.filter(a => !latestSaved.some(s => s.url === a.url)),
                   ];
                   const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
                   const finalAddons = [...combined, ...freshInbuilt.filter(i => !combined.some(c => c.id === i.id))];
@@ -731,7 +748,7 @@ export const DownloadProvider = ({ children }) => {
     setAddons(inbuilt);
 
     // Fetch manifests in the background â€” update state progressively as each arrives
-    const manifestSettled = await Promise.allSettled(DEFAULT_ADDONS.map(fetchAddonManifest));
+    const manifestSettled = await Promise.allSettled(DEFAULT_ADDONS.map((url) => fetchAddonManifest(url)));
     const list = manifestSettled
       .filter(res => res.status === 'fulfilled' && res.value)
       .map(res => res.value);
@@ -832,7 +849,7 @@ export const DownloadProvider = ({ children }) => {
       .filter(r => r.status === 'fulfilled' && r.value)
       .map(r => r.value);
 
-    const settled = await Promise.allSettled(DEFAULT_ADDONS.map(fetchAddonManifest));
+    const settled = await Promise.allSettled(DEFAULT_ADDONS.map((url) => fetchAddonManifest(url)));
     const freshDefaults = settled
       .filter(res => res.status === 'fulfilled' && res.value)
       .map(res => res.value);
@@ -1132,6 +1149,10 @@ export const DownloadProvider = ({ children }) => {
           const filename = filenameFromContentDisposition(disposition) || getFilenameFromUrl(normalizedUrl);
           probeResult = { resolvedUrl: sanitizeStremioDownloadUrl(resp.url || normalizedUrl), totalSize, filename, ok: true };
         }
+        // Only headers were needed. Without an explicit cancel, RN's NetworkingModule
+        // keeps buffering the (multi-GB) response body into the Java heap until OOM.
+        try { resp?.body?.cancel?.(); } catch (_) { }
+        try { controller?.abort(); } catch (_) { }
       } catch (e) {
         console.warn('Direct fetch fallback failed for', normalizedUrl, e?.message || e);
       }
@@ -1206,6 +1227,8 @@ export const DownloadProvider = ({ children }) => {
             const tid = setTimeout(() => { try { controller?.abort(); } catch (_) { } }, 8000);
             const resp = await fetch(apiUrl, { method: 'GET', signal: controller?.signal });
             clearTimeout(tid);
+            // Body not needed — release the request immediately
+            try { controller?.abort(); } catch (_) { }
             if (resp && resp.status === 200) return true;
           } catch (_) { }
         }
@@ -1663,6 +1686,10 @@ export const DownloadProvider = ({ children }) => {
         if (headResp.url && headResp.url !== finalUrl) {
           finalUrl = headResp.url;
         }
+        // Only the final URL is needed — servers that ignore the Range header would
+        // otherwise stream the whole file into the Java heap until OOM.
+        try { headResp?.body?.cancel?.(); } catch (_) { }
+        try { controller?.abort(); } catch (_) { }
       } catch (_) {
         // Couldn't follow redirects â€” try with the original URL anyway
       }

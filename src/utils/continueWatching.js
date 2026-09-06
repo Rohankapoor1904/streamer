@@ -63,20 +63,31 @@ export const getSavedProgress = async ({ id, season, episode, url, title } = {})
       if (epMatch) return epMatch;
     }
 
-    // 3. Fallback matching by URL
+    // 3. Content match by MEDIA title (cross-stream resume). The same
+    // movie/episode can be played from any provider stream — stream URLs and
+    // even content ids (tt-id vs tmdb-id) differ between plays, so the
+    // stable media title is the content key. Episodes additionally require
+    // the same season + episode; movies must not match series entries.
+    if (title) {
+      const contentTitle = String(title).toLowerCase().trim();
+      if (contentTitle) {
+        const contentMatch = list.find((x) => {
+          if (!x) return false;
+          const entryTitle = String(x.mediaTitle || x.title || '').toLowerCase().trim();
+          if (!entryTitle || entryTitle !== contentTitle) return false;
+          if (season !== undefined && season !== null && episode !== undefined && episode !== null) {
+            return Number(x.season) === Number(season) && Number(x.episode) === Number(episode);
+          }
+          return x.season === undefined || x.season === null;
+        });
+        if (contentMatch) return contentMatch;
+      }
+    }
+
+    // 4. Fallback matching by URL
     if (url) {
       const urlMatch = list.find((x) => x && x.url === url);
       if (urlMatch) return urlMatch;
-    }
-
-    // 4. Fallback matching by clean movie title (only when not a series episode)
-    if (title && (season === undefined || episode === undefined)) {
-      const titleLower = String(title).toLowerCase().trim();
-      const titleMatch = list.find((x) => {
-        if (!x || x.season !== undefined || x.episode !== undefined) return false;
-        return (x.title || '').toLowerCase().trim() === titleLower;
-      });
-      if (titleMatch) return titleMatch;
     }
 
     return null;

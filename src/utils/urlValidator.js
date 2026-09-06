@@ -142,11 +142,11 @@ export const validateStreamUrl = (url, options = {}) => {
       return { valid: false, error: 'Private IP addresses not allowed', sanitizedUrl: null };
     }
     
-    // Check domain whitelist (for non-localhost)
+    // Check domain whitelist (informational only — domains are allowed even
+    // when unlisted, so this must NOT warn on every stream validation).
     if (!isLocalhost(parsedUrl.hostname) && !isDomainAllowed(parsedUrl.hostname)) {
-      // For development, log warning but allow
-      console.warn(`[URLValidator] Domain not in whitelist: ${parsedUrl.hostname}`);
-      // In production, you might want to block this:
+      // Intentionally unlisted domains (e.g. vidsrc mirrors) are allowed.
+      // In production you might want to block this:
       // return { valid: false, error: 'Domain not in whitelist', sanitizedUrl: null };
     }
     

@@ -1,12 +1,38 @@
 import axios from 'axios';
+import { NativeModules } from 'react-native';
 import { COMMON_HEADERS } from '../../utils/wafResolver';
 import { getCookieHeader, setCookieString } from '../../utils/cookieManager';
 import { bytesToBase64, base64ToBytes } from './base64';
 import { providerRateLimiter } from './rateLimiter';
-import { MAX_RESPONSE_BYTES } from './protocol';
+import { PROVIDER_FETCH_MAX_BYTES } from './protocol';
 import { isPrivateHostname, validateProviderUrl } from './urlGuard';
 
 const REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * Vega parity: provider fetches route through the native OkHttp bridge when
+ * available. RN's XHR layer cannot send raw byte bodies — provider modules'
+ * multipart FormData POSTs (drive-leecher flows like UHDMovies modExtractor)
+ * arrive corrupted through axios and the leecher replies HTTP 400. The
+ * native module sends bodyBase64 byte-perfect (see ProviderHttpModule.kt).
+ */
+const getNativeProviderHttp = () => {
+    try {
+        return NativeModules?.ProviderHttpModule?.fetch ? NativeModules.ProviderHttpModule : null;
+    } catch (_) {
+        return null;
+    }
+};
+
+const flattenHeaderPairs = (pairs) => {
+    const entries = [];
+    for (const pair of (pairs || [])) {
+        if (Array.isArray(pair) && pair.length >= 2 && pair[0] != null) {
+            entries.push([String(pair[0]), String(pair[1])]);
+        }
+    }
+    return entries;
+};
 
 /** `Set-Cookie` is response-only. `Cookie` remains allowed for provider WAF flows. */
 const BLOCKED_REQUEST_HEADERS = new Set(['set-cookie', 'set-cookie2']);
@@ -127,6 +153,51 @@ export const providerFetch = async (rawUrl, request) => {
       }
     }
 
+    // Abort the request the moment it exceeds the size cap — checking only the
+    // finished body would still have buffered the whole (possibly multi-GB)
+    // response into the Java heap before the check could run.
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let abortedForSize = false;
+
+    // Preferred transport: native OkHttp bridge (binary-safe bodies, Vega
+    // parity). Falls back to axios when the native module is unavailable
+    // (e.g. iOS, tests).
+    const nativeHttp = getNativeProviderHttp();
+    if (nativeHttp) {
+      const options = {
+        method: (request?.method || 'GET').toUpperCase(),
+        headers: Object.entries(headers),
+        redirect: request?.redirect === 'manual' ? 'manual' : 'follow',
+        timeoutMs: REQUEST_TIMEOUT_MS,
+      };
+      if (body.kind === 'base64') {
+        options.bodyBase64 = body.value;
+        if (body.contentType) options.contentType = body.contentType;
+      } else if (body.kind === 'text') {
+        options.bodyText = body.value;
+      }
+
+      const res = await nativeHttp.fetch(url.toString(), options);
+      const nativeFinalUrl = res.url || url.toString();
+      try {
+        const resolved = new URL(nativeFinalUrl);
+        if (isPrivateHostname(resolved.hostname)) {
+          throw new Error('Provider request redirected to a blocked host');
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('blocked host')) {
+          throw error;
+        }
+      }
+      return {
+        status: res.status,
+        statusText: res.statusText ?? '',
+        url: nativeFinalUrl,
+        headers: flattenHeaderPairs(res.headers),
+        bodyBase64: res.bodyBase64 ?? '',
+      };
+    }
+
     const config = {
       url: url.toString(),
       method: (request?.method || 'GET').toUpperCase(),
@@ -135,12 +206,29 @@ export const providerFetch = async (rawUrl, request) => {
       responseType: 'arraybuffer',
       timeout: REQUEST_TIMEOUT_MS,
       maxRedirects: request?.redirect === 'manual' ? 0 : 5,
+      signal: controller?.signal,
+      onDownloadProgress: (event) => {
+        if (Number(event?.loaded || 0) > PROVIDER_FETCH_MAX_BYTES) {
+          abortedForSize = true;
+          try {
+            controller?.abort();
+          } catch (_) { }
+        }
+      },
       // Providers inspect non-2xx responses (WAF detection), so never throw.
       validateStatus: () => true,
       transformResponse: [],
     };
 
-    const response = await axios.request(config);
+    let response;
+    try {
+      response = await axios.request(config);
+    } catch (error) {
+      if (abortedForSize) {
+        throw new Error('Provider response is too large');
+      }
+      throw error;
+    }
 
     const finalUrl =
       (response.request?.responseURL) || url.toString();
@@ -156,7 +244,9 @@ export const providerFetch = async (rawUrl, request) => {
     }
 
     const bytes = toBytes(response.data);
-    if (bytes.byteLength > MAX_RESPONSE_BYTES) {
+    // Backstop for engines that never fire progress events: the download cap
+    // is the primary guard, this only catches already-buffered overflow.
+    if (bytes.byteLength > PROVIDER_FETCH_MAX_BYTES) {
       throw new Error('Provider response is too large');
     }
 

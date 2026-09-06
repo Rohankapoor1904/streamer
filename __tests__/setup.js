@@ -70,6 +70,9 @@ jest.mock('expo-file-system/legacy', () => ({
   getInfoAsync: jest.fn(),
   documentDirectory: '/mock/documents/',
   cacheDirectory: '/mock/cache/',
+  EncodingType: { UTF8: 'utf8', BASE64: 'base64' },
+  readAsStringAsync: jest.fn(() => Promise.resolve('')),
+  writeAsStringAsync: jest.fn(() => Promise.resolve()),
   readDirectoryAsync: jest.fn(() => Promise.resolve([])),
   deleteAsync: jest.fn(() => Promise.resolve()),
   makeDirectoryAsync: jest.fn(() => Promise.resolve()),
@@ -122,12 +125,25 @@ jest.mock('@shopify/flash-list', () => {
   };
 });
 
+// Mock nodejs-mobile (used by the torrent gateway)
 jest.mock('nodejs-mobile-react-native', () => ({
   start: jest.fn(),
   channel: {
     addListener: jest.fn(() => ({ remove: jest.fn() })),
     send: jest.fn(),
   },
+}));
+
+// Mock notifee (provider update notifications)
+jest.mock('@notifee/react-native', () => ({
+  __esModule: true,
+  default: {
+    createChannel: jest.fn(() => Promise.resolve()),
+    displayNotification: jest.fn(() => Promise.resolve()),
+    cancelNotification: jest.fn(() => Promise.resolve()),
+    requestPermission: jest.fn(() => Promise.resolve()),
+  },
+  AndroidImportance: { DEFAULT: 3 },
 }));
 
 // Mock React Navigation

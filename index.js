@@ -1,5 +1,12 @@
 import { registerRootComponent } from 'expo';
 
 import App from './App';
+import { installGlobalErrorCapture } from './src/utils/errorCapture';
+
+// Route fatal JS errors, console.error/warn and unhandled rejections into the
+// persistent error log (Settings → Developer Tools → View Error Logs) so
+// crashes are diagnosable from inside the app. Native (Java) crashes are
+// captured separately by MainApplication's Kotlin handler.
+installGlobalErrorCapture();
 
 registerRootComponent(App);

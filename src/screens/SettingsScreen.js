@@ -6,7 +6,7 @@ import { useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
-import { getAllLogs, exportLogsAsText, clearLogs } from '../utils/logger';
+import ErrorLogsModal from '../components/ErrorLogsModal';
 import { clearContinueList } from '../utils/continueWatching';
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -69,6 +69,7 @@ export default function SettingsScreen() {
   const navigation = useNavigation();
   const [cacheSize, setCacheSize] = useState(null);
   const [showLangModal, setShowLangModal] = useState(false);
+  const [logsModalVisible, setLogsModalVisible] = useState(false);
 
   const [gatewayInfo, setGatewayInfo] = useState({
     status: 'checking',
@@ -538,34 +539,7 @@ export default function SettingsScreen() {
             <View style={[styles.row, { borderBottomWidth: 0, paddingVertical: 0, marginTop: 8 }]}>
               <TouchableOpacity
                 style={[styles.linkRow, { paddingVertical: 12 }]}
-                onPress={async () => {
-                  try {
-                    const logs = await getAllLogs();
-                    if (logs.length === 0) {
-                      Alert.alert('No Logs', 'No error logs found.');
-                      return;
-                    }
-
-                    const logText = await exportLogsAsText();
-                    Alert.alert(
-                      'Error Logs',
-                      `Found ${logs.length} log entries.\n\nRecent logs:\n${logText.substring(0, 500)}${logText.length > 500 ? '...' : ''}`,
-                      [
-                        { text: 'Close', style: 'cancel' },
-                        {
-                          text: 'Clear Logs',
-                          style: 'destructive',
-                          onPress: async () => {
-                            await clearLogs();
-                            Alert.alert('Success', 'All logs cleared.');
-                          },
-                        },
-                      ]
-                    );
-                  } catch (error) {
-                    Alert.alert('Error', 'Failed to load logs.');
-                  }
-                }}
+                onPress={() => setLogsModalVisible(true)}
               >
                 <Ionicons name="document-text-outline" size={18} color={theme.colors.primary} />
                 <Text style={[styles.linkText, { color: theme.colors.primary }]}>View Error Logs</Text>
@@ -699,6 +673,12 @@ export default function SettingsScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Error Logs Viewer */}
+      <ErrorLogsModal
+        visible={logsModalVisible}
+        onClose={() => setLogsModalVisible(false)}
+      />
     </SafeAreaView>
   );
 }

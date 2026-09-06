@@ -27,6 +27,14 @@ const PHASE1_POSTS_TIMEOUT_MS = 25000;
 // then failing with "Rate limit wait exceeded".
 const PHASE1_CONCURRENCY = 10;
 
+// Providers whose stream modules decode `link` with JSON.parse (module-side
+// decodeLink/encodeLink contract — the meta module returns JSON-encoded
+// linkList entries). Feeding them the raw post-URL fallback crashes with
+// "Unexpected token 'h', \"https://of\"... is not valid JSON". Most other
+// providers accept the plain post URL directly. Keys are lowercase because
+// lookups compare against the lowercased provider value.
+const ENCODED_LINK_STREAM_PROVIDERS = new Set(['movieboxweb']);
+
 export const PROVIDER_URL_KEY_ALIASES = {
   mod: 'Moviesmod',
   moviesmod: 'Moviesmod',
@@ -103,6 +111,16 @@ const resolveProviderBaseUrl = (providerValue, urlsJson, domains, fallbacks = nu
   };
 
   return readFrom(urlsJson) || readFrom(domains) || readFrom(fallbacks) || '';
+};
+
+// Opaque, encoded link params produced by provider modules (e.g. movieBoxWeb
+// meta encodes {subject, resource} with JSON.stringify). They are NOT
+// relative URLs — prepending the provider base URL corrupts them into
+// `https://site/{"subject"...}`, which then crashes the stream module's
+// JSON.parse with "Unexpected token 'h', \"https://of\"... is not valid JSON".
+const isOpaqueEncodedLink = (link) => {
+  const trimmed = String(link || '').trim();
+  return trimmed.startsWith('{') || trimmed.startsWith('[');
 };
 
 // Timeout wrapper that cancels the underlying work when the deadline hits.
@@ -786,6 +804,30 @@ export class ExtensionManager {
     this._notifyProvidersUpdated();
   }
 
+  /**
+   * Vega reference (UpdateProviders service): download the updated module
+   * code FIRST and only then advance the installed record, so a failed
+   * update keeps the previous code + version serving instead of leaving the
+   * provider pointing at code that no longer matches its manifest version.
+   * Throws on failure; resolves true when the record was updated.
+   */
+  async updateProvider(provider) {
+    if (!provider || !provider.value) return false;
+    const src = provider.source?.url || this.activeSource.url;
+    const author = provider.source?.author || this.activeSource.author;
+    await this.downloadProviderModules(src, author, provider.value, provider.version);
+
+    const existingIndex = this.installedProviders.findIndex(p => p.value === provider.value);
+    if (existingIndex >= 0) {
+      this.installedProviders[existingIndex] = { ...this.installedProviders[existingIndex], ...provider, installed: true };
+    } else {
+      this.installedProviders.push({ ...provider, installed: true });
+    }
+    await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
+    this._notifyProvidersUpdated();
+    return true;
+  }
+
   async syncManifestProviders(force = false) {
     return this.fetchManifest(force);
   }
@@ -808,6 +850,10 @@ export class ExtensionManager {
         }));
         this.installedProviders = providers;
         await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
+        // Vega reference: the repo manifest carries per-provider versions.
+        // Evict cached module bundles that no longer match so provider code
+        // stays fresh (providers rotate their site handling constantly).
+        await this.evictStaleModuleCaches();
         this._notifyProvidersUpdated();
         return providers;
       }
@@ -846,32 +892,115 @@ export class ExtensionManager {
       throw new Error(`Missing required modules for provider: ${providerValue}`);
     }
 
-    this.cachedModules.set(providerValue, modules);
-    await AsyncStorage.setItem(`${PROVIDER_MODULES_PREFIX}${providerValue}`, JSON.stringify(modules));
-    return modules;
+    // Vega reference: store the manifest version + timestamp alongside the
+    // module code so the cache can detect stale provider code and refresh
+    // itself when the upstream repo bumps a provider's version.
+    const moduleBundle = {
+      ...modules,
+      version,
+      cachedAt: Date.now(),
+    };
+    this.cachedModules.set(providerValue, moduleBundle);
+    await AsyncStorage.setItem(`${PROVIDER_MODULES_PREFIX}${providerValue}`, JSON.stringify(moduleBundle));
+    return moduleBundle;
+  }
+
+  /**
+   * A cached module bundle is fresh when the caller has no version
+   * expectation, or when its version matches the repo manifest version.
+   * Legacy bundles stored before versioning have no `version` field and are
+   * treated as stale so the cache self-heals with fresh provider code.
+   */
+  isModuleBundleFresh(moduleBundle, expectedVersion) {
+    if (!expectedVersion) return true;
+    return Boolean(moduleBundle?.version) && moduleBundle.version === expectedVersion;
+  }
+
+  /**
+   * Drop IN-MEMORY module bundles whose version no longer matches the repo
+   * manifest (called after a manifest refresh). AsyncStorage copies are
+   * intentionally preserved — they keep serving as fallback while the fresh
+   * bundle re-downloads (see _refreshProviderModulesInBackground).
+   */
+  async evictStaleModuleCaches() {
+    try {
+      const versionByValue = new Map(
+        (this.installedProviders || [])
+          .filter(p => p?.value)
+          .map(p => [p.value, p.version]),
+      );
+
+      for (const [providerValue, bundle] of [...this.cachedModules.entries()]) {
+        const expected = versionByValue.get(providerValue);
+        if (expected && !this.isModuleBundleFresh(bundle, expected)) {
+          this.cachedModules.delete(providerValue);
+          console.log(`[ExtensionManager] Refreshing provider modules for ${providerValue} (repo version changed)`);
+        }
+      }
+    } catch (_) { /* maintenance is best-effort */ }
+  }
+
+  /**
+   * Vega parity: when a version mismatch is detected, the previously working
+   * module bundle keeps serving while the updated code re-downloads in the
+   * background. Deleting the only working copy up front turned every
+   * upstream dist gap (e.g. moviesApi posts.js 404) into a permanently dead
+   * provider; with this flow a failed re-download just leaves the stale code
+   * in place.
+   */
+  _refreshProviderModulesInBackground(providerValue, expectedVersion) {
+    if (!expectedVersion) return null;
+    this._refreshingModules = this._refreshingModules || new Set();
+    if (this._refreshingModules.has(providerValue)) return null;
+    this._refreshingModules.add(providerValue);
+    const src = this.activeSource?.url || DEFAULT_SOURCE.url;
+    const author = this.activeSource?.author || DEFAULT_SOURCE.author;
+    return this.downloadProviderModules(src, author, providerValue, expectedVersion)
+      .catch((err) => {
+        console.warn(`[ExtensionManager] Background module refresh failed for ${providerValue}, keeping previous code:`, err?.message || err);
+      })
+      .finally(() => this._refreshingModules.delete(providerValue));
   }
 
   async getProviderModules(providerValue) {
-    if (this.cachedModules.has(providerValue)) {
-      return this.cachedModules.get(providerValue);
+    const expectedVersion = this.installedProviders?.find(p => p?.value === providerValue)?.version || null;
+
+    const memoryCached = this.cachedModules.get(providerValue);
+    if (memoryCached?.posts && memoryCached?.stream) {
+      if (this.isModuleBundleFresh(memoryCached, expectedVersion)) {
+        return memoryCached;
+      }
+      this._refreshProviderModulesInBackground(providerValue, expectedVersion);
+      return memoryCached;
     }
 
+    let storedBundle = null;
     try {
       const stored = await AsyncStorage.getItem(`${PROVIDER_MODULES_PREFIX}${providerValue}`);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed?.posts && parsed?.stream) {
-          this.cachedModules.set(providerValue, parsed);
-          return parsed;
+          storedBundle = parsed;
         }
       }
     } catch (_) {}
+
+    if (storedBundle) {
+      // Keep the AsyncStorage copy: on a version mismatch it now acts as the
+      // fallback while the fresh bundle downloads in the background.
+      this.cachedModules.set(providerValue, storedBundle);
+      if (this.isModuleBundleFresh(storedBundle, expectedVersion)) {
+        return storedBundle;
+      }
+      this._refreshProviderModulesInBackground(providerValue, expectedVersion);
+      return storedBundle;
+    }
 
     // Download on-demand from active source
     try {
       const src = this.activeSource?.url || DEFAULT_SOURCE.url;
       const author = this.activeSource?.author || DEFAULT_SOURCE.author;
-      return await this.downloadProviderModules(src, author, providerValue);
+      return await this.downloadProviderModules(src, author, providerValue, expectedVersion || '1.0.0');
     } catch (err) {
       console.warn(`[ExtensionManager] Failed to get modules for ${providerValue}:`, err?.message || err);
       return null;
@@ -1043,7 +1172,8 @@ export class ExtensionManager {
       }
 
       let postLink = bestPost.link || bestPost.url || '';
-      if (postLink && !postLink.startsWith('http://') && !postLink.startsWith('https://') && providerBaseUrl) {
+      if (postLink && !isOpaqueEncodedLink(postLink) &&
+          !postLink.startsWith('http://') && !postLink.startsWith('https://') && providerBaseUrl) {
         postLink = `${providerBaseUrl.replace(/\/+$/, '')}/${postLink.replace(/^\/+/, '')}`;
       }
 
@@ -1137,7 +1267,8 @@ export class ExtensionManager {
           absolutePostLink = match.postLink;
         }
       }
-      if (absolutePostLink && !absolutePostLink.startsWith('http://') && !absolutePostLink.startsWith('https://') && providerBaseUrl) {
+      if (absolutePostLink && !isOpaqueEncodedLink(absolutePostLink) &&
+          !absolutePostLink.startsWith('http://') && !absolutePostLink.startsWith('https://') && providerBaseUrl) {
         absolutePostLink = `${providerBaseUrl.replace(/\/+$/, '')}/${absolutePostLink.replace(/^\/+/, '')}`;
       }
 
@@ -1146,7 +1277,8 @@ export class ExtensionManager {
       const addTarget = (t) => {
         if (t?.link && typeof t.link === 'string') {
           let trimmed = t.link.trim();
-          if (trimmed && !trimmed.startsWith('http://') && !trimmed.startsWith('https://') && providerBaseUrl) {
+          if (trimmed && !isOpaqueEncodedLink(trimmed) &&
+              !trimmed.startsWith('http://') && !trimmed.startsWith('https://') && providerBaseUrl) {
             trimmed = `${providerBaseUrl.replace(/\/+$/, '')}/${trimmed.replace(/^\/+/, '')}`;
           }
           if (trimmed && !seenTargetLinks.has(trimmed)) {
@@ -1301,8 +1433,12 @@ export class ExtensionManager {
           console.warn(`[ExtensionManager] ${provider.display_name} getMeta warning:`, metaErr?.message || metaErr);
         }
 
-        // Fallback: add postLink itself if no linkList targets were extracted
-        if (streamTargets.length === 0 && absolutePostLink) {
+        // Fallback: add postLink itself if no linkList targets were extracted.
+        // Skipped for providers whose stream modules JSON.parse the link
+        // (encoded-link contract) — a raw post URL there guarantees the
+        // "Unexpected token 'h', \"https://of\"..." failure seen for
+        // MovieBox Web.
+        if (streamTargets.length === 0 && absolutePostLink && !ENCODED_LINK_STREAM_PROVIDERS.has(pVal)) {
           const postDetails = parsePostTitleDetails(meta?.postTitle || metaName);
           addTarget({
             link: absolutePostLink,
@@ -1313,8 +1449,12 @@ export class ExtensionManager {
         }
       }
 
-      // 2. Resolve stream links in parallel via ProviderManager.getStream
-      const activeTargets = streamTargets.slice(0, 20);
+      // 2. Resolve stream links in parallel via ProviderManager.getStream.
+      // Capped at 10 targets: each target costs 1-3 provider page fetches
+      // (several MB each on leech-heavy sites) and Phase-2 runs for EVERY
+      // matched provider at once — 20 targets/provider made a single search
+      // pull hundreds of MB (user-reported 50Mbps bursts).
+      const activeTargets = streamTargets.slice(0, 10);
       const TARGET_CONCURRENCY = 5;
       const targetExecuting = new Set();
       const resolvedStreams = [];

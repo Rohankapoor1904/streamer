@@ -19,6 +19,9 @@ allprojects {
     mavenCentral()
     maven { url 'https://www.jitpack.io' }
     maven { url 'https://homeless-pets-foundation.github.io/ffmpeg-kit-maven' }
+    // notifee ships its core AAR (app.notifee:core) as a local maven repo
+    // inside the npm package; the historical app.notifee.app host is dead.
+    maven { url "$rootDir/../node_modules/@notifee/react-native/android/libs" }
   }
   // Pin Kotlin RUNTIME libraries to 2.0.21 so the reflection internals used by
   // expo-modules-core 3.x AARs stay ABI-compatible at *runtime*.
