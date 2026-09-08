@@ -1635,6 +1635,22 @@ export default function PlayerScreen() {
         };
     }, [safeUrl, showInitialLoad, isBuffering]);
 
+    // True once VLC's live playback position has reached the resume target (when
+    // one exists). Until this is true the initial overlay must keep covering the
+    // screen — dismissing earlier exposes the raw black surface, then the visible
+    // timeline snap to the resume point, and only then the first decoded frame.
+    // Uses refs (not state) so it can be read synchronously inside VLC callbacks.
+    const hasLandedAtResumeTarget = useCallback(() => {
+        const targetPos = startTime && Number.isFinite(Number(startTime)) && Number(startTime) > 0
+            ? Number(startTime)
+            : (savedPositionRef.current || savedPosition);
+        // No resume seek pending/issued — nothing to wait for.
+        if (!initialSeekDoneRef.current || targetPos <= 10) return true;
+        const livePos = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0);
+        // Tolerate a small keyframe gap below the exact seek target.
+        return livePos >= targetPos - 5;
+    }, [startTime, savedPosition]);
+
     // Shared helper: trigger the initial overlay dismiss sequence.
     // Called from onVlcProgress, onVlcBuffer (rate=100), onVlcLoad, or the
     // wall-clock fallback timer. Idempotent — safe to call multiple times.
@@ -1709,12 +1725,15 @@ export default function PlayerScreen() {
         if (!overlayDismissedRef.current) {
             setIsBuffering(true);
             // Start a wall-clock fallback from the moment metadata loads.
-            // VLC's audio decoder often starts outputting frames before the first
-            // onProgress fires. This ensures the overlay clears within 2s of
-            // metadata arrival even if onProgress is delayed.
+            // This is only a last-resort guard against a permanently stuck
+            // overlay (e.g. a VLC build that never fires onBuffering or a
+            // usable onProgress). Dismissing just 2s after metadata used to
+            // reveal a blank player while VLC was still buffering/seeking to
+            // the resume point — the overlay must stay until frames actually
+            // render, which is handled by the gated dismiss paths above.
             if (!overlayFallbackTimerRef.current) {
                 // TV hardware decoders and slower networks need more time.
-                const loadFallbackMs = Platform.isTV ? 8000 : 2000;
+                const loadFallbackMs = Platform.isTV ? 12000 : 9000;
                 overlayFallbackTimerRef.current = setTimeout(() => {
                     dismissInitialOverlay();
                 }, loadFallbackMs);
@@ -1820,7 +1839,7 @@ export default function PlayerScreen() {
             // (The dismiss itself is gated on MIN_OVERLAY_DISPLAY_MS.)
             if (progressTicksRef.current === 1 && !overlayFallbackTimerRef.current) {
                 // TV needs more time for the first decoded frame after data arrives.
-                const progressFallbackMs = Platform.isTV ? 10000 : 2500;
+                const progressFallbackMs = Platform.isTV ? 12000 : 8000;
                 overlayFallbackTimerRef.current = setTimeout(() => {
                     dismissInitialOverlay();
                 }, progressFallbackMs);
@@ -1828,7 +1847,10 @@ export default function PlayerScreen() {
             // Dismiss only when playback time is genuinely advancing. Progress
             // ticks alone prove nothing — VLC emits them while ct is still 0,
             // which used to cut the intro logo after a single ~0.3s tick.
-            if (ct > 0) {
+            // Also wait until VLC has landed on the resume seek target: dismissing
+            // before that shows the raw black surface and the visible timeline
+            // jump to the saved position instead of an already-running movie.
+            if (ct > 0 && !isSeekingRef.current && hasLandedAtResumeTarget()) {
                 dismissInitialOverlay();
             }
         } else if (ct > lastProgressTimeRef.current + 0.05) {
@@ -1893,7 +1915,7 @@ export default function PlayerScreen() {
                 });
             }, 0);
         }
-    }, [routeId, safeUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay]);
+    }, [routeId, safeUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay, hasLandedAtResumeTarget]);
 
     const onVlcBuffer = useCallback((data) => {
         // VLC sends { bufferRate: float(0-100) } â€” NOT an isBuffering bool.
@@ -1922,16 +1944,20 @@ export default function PlayerScreen() {
 
         // Buffer full (rate >= 100): VLC's decoder is about to start (or has
         // already started) outputting audio/video frames. Dismiss the overlay
-        // NOW â€” waiting for onProgress creates a gap where audio plays but the
-        // loading screen is still visible.
+        // NOW — waiting for onProgress creates a gap where audio plays but the
+        // loading screen is still visible. On resumed sessions though, the
+        // buffer fills at position 0 first; wait until VLC has landed on the
+        // resume seek target so the jump to the saved position stays hidden.
         if (!buffering) {
-            dismissInitialOverlay();
+            if (hasLandedAtResumeTarget()) {
+                dismissInitialOverlay();
+            }
             return;
         }
 
         // Still in initial load phase with buffer not full â€” keep spinner.
         setIsBuffering(true);
-    }, [cancelErrorDebounce, dismissInitialOverlay]);
+    }, [cancelErrorDebounce, dismissInitialOverlay, hasLandedAtResumeTarget]);
 
     const onVlcError = useCallback(() => {
         // Detect if this is a local gateway URL (127.0.0.1:3045).
@@ -2769,19 +2795,6 @@ export default function PlayerScreen() {
         });
     }, [nextEpisodeObj, currentEpisode, resetInitialLoadState, route.params?.targetProvider, meta, id, navigation]);
 
-    const subtitleText = (() => {
-        if (torrentStats) {
-            const speed = formatBytes(torrentStats.downloadSpeed) + '/s';
-            const peers = torrentStats.numPeers;
-            return `Buffering... (${speed}, ${peers} peer${peers !== 1 ? 's' : ''})`;
-        }
-        if (loadProgress > 0) {
-            return 'Buffering...';
-        }
-        return '';
-    })();
-
-
     // No URL guard
     if (!url) {
         return (
@@ -3212,6 +3225,7 @@ export default function PlayerScreen() {
                                     source={{ uri: finalBackground }}
                                     style={StyleSheet.absoluteFillObject}
                                     contentFit="cover"
+                                    cachePolicy="disk"
                                 />
                                 <View style={[
                                     StyleSheet.absoluteFillObject,
@@ -3263,6 +3277,7 @@ export default function PlayerScreen() {
                                         source={{ uri: logoUrl }}
                                         style={{ width: '100%', height: '100%', opacity: 0.22, tintColor: 'rgba(255,255,255,0.7)' }}
                                         contentFit="contain"
+                                        cachePolicy="disk"
                                         onError={() => setLogoError(true)}
                                     />
                                     {/* Filled progress logo: masked with translateX clipping */}
@@ -3298,6 +3313,7 @@ export default function PlayerScreen() {
                                                 source={{ uri: logoUrl }}
                                                 style={{ width: '100%', height: '100%', tintColor: accentColor }}
                                                 contentFit="contain"
+                                                cachePolicy="disk"
                                             />
                                         </Animated.View>
                                     </Animated.View>
@@ -3339,15 +3355,6 @@ export default function PlayerScreen() {
                                 </View>
                             )}
 
-                            {/* Buffering Status/Details */}
-                            <View style={styles.stremioStatusContainer}>
-                                <View style={styles.stremioStatusPill}>
-                                    <View style={[styles.stremioStatusDot, { backgroundColor: accentColor }]} />
-                                    <Text style={styles.stremioStatusText}>
-                                        {subtitleText}
-                                    </Text>
-                                </View>
-                            </View>
                         </Animated.View>
                     </Animated.View>
                 )}
@@ -3880,8 +3887,10 @@ export default function PlayerScreen() {
                                             {epThumb ? (
                                                 <Image
                                                     source={{ uri: epThumb }}
+                                                    recyclingKey={epThumb}
                                                     style={styles.episodeThumb}
                                                     contentFit="cover"
+                                                    cachePolicy="disk"
                                                 />
                                             ) : (
                                                 <View style={styles.episodeThumb}>
@@ -4128,34 +4137,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 4,
-    },
-    stremioStatusContainer: {
-        alignItems: 'center',
-        marginTop: 16,
-        paddingHorizontal: 20,
-    },
-    stremioStatusPill: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        paddingVertical: 7,
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        backgroundColor: 'rgba(255, 255, 255, 0.07)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.12)',
-    },
-    stremioStatusDot: {
-        width: 7,
-        height: 7,
-        borderRadius: 4,
-    },
-    stremioStatusText: {
-        color: 'rgba(255, 255, 255, 0.78)',
-        fontSize: 12.5,
-        fontWeight: '600',
-        letterSpacing: 0.4,
-        textAlign: 'center',
     },
     loadingBackButton: {
         position: 'absolute',

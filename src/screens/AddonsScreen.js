@@ -1,5 +1,19 @@
-import React, { useState, useRef, memo } from 'react';
-import { View, Text, TextInput, StyleSheet, ScrollView, TouchableOpacity, Alert, ActivityIndicator, Linking, KeyboardAvoidingView, Platform, Switch } from 'react-native';
+import React, { useState, useRef, memo, useMemo, useCallback } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  Alert,
+  ActivityIndicator,
+  Linking,
+  KeyboardAvoidingView,
+  Platform,
+  Switch,
+  StatusBar,
+} from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -13,15 +27,16 @@ import EmptyState from '../components/EmptyState';
 
 const AddonLogo = memo(({ uri, isCommunity, theme }) => {
   const [imgError, setImgError] = useState(false);
-  const secureUri = uri && /^http:\/\//i.test(uri) ? uri.replace(/^http:\/\//i, 'https://') : uri;
-  
+  const rawUri = uri && typeof uri === 'string' ? uri : null;
+  const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
+
   if (secureUri && !imgError) {
     return (
       <Image
         source={{ uri: secureUri }}
-        style={{ width: 28, height: 28, borderRadius: 6 }}
+        style={{ width: 32, height: 32, borderRadius: 9 }}
         contentFit="cover"
-        cachePolicy="memory-disk"
+        cachePolicy="disk"
         transition={150}
         onError={() => setImgError(true)}
       />
@@ -30,18 +45,30 @@ const AddonLogo = memo(({ uri, isCommunity, theme }) => {
 
   return (
     <Ionicons
-      name={isCommunity ? "people" : "extension-puzzle"}
+      name={isCommunity ? 'people-outline' : 'extension-puzzle-outline'}
       size={24}
-      color={theme.colors.text}
+      color={theme.colors.primary}
     />
   );
 });
 
 export default function AddonsScreen() {
-  const { settings, addons, addAddon, removeAddon, refreshAddons, providers, installProvider, uninstallProvider, toggleProvider, enableAllProviders, syncProviders } = useDownloads();
-  const { theme: contextTheme, isDark: themeIsDark } = useTheme();
+  const {
+    settings,
+    addons,
+    addAddon,
+    removeAddon,
+    refreshAddons,
+    providers,
+    installProvider,
+    uninstallProvider,
+    toggleProvider,
+    enableAllProviders,
+    syncProviders,
+  } = useDownloads();
+
+  const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
-  const isDark = themeIsDark;
 
   const [newAddonUrl, setNewAddonUrl] = useState('');
   const [activeFilter, setActiveFilter] = useState('All');
@@ -50,7 +77,6 @@ export default function AddonsScreen() {
   const searchInputRef = useRef(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
-  // Track installs per-addon so only the active addon shows a loading spinner
   const [installingUrls, setInstallingUrls] = useState([]);
   const [isInstallingCustom, setIsInstallingCustom] = useState(false);
 
@@ -62,66 +88,66 @@ export default function AddonsScreen() {
 
   const filters = ['All', 'Installed', 'Built-in', 'Community', 'Providers'];
 
-  const loadProviderManifest = async (forceSource = null) => {
+  const loadProviderManifest = useCallback(async (forceSource = null) => {
     setManifestLoading(true);
     try {
       const list = await extensionManager.fetchManifest(forceSource || activeSource);
-      setAvailableProviders(list);
+      setAvailableProviders(list || []);
     } catch (e) {
-      Alert.alert('Fetch Failed', 'Could not load providers manifest. Check the repository URL.');
+      Alert.alert('Fetch Failed', 'Could not load scraper providers manifest. Check repository source.');
     } finally {
       setManifestLoading(false);
     }
-  };
+  }, [activeSource]);
 
   React.useEffect(() => {
-    loadProviderManifest();
-  }, []);
+    void loadProviderManifest();
+  }, [loadProviderManifest]);
 
   React.useEffect(() => {
     if (activeFilter === 'Providers' && availableProviders.length === 0 && !manifestLoading) {
-      loadProviderManifest();
+      void loadProviderManifest();
     }
-  }, [activeFilter]);
+  }, [activeFilter, availableProviders.length, manifestLoading, loadProviderManifest]);
 
   const [communityAddons, setCommunityAddons] = useState([]);
   const [communityLoading, setCommunityLoading] = useState(false);
   const [communityError, setCommunityError] = useState('');
 
   const isInbuiltAddon = (addon) =>
-    (addon.id && typeof addon.id === 'string' && addon.id.startsWith('inapp.')) || !addon.url;
+    Boolean((addon?.id && typeof addon.id === 'string' && addon.id.startsWith('inapp.')) || !addon?.url);
 
-  // Filter addons by active tab
-  const filteredAddons = (addons || []).filter(addon => {
-    if (!addon.name) return false;
-    if (activeFilter === 'Installed') {
-      // User-installed + default manifest addons (have a URL) AND inbuilt ones
-      return !isInbuiltAddon(addon);
-    }
-    if (activeFilter === 'Built-in') {
-      return isInbuiltAddon(addon);
-    }
-    // 'All' shows everything with a name
-    return true;
-  }).filter(addon => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      addon.name?.toLowerCase().includes(q) ||
-      addon.description?.toLowerCase().includes(q)
-    );
-  });
+  // Filter addons by active tab and search query
+  const filteredAddons = useMemo(() => {
+    return (addons || [])
+      .filter((addon) => {
+        if (!addon?.name) return false;
+        if (activeFilter === 'Installed') return !isInbuiltAddon(addon);
+        if (activeFilter === 'Built-in') return isInbuiltAddon(addon);
+        return true;
+      })
+      .filter((addon) => {
+        if (!searchQuery.trim()) return true;
+        const q = searchQuery.toLowerCase();
+        return (
+          addon.name?.toLowerCase().includes(q) ||
+          addon.description?.toLowerCase().includes(q)
+        );
+      });
+  }, [addons, activeFilter, searchQuery]);
 
   // Filter providers for display
-  const filteredProviders = (providers || []).filter(prov => {
-    if (!prov || !prov.display_name) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      prov.display_name.toLowerCase().includes(q) ||
-      (prov.value && prov.value.toLowerCase().includes(q))
-    );
-  });
+  const filteredProviders = useMemo(() => {
+    return (providers || []).filter((prov) => {
+      if (!prov?.display_name) return false;
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        prov.display_name.toLowerCase().includes(q) ||
+        (prov.value && prov.value.toLowerCase().includes(q))
+      );
+    });
+  }, [providers, searchQuery]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -129,234 +155,320 @@ export default function AddonsScreen() {
       const count = await refreshAddons();
       Alert.alert('Refreshed', `${count} addon${count !== 1 ? 's' : ''} updated successfully.`);
     } catch (e) {
-      Alert.alert('Refresh Failed', 'Could not refresh addons. Check your internet connection.');
+      Alert.alert('Refresh Failed', 'Could not refresh addons. Check internet connectivity.');
     } finally {
       setIsRefreshing(false);
     }
   };
 
-  const fetchCommunityAddons = async () => {
+  const fetchCommunityAddons = useCallback(async () => {
     setCommunityLoading(true);
     setCommunityError('');
     try {
-      // Central Stremio Addon collection (public)
-      const res = await fetch('https://api.strem.io/addonscollection.json', { headers: { Accept: 'application/json' } });
+      const res = await fetch('https://api.strem.io/addonscollection.json', {
+        headers: { Accept: 'application/json' },
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
-      // The registry contains groups of addons; flatten to list of manifest URLs and basic metadata
       const list = [];
+
+      const deriveNameFromUrl = (candidateUrl) => {
+        try {
+          const u = new URL(candidateUrl);
+          const segments = (u.pathname || '').split('/').filter(Boolean);
+          for (let i = segments.length - 1; i >= 0; i--) {
+            const seg = segments[i];
+            if (!seg || seg.toLowerCase().includes('manifest')) continue;
+            const clean = seg.replace(/\.json$/i, '').replace(/[-_.]/g, ' ').trim();
+            if (clean.length > 0 && clean.length < 40) {
+              return clean.split(' ').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
+            }
+          }
+          let host = u.hostname.replace(/^[0-9a-f]{6,}-/i, '');
+          const label = host.split('.').filter(Boolean)[0] || host;
+          return label.replace(/[-_.]/g, ' ').replace(/(^|\s)\S/g, (l) => l.toUpperCase());
+        } catch (_) {
+          return 'Community Addon';
+        }
+      };
+
       if (Array.isArray(json)) {
-        json.forEach(entry => {
-          // Entries may include a `transportUrl` (string) or an inline
-          // `manifest` object. Build a consistent representation with:
-          // { url, name, description } where `url` is the installable
-          // manifest URL (string) when available.
+        json.forEach((entry) => {
           if (entry && typeof entry === 'object') {
             const transportUrl = (typeof entry.transportUrl === 'string' && entry.transportUrl) || null;
-            const explicitUrl = (typeof entry.manifest === 'string' && entry.manifest) || (typeof entry.url === 'string' && entry.url) || (typeof entry.manifest_url === 'string' && entry.manifest_url) || (typeof entry.manifestUrl === 'string' && entry.manifestUrl) || null;
+            const explicitUrl =
+              (typeof entry.manifest === 'string' && entry.manifest) ||
+              (typeof entry.url === 'string' && entry.url) ||
+              (typeof entry.manifest_url === 'string' && entry.manifest_url) ||
+              (typeof entry.manifestUrl === 'string' && entry.manifestUrl) ||
+              null;
             const url = transportUrl || explicitUrl || null;
-
-            const manifestObj = (entry.manifest && typeof entry.manifest === 'object') ? entry.manifest : null;
-            const deriveNameFromUrl = (candidateUrl) => {
-              try {
-                const u = new URL(candidateUrl);
-                // Prefer a meaningful path segment if present
-                const segments = (u.pathname || '').split('/').filter(Boolean);
-                for (let i = segments.length - 1; i >= 0; i--) {
-                  const seg = segments[i];
-                  if (!seg) continue;
-                  if (seg.toLowerCase().includes('manifest')) continue;
-                  // strip common file extensions
-                  const clean = seg.replace(/\.json$/i, '').replace(/[-_.]/g, ' ').trim();
-                  if (clean.length > 0 && clean.length < 40) return clean.split(' ').map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
-                }
-
-                // Fallback to hostname; strip long hex prefixes like 8e53c55af949-
-                let host = u.hostname;
-                host = host.replace(/^[0-9a-f]{6,}-/i, '');
-                // take first label (before dot) and humanize
-                const label = host.split('.').filter(Boolean)[0] || host;
-                const human = label.replace(/[-_.]/g, ' ').replace(/(^|\s)\S/g, l => l.toUpperCase());
-                return human;
-              } catch (_) {
-                return 'Community Addon';
-              }
-            };
-
+            const manifestObj = entry.manifest && typeof entry.manifest === 'object' ? entry.manifest : null;
             const name = entry.name || entry.title || (manifestObj && (manifestObj.name || manifestObj.title)) || (url ? deriveNameFromUrl(url) : 'Community Addon');
             const description = entry.description || entry.desc || (manifestObj && manifestObj.description) || '';
-
             list.push({ url, name, description });
           }
         });
       } else if (json && typeof json === 'object') {
-        // some registries return an object keyed by id
-        Object.keys(json).forEach(k => {
+        Object.keys(json).forEach((k) => {
           const entry = json[k];
           if (!entry) return;
           const transportUrl = (typeof entry.transportUrl === 'string' && entry.transportUrl) || null;
-          const explicitUrl = (typeof entry.manifest === 'string' && entry.manifest) || (typeof entry.url === 'string' && entry.url) || (typeof entry.manifest_url === 'string' && entry.manifest_url) || (typeof entry.manifestUrl === 'string' && entry.manifestUrl) || null;
+          const explicitUrl =
+            (typeof entry.manifest === 'string' && entry.manifest) ||
+            (typeof entry.url === 'string' && entry.url) ||
+            (typeof entry.manifest_url === 'string' && entry.manifest_url) ||
+            (typeof entry.manifestUrl === 'string' && entry.manifestUrl) ||
+            null;
           const url = transportUrl || explicitUrl || null;
-
-          const manifestObj = (entry.manifest && typeof entry.manifest === 'object') ? entry.manifest : null;
+          const manifestObj = entry.manifest && typeof entry.manifest === 'object' ? entry.manifest : null;
           const name = entry.name || entry.title || (manifestObj && manifestObj.name) || k;
           const description = entry.description || entry.desc || (manifestObj && manifestObj.description) || '';
           list.push({ url, name, description });
         });
       }
+
       setCommunityAddons(list.slice(0, 200));
 
-      // Resolve manifest logos for community entries in the background so
-      // icons can be displayed. Do not block the UI while fetching manifests.
+      // Resolve manifest logos in background
       (async () => {
         try {
           const work = list.slice(0, 200).map(async (entry) => {
-            if (!entry || !entry.url) return entry;
+            if (!entry?.url) return entry;
             try {
               const manifest = await fetchAddonManifest(entry.url, 8000);
-              if (manifest && manifest.logo) return { ...entry, logo: manifest.logo };
-            } catch (_) {
-              // ignore per-entry fetch failures
-            }
+              if (manifest?.logo) return { ...entry, logo: manifest.logo };
+            } catch (_) {}
             return entry;
           });
           const resolved = await Promise.all(work);
           setCommunityAddons(resolved.slice(0, 200));
-        } catch (_) {
-          // ignore background errors
-        }
+        } catch (_) {}
       })();
     } catch (e) {
-      console.warn('Failed to fetch community addons:', e?.message || e);
-      setCommunityError('Failed to load community addons.');
+      setCommunityError('Failed to load community catalog.');
     } finally {
       setCommunityLoading(false);
     }
-  };
+  }, []);
 
   React.useEffect(() => {
     if (activeFilter === 'Community' && communityAddons.length === 0 && !communityLoading) {
       void fetchCommunityAddons();
     }
-  }, [activeFilter]);
+  }, [activeFilter, communityAddons.length, communityLoading, fetchCommunityAddons]);
 
-  // Filter community addons by search query when viewing Community tab
-  const filteredCommunityAddons = communityAddons.filter(c => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      (c.name && c.name.toLowerCase().includes(q)) ||
-      (c.description && c.description.toLowerCase().includes(q)) ||
-      (c.url && c.url.toLowerCase().includes(q))
-    );
-  });
+  const filteredCommunityAddons = useMemo(() => {
+    return communityAddons.filter((c) => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        (c.name && c.name.toLowerCase().includes(q)) ||
+        (c.description && c.description.toLowerCase().includes(q)) ||
+        (c.url && c.url.toLowerCase().includes(q))
+      );
+    });
+  }, [communityAddons, searchQuery]);
+
+  // Tab counts
+  const tabCounts = useMemo(() => {
+    const totalInstalled = (addons || []).filter((a) => !isInbuiltAddon(a)).length + (providers || []).length;
+    const totalBuiltin = (addons || []).filter(isInbuiltAddon).length;
+    return {
+      all: (addons || []).length + (providers || []).length,
+      installed: totalInstalled,
+      builtin: totalBuiltin,
+      community: communityAddons.length > 0 ? communityAddons.length : '150+',
+      providers: (providers || []).length,
+    };
+  }, [addons, providers, communityAddons.length]);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
+
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1 }}
+        style={styles.keyboardWrap}
       >
+        {/* Header & Title */}
         <View style={styles.header}>
-          <View style={styles.searchRow}>
+          <View style={styles.headerTitleRow}>
+            <View>
+              <Text style={[styles.title, { color: theme.colors.text }]}>Extensions</Text>
+              <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
+                Stremio Addons & Direct Stream Scrapers
+              </Text>
+            </View>
+
             <TouchableOpacity
-              activeOpacity={1}
-              onPress={() => searchInputRef.current?.focus()}
-              onFocus={() => setIsSearchFocused(true)}
-              onBlur={() => setIsSearchFocused(false)}
-              style={[
-                styles.searchBar,
-                {
-                  flex: 1,
-                  backgroundColor: theme.colors.inputBackground,
-                  borderColor: isSearchFocused ? theme.colors.primary : theme.colors.border,
-                  borderWidth: isSearchFocused ? 1.5 : 1,
-                }
-              ]}
-            >
-              <Ionicons name="search" size={20} color={theme.colors.textSecondary} style={styles.searchIcon} />
-              <TextInput
-                ref={searchInputRef}
-                style={[styles.searchInput, { color: theme.colors.text }]}
-                placeholder="Search addons..."
-                placeholderTextColor={theme.colors.textSecondary}
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                autoCapitalize="none"
-                autoCorrect={false}
-                onFocus={() => setIsSearchFocused(true)}
-                onBlur={() => setIsSearchFocused(false)}
-              />
-              {searchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => setSearchQuery('')} focusable={false}>
-                  <Ionicons name="close-circle" size={18} color={theme.colors.textSecondary} />
-                </TouchableOpacity>
-              )}
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.refreshBtn, { backgroundColor: theme.colors.inputBackground }]}
+              style={[styles.refreshBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
               onPress={handleRefresh}
               disabled={isRefreshing}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              {isRefreshing
-                ? <ActivityIndicator size="small" color={theme.colors.primary} />
-                : <Ionicons name="refresh" size={20} color={theme.colors.primary} />
-              }
+              {isRefreshing ? (
+                <ActivityIndicator size="small" color={theme.colors.primary} />
+              ) : (
+                <Ionicons name="sync-outline" size={20} color={theme.colors.primary} />
+              )}
             </TouchableOpacity>
+          </View>
+
+          {/* Search Bar */}
+          <View
+            style={[
+              styles.searchBar,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: isSearchFocused ? (theme.colors.glassBorderGlow || theme.colors.primary) : theme.colors.border,
+              },
+            ]}
+          >
+            <Ionicons
+              name="search-outline"
+              size={18}
+              color={isSearchFocused ? theme.colors.primary : theme.colors.textSecondary}
+              style={styles.searchIcon}
+            />
+            <TextInput
+              ref={searchInputRef}
+              style={[styles.searchInput, { color: theme.colors.text }]}
+              placeholder="Search addons, scrapers, sources..."
+              placeholderTextColor={theme.colors.textSecondary}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onFocus={() => setIsSearchFocused(true)}
+              onBlur={() => setIsSearchFocused(false)}
+            />
+            {Boolean(searchQuery) && (
+              <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Ionicons name="close-circle" size={18} color={theme.colors.textSecondary} />
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
+        {/* Filter Strip */}
         <View style={styles.filterStrip}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
-            {filters.map(filter => {
-               const isFilterActive = activeFilter === filter;
-               return (
-                 <TouchableOpacity
-                   key={filter}
-                   style={[
-                     styles.filterChip,
-                     {
-                       backgroundColor: isFilterActive ? theme.colors.primary : theme.colors.surface,
-                       borderColor: isFilterActive ? theme.colors.primary : theme.colors.border,
-                     },
-                   ]}
-                   activeOpacity={0.75}
-                   onPress={() => setActiveFilter(filter)}
-                 >
-                   <Text style={[
-                     styles.filterText,
-                     { color: isFilterActive ? '#fff' : theme.colors.textSecondary, fontWeight: isFilterActive ? '700' : '500' }
-                   ]}>
-                     {filter}
-                   </Text>
-                 </TouchableOpacity>
-               );
+            {filters.map((filter) => {
+              const isFilterActive = activeFilter === filter;
+              let count = null;
+              if (filter === 'All') count = tabCounts.all;
+              else if (filter === 'Installed') count = tabCounts.installed;
+              else if (filter === 'Built-in') count = tabCounts.builtin;
+              else if (filter === 'Community') count = tabCounts.community;
+              else if (filter === 'Providers') count = tabCounts.providers;
+
+              return (
+                <TouchableOpacity
+                  key={filter}
+                  style={[
+                    styles.filterCapsule,
+                    isFilterActive
+                      ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                      : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ]}
+                  activeOpacity={0.75}
+                  onPress={() => setActiveFilter(filter)}
+                >
+                  {isFilterActive && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+                  <Text
+                    style={[
+                      styles.filterText,
+                      { color: isFilterActive ? theme.colors.primary : theme.colors.textSecondary },
+                    ]}
+                  >
+                    {filter}
+                  </Text>
+                  {count !== null && (
+                    <View
+                      style={[
+                        styles.filterBadge,
+                        {
+                          backgroundColor: isFilterActive ? theme.colors.primary : theme.colors.chipNeutral,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterBadgeText,
+                          { color: isFilterActive ? '#fff' : theme.colors.textSecondary },
+                        ]}
+                      >
+                        {count}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              );
             })}
           </ScrollView>
         </View>
 
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          {/* Providers Tab: Full Scraper Management */}
           {activeFilter === 'Providers' && (
-            <View style={{ marginBottom: 12 }}>
-              {/* Repository Source Config */}
-              <View style={[styles.addonCard, { backgroundColor: theme.colors.surface, padding: 18, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
-                <Text style={[styles.addonName, { color: theme.colors.text, fontSize: 16 }]}>Active Repository Source</Text>
-                <Text style={[styles.addonDescription, { color: theme.colors.textSecondary, fontSize: 13, marginVertical: 8 }]}>
-                  Current: {activeSource.author} ({activeSource.url})
+            <View style={styles.sectionWrap}>
+              {/* Repository Source Configuration */}
+              <View
+                style={[
+                  styles.addonCard,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                    shadowColor: theme.colors.cardShadow,
+                  },
+                ]}
+              >
+                <View style={styles.repoHeaderRow}>
+                  <View style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+                    <Ionicons name="git-branch-outline" size={20} color={theme.colors.primary} />
+                  </View>
+                  <View style={styles.addonTitleBlock}>
+                    <Text style={[styles.addonName, { color: theme.colors.text }]}>Scraper Repository</Text>
+                    <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>
+                      Active: {activeSource.author}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={[styles.addonDescription, { color: theme.colors.textSecondary, marginTop: 8 }]}>
+                  {activeSource.url}
                 </Text>
-                
+
+                <View style={styles.presetRow}>
+                  <TouchableOpacity
+                    style={[styles.presetChip, { backgroundColor: theme.colors.chipNeutral, borderColor: theme.colors.border }]}
+                    onPress={() => setNewProviderSourceUrl('vega-org')}
+                  >
+                    <Ionicons name="shield-checkmark-outline" size={12} color={theme.colors.primary} />
+                    <Text style={[styles.presetChipText, { color: theme.colors.text }]}>Official (vega-org)</Text>
+                  </TouchableOpacity>
+                </View>
+
                 <TextInput
                   value={newProviderSourceUrl}
                   onChangeText={setNewProviderSourceUrl}
-                  placeholder="vega-org or custom github raw URL"
+                  placeholder="vega-org or custom raw URL..."
                   placeholderTextColor={theme.colors.textSecondary}
-                  style={[styles.installInput, { backgroundColor: theme.colors.inputBackground, color: theme.colors.text, borderColor: theme.colors.border, marginBottom: 12 }]}
+                  style={[
+                    styles.installInput,
+                    {
+                      backgroundColor: theme.colors.inputBackground,
+                      color: theme.colors.text,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
-                
+
                 <TouchableOpacity
-                  style={[styles.installBtn, { backgroundColor: theme.colors.primary }]}
+                  style={styles.primaryGradientBtn}
                   onPress={async () => {
                     const val = newProviderSourceUrl.trim();
                     if (!val) return;
@@ -368,7 +480,7 @@ export default function AddonsScreen() {
                       };
                     } else {
                       if (!/^https?:\/\//i.test(val)) {
-                        Alert.alert('Invalid URL', 'Please enter a URL beginning with http:// or https://');
+                        Alert.alert('Invalid URL', 'Please enter a URL starting with http:// or https://');
                         return;
                       }
                       const match = val.match(/github\.com\/([^/]+)\/([^/]+)/);
@@ -380,27 +492,35 @@ export default function AddonsScreen() {
                       setActiveSource(target);
                       setNewProviderSourceUrl('');
                       Alert.alert('Source Updated', `Repository source changed to ${target.author}.`);
-                      loadProviderManifest(target);
+                      void loadProviderManifest(target);
                     } catch (e) {
                       Alert.alert('Update Failed', 'Failed to update repository source.');
                     }
                   }}
                 >
-                  <Text style={styles.installBtnText}>Change Source</Text>
+                  <LinearGradient
+                    colors={theme.colors.primaryGradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.primaryBtnGradient}
+                  >
+                    <Ionicons name="checkmark-done" size={15} color="#fff" />
+                    <Text style={styles.primaryBtnText}>Switch Repository</Text>
+                  </LinearGradient>
                 </TouchableOpacity>
               </View>
 
-              {/* Action Buttons Bar: Sync All & Enable All */}
-              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+              {/* Action Buttons Bar: Sync & Enable All */}
+              <View style={styles.actionGridRow}>
                 <TouchableOpacity
-                  style={[styles.installBtn, { flex: 1, backgroundColor: theme.colors.primary, flexDirection: 'row', gap: 6 }]}
+                  style={[styles.halfActionBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                   disabled={isSyncingAll}
                   onPress={async () => {
                     setIsSyncingAll(true);
                     try {
                       await syncProviders(true);
                       await loadProviderManifest();
-                      Alert.alert('Sync Complete', `Successfully synced all ${providers.length} providers from repository.`);
+                      Alert.alert('Sync Complete', `Successfully synced ${providers.length} scrapers from repository.`);
                     } catch (e) {
                       Alert.alert('Sync Failed', e?.message || 'Failed to sync providers');
                     } finally {
@@ -409,93 +529,112 @@ export default function AddonsScreen() {
                   }}
                 >
                   {isSyncingAll ? (
-                    <ActivityIndicator size="small" color="#fff" />
+                    <ActivityIndicator size="small" color={theme.colors.primary} />
                   ) : (
                     <>
-                      <Ionicons name="sync" size={16} color="#fff" />
-                      <Text style={[styles.installBtnText, { fontSize: 14 }]}>Sync & Update All</Text>
+                      <Ionicons name="sync-outline" size={16} color={theme.colors.primary} />
+                      <Text style={[styles.halfActionText, { color: theme.colors.primary }]}>Sync All</Text>
                     </>
                   )}
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={[styles.uninstallBtn, { flex: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
+                  style={[styles.halfActionBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                   onPress={async () => {
                     await enableAllProviders();
-                    Alert.alert('Enabled', 'All installed scraper providers are now enabled.');
+                    Alert.alert('Enabled', 'All installed scrapers are now active.');
                   }}
                 >
-                  <Ionicons name="checkmark-done" size={16} color={theme.colors.text} style={{ marginRight: 4 }} />
-                  <Text style={[styles.uninstallBtnText, { color: theme.colors.text, fontSize: 14 }]}>Enable All</Text>
+                  <Ionicons name="checkmark-done-circle-outline" size={16} color={theme.colors.success} />
+                  <Text style={[styles.halfActionText, { color: theme.colors.success }]}>Enable All</Text>
                 </TouchableOpacity>
               </View>
 
-              {/* Providers Header */}
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, marginTop: 4 }}>
-                <Text style={[styles.heroTitle, { color: theme.colors.text, fontSize: 18 }]}>
+              {/* Scrapers List Header */}
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
                   All Scrapers ({availableProviders.length > 0 ? availableProviders.length : providers.length})
                 </Text>
-                <TouchableOpacity onPress={() => loadProviderManifest()}>
-                  <Text style={{ color: theme.colors.textSecondary, fontWeight: '700' }}>REFRESH</Text>
+                <TouchableOpacity onPress={() => void loadProviderManifest()} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={[styles.sectionActionText, { color: theme.colors.primary }]}>REFRESH</Text>
                 </TouchableOpacity>
               </View>
 
               {manifestLoading && <ActivityIndicator size="small" color={theme.colors.primary} style={{ marginVertical: 20 }} />}
 
-              {(!manifestLoading && (availableProviders.length > 0 ? availableProviders : providers).length === 0) && (
-                <Text style={{ color: theme.colors.textSecondary, fontStyle: 'italic', paddingLeft: 4 }}>No providers found.</Text>
+              {!manifestLoading && (availableProviders.length > 0 ? availableProviders : providers).length === 0 && (
+                <EmptyState
+                  icon="cloud-offline-outline"
+                  title="No Scrapers Available"
+                  subtitle="Check repository source URL or verify network connection."
+                  colors={theme.colors}
+                />
               )}
 
               {(availableProviders.length > 0 ? availableProviders : providers)
-                .filter(prov => {
+                .filter((prov) => {
                   if (!searchQuery.trim()) return true;
                   const q = searchQuery.toLowerCase();
                   return prov.display_name?.toLowerCase().includes(q) || prov.value?.toLowerCase().includes(q);
                 })
                 .map((prov, i) => {
-                  const isInstalled = (providers || []).some(p => p.value === prov.value);
+                  const isInstalled = (providers || []).some((p) => p.value === prov.value);
                   const isInstalling = installingProviders.includes(prov.value);
                   const isEnabled = !extensionManager.isProviderDisabled(prov.value);
 
                   return (
-                    <View key={`prov-${i}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+                    <View
+                      key={`prov-${i}`}
+                      style={[
+                        styles.addonCard,
+                        {
+                          backgroundColor: theme.colors.surface,
+                          borderColor: theme.colors.border,
+                          shadowColor: theme.colors.cardShadow,
+                        },
+                      ]}
+                    >
                       <View style={styles.addonHeader}>
-                        <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
-                          <Ionicons name="cloud-download-outline" size={24} color={theme.colors.text} />
+                        <View style={[styles.iconContainer, { backgroundColor: 'rgba(168, 85, 247, 0.14)', borderColor: 'rgba(168, 85, 247, 0.3)' }]}>
+                          <Ionicons name="cloud-download-outline" size={22} color="#A855F7" />
                         </View>
                         <View style={styles.addonTitleBlock}>
                           <View style={styles.addonTitleRow}>
-                            <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>{prov.display_name}</Text>
-                            <View style={[styles.builtinBadge, { backgroundColor: theme.colors.primary + '22', borderColor: theme.colors.primary + '55' }]}>
-                              <Text style={[styles.builtinBadgeText, { color: theme.colors.primary }]}>Scraper</Text>
+                            <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
+                              {prov.display_name}
+                            </Text>
+                            <View style={[styles.builtinBadge, { backgroundColor: 'rgba(168, 85, 247, 0.15)', borderColor: 'rgba(168, 85, 247, 0.35)' }]}>
+                              <Text style={[styles.builtinBadgeText, { color: '#A855F7' }]}>Scraper</Text>
                             </View>
                           </View>
                           <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>ID: {prov.value}</Text>
                         </View>
-                        <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                          <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>v{prov.version || '1.0'}</Text>
+                        <View style={styles.rightHeaderControls}>
+                          <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>
+                            v{prov.version || '1.0'}
+                          </Text>
                           {isInstalled && (
                             <Switch
                               value={isEnabled}
                               onValueChange={() => toggleProvider(prov.value)}
-                              trackColor={{ false: '#767577', true: theme.colors.primary }}
+                              trackColor={{ false: theme.colors.chipNeutral, true: theme.colors.primary }}
                               thumbColor="#fff"
-                              style={{ transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] }}
+                              style={styles.switchControl}
                             />
                           )}
                         </View>
                       </View>
 
-                      <Text style={[styles.addonDescription, { color: theme.colors.text }]}>
-                        Direct multi-quality stream scraper extension. Runs sandboxed on device with fast direct locker extractors.
+                      <Text style={[styles.addonDescription, { color: theme.colors.textSecondary }]}>
+                        Direct multi-server stream scraper with automated bypasses and locker extraction.
                       </Text>
 
-                      <View style={{ marginTop: 6 }}>
+                      <View style={styles.cardActionsRow}>
                         {isInstalled ? (
                           <TouchableOpacity
-                            style={[styles.uninstallBtn, { borderColor: theme.colors.border }]}
-                            onPress={async () => {
-                              Alert.alert('Uninstall Provider', `Are you sure you want to remove ${prov.display_name}?`, [
+                            style={[styles.uninstallBtn, { borderColor: 'rgba(239, 68, 68, 0.3)', backgroundColor: 'rgba(239, 68, 68, 0.08)' }]}
+                            onPress={() => {
+                              Alert.alert('Uninstall Scraper', `Remove ${prov.display_name} from your device?`, [
                                 { text: 'Cancel', style: 'cancel' },
                                 {
                                   text: 'Uninstall',
@@ -507,24 +646,39 @@ export default function AddonsScreen() {
                               ]);
                             }}
                           >
+                            <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
                             <Text style={[styles.uninstallBtnText, { color: theme.colors.error }]}>Uninstall</Text>
                           </TouchableOpacity>
                         ) : (
                           <TouchableOpacity
-                            style={[styles.installBtn, { backgroundColor: theme.colors.primary }]}
+                            style={styles.primaryGradientBtn}
                             disabled={isInstalling}
                             onPress={async () => {
-                              setInstallingProviders(prev => [...prev, prov.value]);
+                              setInstallingProviders((prev) => [...prev, prov.value]);
                               try {
                                 await installProvider(prov);
                               } catch (e) {
                                 Alert.alert('Install Failed', `Failed to compile/install: ${e.message}`);
                               } finally {
-                                setInstallingProviders(prev => prev.filter(v => v !== prov.value));
+                                setInstallingProviders((prev) => prev.filter((v) => v !== prov.value));
                               }
                             }}
                           >
-                            {isInstalling ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.installBtnText}>Install Scraper</Text>}
+                            <LinearGradient
+                              colors={theme.colors.primaryGradient}
+                              start={{ x: 0, y: 0 }}
+                              end={{ x: 1, y: 0 }}
+                              style={styles.primaryBtnGradient}
+                            >
+                              {isInstalling ? (
+                                <ActivityIndicator size="small" color="#fff" />
+                              ) : (
+                                <>
+                                  <Ionicons name="cloud-download-outline" size={14} color="#fff" />
+                                  <Text style={styles.primaryBtnText}>Install Scraper</Text>
+                                </>
+                              )}
+                            </LinearGradient>
                           </TouchableOpacity>
                         )}
                       </View>
@@ -534,80 +688,113 @@ export default function AddonsScreen() {
             </View>
           )}
 
+          {/* Community Tab */}
           {activeFilter === 'Community' && (
-            <View style={{ marginBottom: 12 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <Text style={[styles.heroTitle, { color: theme.colors.text, fontSize: 18 }]}>Community Addons</Text>
-                <TouchableOpacity onPress={() => fetchCommunityAddons()}>
-                  <Text style={{ color: theme.colors.textSecondary, fontWeight: '700' }}>REFRESH</Text>
+            <View style={styles.sectionWrap}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Stremio Community Catalog</Text>
+                <TouchableOpacity onPress={() => void fetchCommunityAddons()} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={[styles.sectionActionText, { color: theme.colors.primary }]}>REFRESH</Text>
                 </TouchableOpacity>
               </View>
-              {communityLoading && <ActivityIndicator size="small" color={theme.colors.primary} />}
-              {communityError ? <Text style={{ color: theme.colors.error, marginTop: 8 }}>{communityError}</Text> : null}
-              {(!communityLoading && filteredCommunityAddons.length === 0 && !communityError) && (
-                <Text style={{ color: theme.colors.textSecondary }}>{searchQuery ? 'No community addons match your search.' : 'No community addons found.'}</Text>
+
+              {communityLoading && <ActivityIndicator size="small" color={theme.colors.primary} style={{ marginVertical: 20 }} />}
+              {Boolean(communityError) && <Text style={[styles.errorText, { color: theme.colors.error }]}>{communityError}</Text>}
+
+              {!communityLoading && filteredCommunityAddons.length === 0 && !communityError && (
+                <EmptyState
+                  icon="globe-outline"
+                  title="No Community Addons"
+                  subtitle={searchQuery ? 'No community addons match your search query.' : 'Catalog is temporarily unavailable.'}
+                  colors={theme.colors}
+                />
               )}
+
               {filteredCommunityAddons.map((c, i) => {
-                const installed = (addons || []).some(a => a.url && c.url && a.url === c.url);
+                const installed = (addons || []).some((a) => a.url && c.url && a.url === c.url);
                 return (
-                  <View key={`comm-${i}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+                  <View
+                    key={`comm-${i}`}
+                    style={[
+                      styles.addonCard,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        shadowColor: theme.colors.cardShadow,
+                      },
+                    ]}
+                  >
                     <View style={styles.addonHeader}>
-                      <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
+                      <View style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
                         <AddonLogo uri={c.logo} isCommunity={true} theme={theme} />
                       </View>
                       <View style={styles.addonTitleBlock}>
                         <View style={styles.addonTitleRow}>
-                          <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>{c.name || c.url}</Text>
+                          <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
+                            {c.name || c.url}
+                          </Text>
+                          {installed && (
+                            <View style={[styles.builtinBadge, { backgroundColor: theme.colors.successLight, borderColor: 'rgba(16, 185, 129, 0.35)' }]}>
+                              <Text style={[styles.builtinBadgeText, { color: theme.colors.success }]}>Installed</Text>
+                            </View>
+                          )}
                         </View>
-                        <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]} numberOfLines={1}>{c.description || ''}</Text>
+                        <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                          {c.description || 'Community Stremio Addon'}
+                        </Text>
                       </View>
-                      {c.url ? (
-                        <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>{installed ? 'Installed' : ''}</Text>
-                      ) : (
-                        <Text style={[styles.addonVersion, { color: theme.colors.error }]}>Unavailable</Text>
-                      )}
                     </View>
 
-                    <Text style={[styles.addonDescription, { color: theme.colors.text }]} numberOfLines={3}>{c.description || 'No description available.'}</Text>
+                    <Text style={[styles.addonDescription, { color: theme.colors.textSecondary }]} numberOfLines={3}>
+                      {c.description || 'No description provided.'}
+                    </Text>
 
-                    <View style={{ marginTop: 6 }}>
+                    <View style={styles.cardActionsRow}>
                       {installed ? (
-                        <TouchableOpacity
-                          style={[styles.installBtn, { backgroundColor: theme.colors.primary }]}
-                          onPress={() => {
-                            Alert.alert('Configure', 'Open configuration for this addon in the Installed list.');
-                          }}
-                        >
-                          <Text style={styles.installBtnText}>Configure</Text>
-                        </TouchableOpacity>
+                        <View style={[styles.uninstallBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.chipNeutral }]}>
+                          <Ionicons name="checkmark-circle" size={14} color={theme.colors.success} />
+                          <Text style={[styles.uninstallBtnText, { color: theme.colors.text }]}>Installed in Library</Text>
+                        </View>
                       ) : (
                         <TouchableOpacity
-                          style={[styles.installBtn, { backgroundColor: c.url ? theme.colors.primary : theme.colors.inputBackground, opacity: c.url ? 1 : 0.6 }]}
+                          style={[styles.primaryGradientBtn, { opacity: c.url ? 1 : 0.5 }]}
                           disabled={!c.url || installingUrls.includes(c.url)}
                           onPress={async () => {
                             if (!c.url) {
-                              Alert.alert('Unavailable', 'This addon has no installable manifest URL.');
+                              Alert.alert('Unavailable', 'This addon has no valid manifest URL.');
                               return;
                             }
-                            setInstallingUrls(prev => [...prev, c.url]);
+                            setInstallingUrls((prev) => [...prev, c.url]);
                             try {
                               const result = await addAddon(c.url);
                               const ok = result?.success ?? result === true;
                               if (ok) {
-                                // Silently installed
+                                Alert.alert('Addon Installed', `${c.name || 'Addon'} added to your catalog.`);
                               } else if (result?.reason === 'already_exists') {
                                 Alert.alert('Already Installed', 'This addon is already in your list.');
-                              } else if (result?.reason === 'invalid_url') {
-                                Alert.alert('Invalid URL', 'The addon URL appears invalid.');
                               } else {
-                                Alert.alert('Install failed', 'Could not install addon.');
+                                Alert.alert('Install Failed', 'Could not install addon from this URL.');
                               }
                             } finally {
-                              setInstallingUrls(prev => prev.filter(u => u !== c.url));
+                              setInstallingUrls((prev) => prev.filter((u) => u !== c.url));
                             }
                           }}
                         >
-                          {installingUrls.includes(c.url) ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.installBtnText}>Install</Text>}
+                          <LinearGradient
+                            colors={theme.colors.primaryGradient}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 0 }}
+                            style={styles.primaryBtnGradient}
+                          >
+                            {installingUrls.includes(c.url) ? (
+                              <ActivityIndicator size="small" color="#fff" />
+                            ) : (
+                              <>
+                                <Ionicons name="add-circle-outline" size={15} color="#fff" />
+                                <Text style={styles.primaryBtnText}>Install Addon</Text>
+                              </>
+                            )}
+                          </LinearGradient>
                         </TouchableOpacity>
                       )}
                     </View>
@@ -617,11 +804,11 @@ export default function AddonsScreen() {
             </View>
           )}
 
-          {/* Render Scraper Providers when on 'All' or 'Installed' tab */}
+          {/* Render Scraper Providers in 'All' or 'Installed' */}
           {(activeFilter === 'All' || activeFilter === 'Installed') && filteredProviders.length > 0 && (
-            <View style={{ marginBottom: 16 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <Text style={[styles.heroTitle, { color: theme.colors.text, fontSize: 16 }]}>
+            <View style={styles.sectionWrap}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
                   Scraper Providers ({filteredProviders.length})
                 </Text>
                 <TouchableOpacity
@@ -633,8 +820,9 @@ export default function AddonsScreen() {
                       setIsSyncingAll(false);
                     }
                   }}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Text style={{ color: theme.colors.primary, fontSize: 12, fontWeight: '700' }}>
+                  <Text style={[styles.sectionActionText, { color: theme.colors.primary }]}>
                     {isSyncingAll ? 'SYNCING...' : 'SYNC'}
                   </Text>
                 </TouchableOpacity>
@@ -643,33 +831,47 @@ export default function AddonsScreen() {
               {filteredProviders.map((prov, index) => {
                 const isEnabled = !extensionManager.isProviderDisabled(prov.value);
                 return (
-                  <View key={`scraper-prov-${index}`} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+                  <View
+                    key={`scraper-prov-${index}`}
+                    style={[
+                      styles.addonCard,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        shadowColor: theme.colors.cardShadow,
+                      },
+                    ]}
+                  >
                     <View style={styles.addonHeader}>
-                      <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
-                        <Ionicons name="cloud-download-outline" size={24} color={theme.colors.text} />
+                      <View style={[styles.iconContainer, { backgroundColor: 'rgba(168, 85, 247, 0.14)', borderColor: 'rgba(168, 85, 247, 0.3)' }]}>
+                        <Ionicons name="cloud-download-outline" size={22} color="#A855F7" />
                       </View>
                       <View style={styles.addonTitleBlock}>
                         <View style={styles.addonTitleRow}>
-                          <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>{prov.display_name}</Text>
-                          <View style={[styles.builtinBadge, { backgroundColor: theme.colors.primary + '22', borderColor: theme.colors.primary + '55' }]}>
-                            <Text style={[styles.builtinBadgeText, { color: theme.colors.primary }]}>Scraper</Text>
+                          <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
+                            {prov.display_name}
+                          </Text>
+                          <View style={[styles.builtinBadge, { backgroundColor: 'rgba(168, 85, 247, 0.15)', borderColor: 'rgba(168, 85, 247, 0.35)' }]}>
+                            <Text style={[styles.builtinBadgeText, { color: '#A855F7' }]}>Scraper</Text>
                           </View>
                         </View>
                         <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>ID: {prov.value}</Text>
                       </View>
-                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                        <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>v{prov.version || '1.0'}</Text>
+                      <View style={styles.rightHeaderControls}>
+                        <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>
+                          v{prov.version || '1.0'}
+                        </Text>
                         <Switch
                           value={isEnabled}
                           onValueChange={() => toggleProvider(prov.value)}
-                          trackColor={{ false: '#767577', true: theme.colors.primary }}
+                          trackColor={{ false: theme.colors.chipNeutral, true: theme.colors.primary }}
                           thumbColor="#fff"
-                          style={{ transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] }}
+                          style={styles.switchControl}
                         />
                       </View>
                     </View>
 
-                    <Text style={[styles.addonDescription, { color: theme.colors.text }]}>
+                    <Text style={[styles.addonDescription, { color: theme.colors.textSecondary }]}>
                       Fast multi-quality scraper provider. Local Hermes JS execution.
                     </Text>
                   </View>
@@ -680,146 +882,203 @@ export default function AddonsScreen() {
 
           {/* Render Stremio Addons */}
           {(activeFilter === 'All' || activeFilter === 'Installed' || activeFilter === 'Built-in') && (
-            <View>
+            <View style={styles.sectionWrap}>
               {(activeFilter === 'All' || activeFilter === 'Installed') && filteredAddons.length > 0 && (
-                <Text style={[styles.heroTitle, { color: theme.colors.text, fontSize: 16, marginBottom: 12 }]}>
-                  Stremio Addons ({filteredAddons.length})
-                </Text>
+                <View style={styles.sectionHeaderRow}>
+                  <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                    Stremio Addons ({filteredAddons.length})
+                  </Text>
+                </View>
               )}
 
-              {filteredAddons.map((addon, index) => (
-                <View key={index} style={[styles.addonCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
-                  <View style={styles.addonHeader}>
-                    <View style={[styles.iconContainer, { backgroundColor: theme.colors.inputBackground }]}>
-                      <AddonLogo uri={addon.logo} isCommunity={false} theme={theme} />
-                    </View>
-                    <View style={styles.addonTitleBlock}>
-                      <View style={styles.addonTitleRow}>
-                        <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>{addon.name}</Text>
-                        {isInbuiltAddon(addon)
-                          ? <View style={[styles.builtinBadge, { backgroundColor: theme.colors.primary + '22', borderColor: theme.colors.primary + '55' }]}>
+              {filteredAddons.map((addon, index) => {
+                const isBuiltin = isInbuiltAddon(addon);
+                return (
+                  <View
+                    key={`addon-${index}`}
+                    style={[
+                      styles.addonCard,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                        shadowColor: theme.colors.cardShadow,
+                      },
+                    ]}
+                  >
+                    <View style={styles.addonHeader}>
+                      <View style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
+                        <AddonLogo uri={addon.logo} isCommunity={false} theme={theme} />
+                      </View>
+                      <View style={styles.addonTitleBlock}>
+                        <View style={styles.addonTitleRow}>
+                          <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
+                            {addon.name}
+                          </Text>
+                          {isBuiltin ? (
+                            <View style={[styles.builtinBadge, { backgroundColor: theme.colors.primaryLight, borderColor: `${theme.colors.primary}55` }]}>
                               <Text style={[styles.builtinBadgeText, { color: theme.colors.primary }]}>Built-in</Text>
                             </View>
-                          : <Ionicons name="checkmark-circle" size={16} color={theme.colors.textSecondary} style={{ marginLeft: 5 }} />
-                        }
-                        {(!isInbuiltAddon(addon) && (addon.configure || addon.configureUrl)) && (
-                          <TouchableOpacity
-                            onPress={async () => {
-                              let url = addon.configure || addon.configureUrl;
-                              if (!url) {
-                                Alert.alert('Open failed', 'No configuration URL available.');
-                                return;
-                              }
-                              try {
-                                if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = `https://${url}`;
-                                const can = await Linking.canOpenURL(url);
-                                if (!can) {
-                                  Alert.alert('Open failed', 'Cannot open configuration URL on this device.');
-                                  return;
+                          ) : (
+                            <Ionicons name="checkmark-circle" size={15} color={theme.colors.success} style={{ marginLeft: 4 }} />
+                          )}
+                          {!isBuiltin && Boolean(addon.configure || addon.configureUrl) && (
+                            <TouchableOpacity
+                              onPress={async () => {
+                                let url = addon.configure || addon.configureUrl;
+                                if (!url) return;
+                                try {
+                                  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = `https://${url}`;
+                                  const can = await Linking.canOpenURL(url);
+                                  if (can) await Linking.openURL(url);
+                                } catch (_) {
+                                  Alert.alert('Open Failed', 'Could not launch configuration URL.');
                                 }
-                                await Linking.openURL(url);
-                              } catch (e) {
-                                Alert.alert('Open failed', 'Could not open configuration URL.');
-                              }
-                            }}
-                            style={{ marginLeft: 8 }}
-                          >
-                            <Ionicons name="settings" size={18} color={theme.colors.primary} />
-                          </TouchableOpacity>
-                        )}
+                              }}
+                              style={{ marginLeft: 6 }}
+                              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                            >
+                              <Ionicons name="settings-outline" size={16} color={theme.colors.primary} />
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                        <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>Movies, Series Streams</Text>
                       </View>
-                      <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>Movies, Series</Text>
+                      <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>
+                        v{addon.version || '1.0.0'}
+                      </Text>
                     </View>
-                    <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>v{addon.version || '1.0.0'}</Text>
+
+                    <Text style={[styles.addonDescription, { color: theme.colors.textSecondary }]}>
+                      {addon.description || 'Provides video streaming links for catalog titles.'}
+                    </Text>
+
+                    <View style={styles.cardActionsRow}>
+                      {isBuiltin ? (
+                        <View style={[styles.uninstallBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.chipNeutral }]}>
+                          <Ionicons name="shield-checkmark-outline" size={14} color={theme.colors.textSecondary} style={{ marginRight: 5 }} />
+                          <Text style={[styles.uninstallBtnText, { color: theme.colors.textSecondary }]}>Protected System Addon</Text>
+                        </View>
+                      ) : (
+                        <TouchableOpacity
+                          style={[styles.uninstallBtn, { borderColor: 'rgba(239, 68, 68, 0.3)', backgroundColor: 'rgba(239, 68, 68, 0.08)' }]}
+                          onPress={() => {
+                            Alert.alert('Uninstall Addon', `Remove ${addon.name} from your extensions?`, [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Uninstall', style: 'destructive', onPress: () => removeAddon(addon.url) },
+                            ]);
+                          }}
+                        >
+                          <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+                          <Text style={[styles.uninstallBtnText, { color: theme.colors.error }]}>Uninstall</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
-
-                  <Text style={[styles.addonDescription, { color: theme.colors.text }]}>
-                    {addon.description || 'This addon provides streams for movies and series.'}
-                  </Text>
-
-                  {isInbuiltAddon(addon) ? (
-                    <View style={[styles.uninstallBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.inputBackground }]}>
-                      <Ionicons name="lock-closed-outline" size={14} color={theme.colors.textSecondary} style={{ marginRight: 6 }} />
-                      <Text style={[styles.uninstallBtnText, { color: theme.colors.textSecondary }]}>Protected — always active</Text>
-                    </View>
-                  ) : (
-                    <TouchableOpacity
-                      style={[styles.uninstallBtn, { borderColor: theme.colors.border }]}
-                      onPress={() => {
-                        Alert.alert('Uninstall Addon', `Are you sure you want to remove ${addon.name}?`, [
-                          { text: 'Cancel', style: 'cancel' },
-                          { text: 'Uninstall', style: 'destructive', onPress: () => removeAddon(addon.url) }
-                        ]);
-                      }}
-                    >
-                      <Text style={[styles.uninstallBtnText, { color: theme.colors.textSecondary }]}>Uninstall</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
 
-          {activeFilter !== 'Providers' && activeFilter !== 'Community' && filteredAddons.length === 0 && filteredProviders.length === 0 && (
-            <EmptyState
-              icon="extension-puzzle-outline"
-              title="No extensions found"
-              subtitle="Install one below or switch to the Providers tab."
-              colors={theme.colors}
-            />
-          )}
+          {activeFilter !== 'Providers' &&
+            activeFilter !== 'Community' &&
+            filteredAddons.length === 0 &&
+            filteredProviders.length === 0 && (
+              <EmptyState
+                icon="extension-puzzle-outline"
+                title="No Extensions Found"
+                subtitle="No installed addons or scrapers match your search criteria."
+                colors={theme.colors}
+              />
+            )}
 
-          {/* Input for adding custom manifests */}
-          <View style={[styles.addonCard, { backgroundColor: theme.colors.surface, padding: 20, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
-             <Text style={[styles.addonName, { color: theme.colors.text, marginBottom: 10 }]}>Install Custom Addon</Text>
-             <Text style={[styles.addonDescription, { color: theme.colors.textSecondary, marginBottom: 15 }]}>
-                Paste a Stremio manifest.json URL here to install community addons.
-             </Text>
-             <TextInput
-                value={newAddonUrl} 
-                onChangeText={setNewAddonUrl}
-                placeholder="https://addon.strem.fun/manifest.json"
-                placeholderTextColor={theme.colors.textSecondary}
-                style={[styles.installInput, { backgroundColor: theme.colors.inputBackground, color: theme.colors.text, borderColor: theme.colors.border }]}
-                autoCapitalize="none"
-                autoCorrect={false}
-             />
-             <TouchableOpacity
-                style={[styles.installBtn, { backgroundColor: isInstallingCustom ? (theme.colors.textSecondary || '#888') : theme.colors.primary }]}
-                disabled={isInstallingCustom}
-                onPress={async () => {
-                  if (!newAddonUrl.trim() || isInstallingCustom) return;
-                  setIsInstallingCustom(true);
-                    try {
-                      const result = await addAddon(newAddonUrl.trim());
-                      const ok = result?.success ?? result === true;
-                      if (ok && result?.partial) {
-                        Alert.alert('Installed (offline)', 'Addon URL saved as a placeholder — manifest fetch failed. The app will retry fetching the manifest later.');
-                        setNewAddonUrl('');
-                      } else if (ok) {
-                        // Silently installed
-                        setNewAddonUrl('');
-                      } else if (result?.reason === 'already_exists') {
-                        Alert.alert('Already Installed', 'This addon is already in your list.');
-                      } else if (result?.reason === 'invalid_url') {
-                        Alert.alert('Invalid URL', 'Please enter a valid Stremio manifest URL.');
-                      } else {
-                        Alert.alert('Installation Failed', 'Could not fetch the addon manifest. Check the URL and your internet connection.');
-                      }
-                    } finally {
-                      setIsInstallingCustom(false);
-                    }
-                }}
-             >
+          {/* Custom Addon Manifest Installer */}
+          <View
+            style={[
+              styles.addonCard,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+                shadowColor: theme.colors.cardShadow,
+                marginTop: 8,
+              },
+            ]}
+          >
+            <View style={styles.repoHeaderRow}>
+              <View style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+                <Ionicons name="link-outline" size={20} color={theme.colors.primary} />
+              </View>
+              <View style={styles.addonTitleBlock}>
+                <Text style={[styles.addonName, { color: theme.colors.text }]}>Install Custom Addon</Text>
+                <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>
+                  Stremio manifest.json URL
+                </Text>
+              </View>
+            </View>
+
+            <Text style={[styles.addonDescription, { color: theme.colors.textSecondary, marginTop: 8 }]}>
+              Paste any public or self-hosted Stremio manifest URL to register external providers.
+            </Text>
+
+            <TextInput
+              value={newAddonUrl}
+              onChangeText={setNewAddonUrl}
+              placeholder="https://addon.strem.fun/manifest.json"
+              placeholderTextColor={theme.colors.textSecondary}
+              style={[
+                styles.installInput,
+                {
+                  backgroundColor: theme.colors.inputBackground,
+                  color: theme.colors.text,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+
+            <TouchableOpacity
+              style={styles.primaryGradientBtn}
+              disabled={isInstallingCustom}
+              onPress={async () => {
+                if (!newAddonUrl.trim() || isInstallingCustom) return;
+                setIsInstallingCustom(true);
+                try {
+                  const result = await addAddon(newAddonUrl.trim());
+                  const ok = result?.success ?? result === true;
+                  if (ok && result?.partial) {
+                    Alert.alert('Installed (Offline)', 'Addon URL saved as placeholder; will retry manifest sync.');
+                    setNewAddonUrl('');
+                  } else if (ok) {
+                    Alert.alert('Installed', 'Addon installed successfully.');
+                    setNewAddonUrl('');
+                  } else if (result?.reason === 'already_exists') {
+                    Alert.alert('Already Installed', 'This addon is already present.');
+                  } else if (result?.reason === 'invalid_url') {
+                    Alert.alert('Invalid URL', 'Please enter a valid Stremio manifest URL.');
+                  } else {
+                    Alert.alert('Install Failed', 'Could not fetch addon manifest.');
+                  }
+                } finally {
+                  setIsInstallingCustom(false);
+                }
+              }}
+            >
+              <LinearGradient
+                colors={theme.colors.primaryGradient}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.primaryBtnGradient}
+              >
                 {isInstallingCustom ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                    <Ionicons name="add-circle-outline" size={16} color="#fff" />
-                    <Text style={styles.installBtnText}>Install Addon</Text>
-                  </View>
+                  <>
+                    <Ionicons name="add-circle-outline" size={15} color="#fff" />
+                    <Text style={styles.primaryBtnText}>Install Manifest</Text>
+                  </>
                 )}
-             </TouchableOpacity>
+              </LinearGradient>
+            </TouchableOpacity>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -829,150 +1088,167 @@ export default function AddonsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  keyboardWrap: { flex: 1 },
+
+  // Header
   header: {
     paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 15,
+    paddingTop: 8,
+    paddingBottom: 8,
   },
-  searchRow: {
+  headerTitleRow: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 10,
+    marginBottom: 10,
   },
+  title: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
   refreshBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    height: 50,
-  },
-  searchIcon: {
-    marginRight: 10,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 15,
-  },
-  filterStrip: {
-    paddingBottom: 10,
-  },
-  filterScroll: {
-    paddingHorizontal: 15,
-    gap: 10,
-  },
-  filterChip: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
     borderRadius: 14,
     borderWidth: 1,
-    height: 40,
-    justifyContent: 'center',
+    paddingHorizontal: 12,
+    height: 46,
   },
-  filterText: {
-    fontSize: 14,
-    fontWeight: '500',
+  searchIcon: { marginRight: 8 },
+  searchInput: { flex: 1, fontSize: 13 },
+
+  // Filter Strip
+  filterStrip: { paddingBottom: 8 },
+  filterScroll: { paddingHorizontal: 16, gap: 8 },
+  filterCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    gap: 6,
   },
-  content: {
-    padding: 16,
-    paddingBottom: 120,
+  filterDot: { width: 5, height: 5, borderRadius: 3 },
+  filterText: { fontSize: 12, fontWeight: '700' },
+  filterBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
   },
+  filterBadgeText: { fontSize: 10, fontWeight: '800' },
+
+  // Content
+  content: { padding: 16, paddingBottom: 110 },
+  sectionWrap: { marginBottom: 16 },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  sectionTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
+  sectionActionText: { fontSize: 12, fontWeight: '800' },
+  errorText: { fontSize: 13, marginBottom: 8 },
+
+  // Card
   addonCard: {
     borderRadius: 20,
-    padding: 18,
-    marginBottom: 16,
+    padding: 16,
+    marginBottom: 12,
     borderWidth: 1,
     overflow: 'hidden',
     elevation: 3,
-    shadowColor: '#000',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.1,
+    shadowOpacity: 0.12,
     shadowRadius: 8,
   },
-  addonHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
+  addonHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
   iconContainer: {
-    width: 52,
-    height: 52,
+    width: 46,
+    height: 46,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 14,
+    marginRight: 12,
+    borderWidth: 1,
   },
-  addonTitleBlock: {
-    flex: 1,
+  addonTitleBlock: { flex: 1, gap: 2 },
+  addonTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  addonName: { fontSize: 16, fontWeight: '700', letterSpacing: -0.2 },
+  addonTypes: { fontSize: 12, fontWeight: '500' },
+  addonVersion: { fontSize: 11, fontWeight: '600' },
+  rightHeaderControls: { alignItems: 'flex-end', gap: 4 },
+  switchControl: { transform: [{ scaleX: 0.82 }, { scaleY: 0.82 }] },
+  builtinBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+    borderWidth: 1,
   },
-  addonTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  addonName: {
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  addonTypes: {
-    fontSize: 13,
-    marginTop: 2,
-  },
-  addonVersion: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  addonDescription: {
-    fontSize: 15,
-    lineHeight: 22,
-    marginBottom: 16,
-  },
+  builtinBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.3 },
+  addonDescription: { fontSize: 13, lineHeight: 18, marginBottom: 12 },
+
+  // Actions
+  cardActionsRow: { marginTop: 2 },
   uninstallBtn: {
-    height: 44,
-    borderRadius: 22,
+    height: 40,
+    borderRadius: 12,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
   },
-  uninstallBtnText: {
-    fontSize: 15,
-    fontWeight: '600',
+  uninstallBtnText: { fontSize: 13, fontWeight: '700' },
+  primaryGradientBtn: { borderRadius: 12, overflow: 'hidden' },
+  primaryBtnGradient: {
+    height: 42,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
   },
-  builtinBadge: {
-    marginLeft: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
+  primaryBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+
+  // Repository & Preset
+  repoHeaderRow: { flexDirection: 'row', alignItems: 'center' },
+  presetRow: { flexDirection: 'row', gap: 8, marginVertical: 8 },
+  presetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
     borderWidth: 1,
   },
-  builtinBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.3,
-  },
+  presetChipText: { fontSize: 11, fontWeight: '700' },
   installInput: {
     borderWidth: 1,
     borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 15,
-    marginBottom: 15,
+    paddingHorizontal: 14,
+    height: 44,
+    fontSize: 13,
+    marginBottom: 10,
   },
-  installBtn: {
-    height: 48,
-    borderRadius: 14,
+  actionGridRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  halfActionBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
   },
-  installBtnText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '700',
-  }
+  halfActionText: { fontSize: 13, fontWeight: '700' },
 });

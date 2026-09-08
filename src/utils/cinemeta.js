@@ -51,16 +51,29 @@ const sanitizeMetaImages = (meta) => {
 };
 
 
-// In-memory cache: key â†’ { data, ts }
-const cache = new Map();
+// In-memory LRU cache: key -> { data, ts }
+// Capped at MAX_CACHE_ENTRIES to prevent unbounded JavaScript heap expansion.
+export const MAX_CACHE_ENTRIES = 25;
+export const cache = new Map();
 // Track in-flight revalidations so we don't double-fetch
 const revalidating = new Set();
 
-const getCached = (key) => {
-  return cache.get(key) || null;
+export const getCached = (key) => {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  // Re-insert to keep active entries fresh in Map iteration order (LRU)
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry;
 };
 
-const setCache = (key, data) => {
+export const setCache = (key, data) => {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey) cache.delete(oldestKey);
+  }
   cache.set(key, { data, ts: Date.now() });
 };
 

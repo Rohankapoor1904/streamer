@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Alert,
@@ -21,7 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import InlineStreamList from '../components/InlineStreamList';
 import AnimatedCard from '../components/AnimatedCard';
-import { searchAllAddons, getInbuiltAddons } from '../utils/addons';
+import { getInbuiltAddons, isStreamCapableAddon } from '../utils/addons';
 import { extensionManager } from '../utils/ExtensionManager';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -29,7 +29,8 @@ import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 
-const HERO_HEIGHT = 360;
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const HERO_HEIGHT = 380;
 
 const getStreamDedupKey = (stream) => {
   if (!stream) return '';
@@ -62,7 +63,7 @@ const EpisodeImage = React.memo(({ uri, fallbackUri, title, style, theme }) => {
   if (!finalUri) {
     return (
       <View style={[style, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
-        <Ionicons name="image-outline" size={20} color={theme.colors.textSecondary} />
+        <Ionicons name="image-outline" size={22} color={theme.colors.textSecondary} />
       </View>
     );
   }
@@ -70,9 +71,10 @@ const EpisodeImage = React.memo(({ uri, fallbackUri, title, style, theme }) => {
   return (
     <Image
       source={{ uri: finalUri }}
+      recyclingKey={finalUri}
       style={style}
       contentFit="cover"
-      cachePolicy="memory-disk"
+      cachePolicy="disk"
       transition={200}
       onError={() => {
         if (!imgError && secureFallback && finalUri !== secureFallback) {
@@ -107,16 +109,18 @@ const openYouTubeLink = async (url, fallbackVideoId) => {
 
 const MovieDetailsScreen = ({ route, navigation }) => {
   const { item, type } = route.params || {};
-  const [meta, setMeta] = useState(item);
+  const [meta, setMeta] = useState(item || {});
   const [isTransitionFinished, setIsTransitionFinished] = useState(false);
   const [streams, setStreams] = useState([]);       // addon/torrent streams (have URLs already)
   const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
-  const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider (searching, available, unavailable)
+  const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider
   const [loadingStreams, setLoadingStreams] = useState(false);
   const [playTrailerOnBanner, setPlayTrailerOnBanner] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [selectedEpisode, setSelectedEpisode] = useState(null);
   const [watchedEpisodes, setWatchedEpisodes] = useState({});
+  const [isPlotExpanded, setIsPlotExpanded] = useState(false);
+
   useFocusEffect(
     useCallback(() => {
       const loadWatched = async () => {
@@ -137,6 +141,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       void loadWatched();
     }, [item?.id, meta?.id])
   );
+
   const [heroImgError, setHeroImgError] = useState(false);
   const [logoImgError, setLogoImgError] = useState(false);
   const pendingStreamBatchRef = useRef([]);
@@ -204,7 +209,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       console.error('Failed to load full meta:', err);
     }
 
-
     // Load watched state
     try {
       const watchedStr = await AsyncStorage.getItem(`@adm_watched_${item.id}`);
@@ -216,7 +220,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   };
 
   const toggleWatched = async (videoId) => {
-    console.log('[MovieDetails] toggleWatched called for videoId:', videoId);
     const next = { ...watchedEpisodes };
     if (next[videoId]) {
       delete next[videoId];
@@ -230,11 +233,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   };
 
   const openStreams = (season, episode) => {
-    // Abort movie inline stream loading immediately so it doesn't run in the background
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
-    console.log('[MovieDetails] openStreams called for season:', season, 'episode:', episode);
     navigation.navigate('StreamList', {
       meta: meta,
       streamType: mediaType,
@@ -271,7 +272,8 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       return uniqueNew.length > 0 ? [...prev, ...uniqueNew] : prev;
     });
   };
-const queueStreams = (newStreams, signal) => {
+
+  const queueStreams = (newStreams, signal) => {
     if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
     pendingStreamBatchRef.current.push(...newStreams);
     if (streamFlushTimerRef.current) return;
@@ -279,8 +281,6 @@ const queueStreams = (newStreams, signal) => {
   };
 
   // 2-PHASE STREAM LOADING (Vega architecture)
-  // For Movies: load source cards and streams inline
-  // For Series: user chooses Season & Episode first, and streams load on StreamListScreen
   useEffect(() => {
     if (itemId && !isSeries && mediaType !== 'series') {
       const controller = new AbortController();
@@ -315,8 +315,21 @@ const queueStreams = (newStreams, signal) => {
 
       if (signal?.aborted) return;
 
-      // Addon streams (Torrentio etc.) — already have URLs, add directly (for movies)
-      const addStream = (newStreams) => queueStreams(newStreams, signal);
+      // Populate stream-capable addons as initial source cards (on-demand Phase 1)
+      const addonSources = effectiveAddons
+        .filter(a => isStreamCapableAddon(a.resources))
+        .map(addon => ({
+          providerValue: `addon_${addon.id || addon.name}`,
+          providerName: addon.name || 'Addon',
+          postTitle: addon.description || `Search streams via ${addon.name || 'Addon'}`,
+          quality: 'Multi',
+          languages: [],
+          size: null,
+          isTorrent: true,
+          isAddon: true,
+          addon: addon,
+        }));
+      setSources(addonSources);
 
       let queryMeta = {
         name: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Movie',
@@ -343,13 +356,7 @@ const queueStreams = (newStreams, signal) => {
         } catch (_) {}
       }
 
-      // PHASE 1A: Stremio addons (Torrentio, YTS etc.) — for movies, query all addons
-      const addonPromise = !isSeries ? searchAllAddons(
-        effectiveAddons, mediaType || 'movie', itemId,
-        null, null, addStream, signal
-      ).catch(err => console.warn('[MovieDetailsScreen] Addon search error:', err?.message)) : Promise.resolve([]);
-
-      // PHASE 1B: Site scrapers — only getSearchPosts, returns Source Cards fast (2-4s)
+      // PHASE 1: Site scrapers fast discovery (getSearchPosts only, on-demand without auto-extracting streams)
       const addSource = (sourceCard) => {
         if (signal?.aborted) return;
         setSources(prev => {
@@ -370,19 +377,16 @@ const queueStreams = (newStreams, signal) => {
       };
 
       const streamType = mediaType || (isSeries ? 'series' : 'movie');
-      // Pass addStream so matched providers auto-extract playable streams
-      // progressively (Phase-2) instead of only showing tap-to-resolve cards —
-      // the details screen then lists the maximum number of streams.
       const scraperPostsPromise = extensionManager.getProviderPosts(
         queryMeta,
         streamType,
         signal,
         addSource,
-        handleProviderStatus,
-        addStream
+        handleProviderStatus
+        // On-demand: do NOT pass addStream here! Streams load only after user clicks a specific source!
       ).catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
-      await Promise.allSettled([addonPromise, scraperPostsPromise]);
+      await scraperPostsPromise;
     } catch (e) {
       console.warn('loadProviderSources error', e?.message || e);
     } finally {
@@ -390,7 +394,6 @@ const queueStreams = (newStreams, signal) => {
     }
   };
 
-  // PHASE 2: When user taps a provider source card, open dedicated StreamList page for that provider
   const handleSourceTap = useCallback((source) => {
     const streamType = mediaType || item?.type || meta?.type || route.params?.type || (isSeries ? 'series' : 'movie');
     navigation.navigate('StreamList', {
@@ -408,10 +411,11 @@ const queueStreams = (newStreams, signal) => {
       id: itemId,
       season: isSeries ? selectedSeason : undefined,
       episode: isSeries ? 1 : undefined,
-      targetProvider: source.providerValue,
-      targetProviderName: source.providerName,
-      targetPostLink: source.postLink,
-      targetPostTitle: source.postTitle,
+      targetProvider: source.isAddon ? undefined : source.providerValue,
+      targetProviderName: source.isAddon ? undefined : source.providerName,
+      targetPostLink: source.isAddon ? undefined : source.postLink,
+      targetPostTitle: source.isAddon ? undefined : source.postTitle,
+      targetAddon: source.isAddon ? source.addon : undefined,
     });
   }, [meta, item, itemId, route.params, navigation, mediaType, isSeries, selectedSeason]);
 
@@ -425,19 +429,15 @@ const queueStreams = (newStreams, signal) => {
       <style>
         body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
         .video-container { position: relative; width: 100%; height: 100%; overflow: hidden; }
-        
-        /* Crop the native iframe slightly at the top and bottom to hide YouTube header/title/logo overlays */
         .player-wrapper {
           position: absolute;
           top: -70px;
           left: 0;
           width: 100%;
           height: calc(100% + 140px);
-          pointer-events: none; /* Disables clicking directly on native YouTube elements */
+          pointer-events: none;
         }
         #yt-player { width: 100%; height: 100%; border: none; }
-
-        /* Custom overlay controls */
         .controls-overlay {
           position: absolute;
           top: 0;
@@ -453,14 +453,7 @@ const queueStreams = (newStreams, signal) => {
           transition: opacity 0.3s ease-in-out;
           opacity: 1;
         }
-        
-        /* Top bar */
-        .top-bar {
-          width: 100%;
-          height: 50px;
-        }
-        
-        /* Centered Play/Pause Button */
+        .top-bar { width: 100%; height: 50px; }
         .center-control {
           flex: 1;
           display: flex;
@@ -472,41 +465,28 @@ const queueStreams = (newStreams, signal) => {
           width: 68px;
           height: 68px;
           border-radius: 50%;
-          background: rgba(0, 0, 0, 0.6);
-          border: 1.5px solid rgba(255, 255, 255, 0.7);
+          background: rgba(0, 0, 0, 0.65);
+          border: 1.5px solid rgba(255, 255, 255, 0.75);
           backdrop-filter: blur(4px);
           -webkit-backdrop-filter: blur(4px);
           display: flex;
           justify-content: center;
           align-items: center;
           cursor: pointer;
-          box-shadow: 0 4px 12px rgba(0,0,0,0.5);
-          transition: transform 0.1s ease, background-color 0.2s;
+          box-shadow: 0 4px 14px rgba(0,0,0,0.5);
+          transition: transform 0.1s ease;
         }
-        .play-pause-btn:active {
-          transform: scale(0.9);
-          background: rgba(0, 0, 0, 0.85);
-        }
+        .play-pause-btn:active { transform: scale(0.9); }
         .play-icon {
           width: 0; 
           height: 0; 
           border-top: 12px solid transparent;
           border-bottom: 12px solid transparent;
           border-left: 20px solid #fff;
-          margin-left: 6px;
+          margin-left: 5px;
         }
-        .pause-icon {
-          display: flex;
-          gap: 6px;
-        }
-        .pause-bar {
-          width: 6px;
-          height: 20px;
-          background-color: #fff;
-          border-radius: 2px;
-        }
-
-        /* Bottom bar */
+        .pause-icon { display: flex; gap: 6px; }
+        .pause-bar { width: 6px; height: 20px; background-color: #fff; border-radius: 2px; }
         .bottom-bar {
           width: 100%;
           display: flex;
@@ -516,8 +496,6 @@ const queueStreams = (newStreams, signal) => {
           box-sizing: border-box;
           background: linear-gradient(to top, rgba(0,0,0,0.7), transparent);
         }
-        
-        /* Redirect button styled beautifully */
         .youtube-redirect-btn {
           background: #FF0000;
           padding: 8px 16px;
@@ -531,11 +509,6 @@ const queueStreams = (newStreams, signal) => {
           font-size: 13px;
           font-weight: 700;
           box-shadow: 0 4px 10px rgba(255, 0, 0, 0.3);
-          transition: transform 0.1s ease, background-color 0.2s;
-        }
-        .youtube-redirect-btn:active {
-          transform: scale(0.95);
-          background: #CC0000;
         }
         .youtube-logo-icon {
           width: 16px;
@@ -562,16 +535,13 @@ const queueStreams = (newStreams, signal) => {
         <div class="player-wrapper">
           <div id="yt-player"></div>
         </div>
-        
         <div class="controls-overlay" id="controls-overlay">
           <div class="top-bar"></div>
-          
           <div class="center-control" id="center-control">
             <div class="play-pause-btn" id="play-pause-btn">
               <div class="play-icon" id="btn-icon"></div>
             </div>
           </div>
-          
           <div class="bottom-bar">
             <button class="youtube-redirect-btn" id="redirect-btn">
               <div class="youtube-logo-icon"></div>
@@ -580,13 +550,11 @@ const queueStreams = (newStreams, signal) => {
           </div>
         </div>
       </div>
-
       <script>
         var tag = document.createElement('script');
         tag.src = "https://www.youtube.com/iframe_api";
         var firstScriptTag = document.getElementsByTagName('script')[0];
         firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
-
         var player;
         var isPlaying = false;
         var controlsTimeout;
@@ -613,11 +581,7 @@ const queueStreams = (newStreams, signal) => {
             }
           });
         }
-
-        function onPlayerReady(event) {
-          event.target.playVideo();
-        }
-
+        function onPlayerReady(event) { event.target.playVideo(); }
         function onPlayerStateChange(event) {
           var icon = document.getElementById('btn-icon');
           if (event.data == YT.PlayerState.PLAYING) {
@@ -632,55 +596,32 @@ const queueStreams = (newStreams, signal) => {
             showControls();
           }
         }
-
         var playPauseBtn = document.getElementById('play-pause-btn');
         playPauseBtn.addEventListener('click', function(e) {
           e.stopPropagation();
           if (player) {
-            if (isPlaying) {
-              player.pauseVideo();
-            } else {
-              player.playVideo();
-            }
+            if (isPlaying) { player.pauseVideo(); } else { player.playVideo(); }
           }
         });
-
         var redirectBtn = document.getElementById('redirect-btn');
         redirectBtn.addEventListener('click', function(e) {
           e.stopPropagation();
           window.location.href = 'https://www.youtube.com/watch?v=${trailerId}';
         });
-
         var overlay = document.getElementById('controls-overlay');
-        overlay.addEventListener('click', function() {
-          toggleControlsVisibility();
-        });
-
+        overlay.addEventListener('click', function() { toggleControlsVisibility(); });
         function toggleControlsVisibility() {
-          if (overlay.style.opacity === '0') {
-            showControls();
-          } else {
-            hideControls();
-          }
+          if (overlay.style.opacity === '0') { showControls(); } else { hideControls(); }
         }
-
         function showControls() {
           overlay.style.opacity = '1';
-          if (isPlaying) {
-            resetControlsTimeout();
-          }
+          if (isPlaying) { resetControlsTimeout(); }
         }
-
-        function hideControls() {
-          overlay.style.opacity = '0';
-        }
-
+        function hideControls() { overlay.style.opacity = '0'; }
         function resetControlsTimeout() {
           clearTimeout(controlsTimeout);
           controlsTimeout = setTimeout(function() {
-            if (isPlaying) {
-              hideControls();
-            }
+            if (isPlaying) { hideControls(); }
           }, 3000);
         }
       </script>
@@ -690,9 +631,11 @@ const queueStreams = (newStreams, signal) => {
 
   return (
     <View style={{ flex: 1 }}>
-
-      <ScrollView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-        {/* Immersive Hero */}
+      <ScrollView
+        style={[styles.container, { backgroundColor: theme.colors.background }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Immersive Hero Backdrop */}
         <View style={styles.heroWrap}>
           {playTrailerOnBanner && trailerId ? (
             <View style={StyleSheet.absoluteFill}>
@@ -709,7 +652,6 @@ const queueStreams = (newStreams, signal) => {
                 originWhitelist={['*']}
                 onShouldStartLoadWithRequest={(request) => {
                   const url = request.url;
-                  // Allow loading of initial document and embed resources
                   if (
                     url === 'about:blank' ||
                     url.startsWith('data:') ||
@@ -721,7 +663,6 @@ const queueStreams = (newStreams, signal) => {
                   ) {
                     return true;
                   }
-                  // Intercept links to open in external YouTube app/browser
                   if (url.includes('youtube.com') || url.includes('youtu.be') || url.includes('youtube-nocookie.com')) {
                     void openYouTubeLink(url, trailerId);
                     return false;
@@ -730,10 +671,10 @@ const queueStreams = (newStreams, signal) => {
                 }}
               />
               <TouchableOpacity
-                style={styles.bannerCloseBtn}
+                style={[styles.bannerCloseBtn, { backgroundColor: 'rgba(10, 13, 20, 0.75)', borderColor: theme.colors.glassBorder }]}
                 onPress={() => setPlayTrailerOnBanner(false)}
               >
-                <Ionicons name="close" size={20} color="#fff" />
+                <Ionicons name="close" size={18} color="#fff" />
               </TouchableOpacity>
             </View>
           ) : (
@@ -745,35 +686,50 @@ const queueStreams = (newStreams, signal) => {
                 const secureBg = rawBg && /^http:\/\//i.test(rawBg) ? rawBg.replace(/^http:\/\//i, 'https://') : rawBg;
                 if (!isTransitionFinished || !secureBg || heroImgError) {
                   return (
-                    <View style={[styles.heroImage, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.cardBackgroundAlt || '#1A2232' }]}>
-                      <Ionicons name="film-outline" size={48} color="#4A4A5A" style={{ opacity: 0.8 }} />
-                      <Text style={{ color: theme.colors.textSecondary, marginTop: 8, fontWeight: '600', fontSize: 14 }}>{meta.name}</Text>
+                    <View style={[styles.heroImage, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
+                      <Ionicons name="film-outline" size={54} color={theme.colors.textTertiary} />
+                      <Text style={{ color: theme.colors.textSecondary, marginTop: 8, fontWeight: '600', fontSize: 14 }}>{meta.name || 'Loading details...'}</Text>
                     </View>
                   );
                 }
                 return (
                   <Image
                     source={{ uri: secureBg }}
-                    style={[styles.heroImage, { backgroundColor: theme.colors.cardBackgroundAlt }]}
+                    style={[styles.heroImage, { backgroundColor: theme.colors.skeletonBase }]}
                     contentFit="cover"
-                    cachePolicy="memory-disk"
+                    cachePolicy="disk"
                     transition={300}
                     onError={() => setHeroImgError(true)}
                   />
                 );
               })()}
-              <LinearGradient colors={theme.colors.heroGradient} style={styles.heroGradient} />
 
-              {/* Centered Play Button Overlay */}
+              {/* Top Soft Vignette (protects navigation buttons) */}
+              <LinearGradient
+                colors={['rgba(7,9,14,0.75)', 'transparent']}
+                style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 90 }}
+              />
+
+              {/* Bottom Cinematic Gradient Fade into surface */}
+              <LinearGradient
+                colors={['transparent', 'rgba(7,9,14,0.4)', 'rgba(7,9,14,0.85)', theme.colors.background]}
+                locations={[0, 0.45, 0.8, 1]}
+                style={styles.heroGradient}
+              />
+
+              {/* Centered Trailer Play Button */}
               {trailerId ? (
                 <TouchableOpacity
                   style={styles.bannerPlayBtn}
-                  activeOpacity={0.8}
+                  activeOpacity={0.82}
                   onPress={() => setPlayTrailerOnBanner(true)}
                 >
-                  <View style={styles.bannerPlayIconCircle}>
-                    <Ionicons name="play" size={28} color="#fff" style={{ marginLeft: 4 }} />
-                  </View>
+                  <LinearGradient
+                    colors={['rgba(255,255,255,0.25)', 'rgba(0,0,0,0.6)']}
+                    style={styles.bannerPlayIconCircle}
+                  >
+                    <Ionicons name="play" size={28} color="#fff" style={{ marginLeft: 3 }} />
+                  </LinearGradient>
                 </TouchableOpacity>
               ) : null}
             </>
@@ -781,7 +737,7 @@ const queueStreams = (newStreams, signal) => {
         </View>
 
         <View style={styles.content}>
-          {/* Title + Meta Row */}
+          {/* Title or Transparent Metahub Logo */}
           {(() => {
             const imdbId = meta?.id || meta?.imdb_id || item?.id || item?.imdb_id;
             const cleanImdbId = imdbId ? imdbId.split(':')[0] : null;
@@ -790,71 +746,124 @@ const queueStreams = (newStreams, signal) => {
 
             if (secureLogo && !logoImgError) {
               return (
-                <Image
-                  source={{ uri: secureLogo }}
-                  style={styles.titleLogo}
-                  contentFit="contain"
-                  cachePolicy="memory-disk"
-                  transition={200}
-                  onError={() => setLogoImgError(true)}
-                />
+                <View style={styles.logoContainer}>
+                  <Image
+                    source={{ uri: secureLogo }}
+                    style={styles.titleLogo}
+                    contentFit="contain"
+                    cachePolicy="disk"
+                    transition={200}
+                    onError={() => setLogoImgError(true)}
+                  />
+                </View>
               );
             }
             return <Text style={[styles.title, { color: theme.colors.text }]}>{meta.name}</Text>;
           })()}
+
           {!isTransitionFinished ? (
             <View style={{ paddingVertical: 80, alignItems: 'center', justifyContent: 'center' }}>
               <ActivityIndicator size="large" color={theme.colors.primary} />
             </View>
           ) : (
             <>
+              {/* Metadata Badges Row */}
               <View style={styles.metaRow}>
-                <View style={styles.metaLeft}>
-                  {meta.runtime ? <Text style={[styles.metaItemText, { color: theme.colors.textSecondary }]}>{formatRuntime(meta.runtime)}</Text> : null}
-                  {meta.runtime && meta.year ? <Text style={[styles.metaDot, { color: theme.colors.textSecondary }]}>•</Text> : null}
-                  {meta.year ? <Text style={[styles.metaItemText, { color: theme.colors.textSecondary }]}>{meta.year}</Text> : null}
-                  {meta.year && meta.imdbRating ? <Text style={[styles.metaDot, { color: theme.colors.textSecondary }]}>•</Text> : null}
-                  {meta.imdbRating ? (
-                    <View style={styles.imdbInline}>
-                      <Text style={[styles.metaItemText, { color: theme.colors.textSecondary, marginRight: 6 }]}>{meta.imdbRating}</Text>
-                      <View style={styles.imdbBadge}>
-                        <Text style={styles.imdbText}>IMDb</Text>
-                      </View>
-                    </View>
-                  ) : null}
+                {meta.year ? (
+                  <View style={[styles.metaBadge, { backgroundColor: theme.colors.pillBackground || 'rgba(255,255,255,0.08)', borderColor: theme.colors.pillBorder || theme.colors.glassBorder }]}>
+                    <Text style={[styles.metaBadgeText, { color: theme.colors.text }]}>{meta.year}</Text>
+                  </View>
+                ) : null}
+
+                {meta.runtime ? (
+                  <View style={[styles.metaBadge, { backgroundColor: theme.colors.pillBackground || 'rgba(255,255,255,0.08)', borderColor: theme.colors.pillBorder || theme.colors.glassBorder }]}>
+                    <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} style={{ marginRight: 3 }} />
+                    <Text style={[styles.metaBadgeText, { color: theme.colors.textSecondary }]}>{formatRuntime(meta.runtime)}</Text>
+                  </View>
+                ) : null}
+
+                {meta.imdbRating ? (
+                  <View style={[styles.metaBadge, styles.imdbBadge]}>
+                    <Ionicons name="star" size={11} color={theme.colors.gold} style={{ marginRight: 3 }} />
+                    <Text style={[styles.metaBadgeText, { color: theme.colors.gold, fontWeight: '800' }]}>{meta.imdbRating}</Text>
+                    <Text style={styles.imdbLabel}>IMDb</Text>
+                  </View>
+                ) : null}
+
+                <View style={[styles.metaBadge, { backgroundColor: 'rgba(255,255,255,0.06)', borderColor: 'rgba(255,255,255,0.1)' }]}>
+                  <Text style={[styles.metaBadgeText, { color: '#CBD5E1', fontSize: 10, letterSpacing: 0.5 }]}>4K ULTRA HD</Text>
                 </View>
               </View>
 
-              {/* Quick Actions Bar */}
+              {/* Quick Actions Row */}
               <View style={styles.quickActionsRow}>
+                {/* Watch Trailer Button (Primary Pill) */}
                 {trailerId ? (
                   <TouchableOpacity
-                    style={[styles.actionIcon, { borderColor: theme.colors.glassBorder, backgroundColor: theme.colors.glassBackground }]}
+                    style={styles.trailerActionBtn}
+                    activeOpacity={0.85}
                     onPress={() => setPlayTrailerOnBanner(true)}
                   >
-                    <Ionicons name="logo-youtube" size={18} color="#FF0000" />
+                    <LinearGradient
+                      colors={['#DC2626', '#B91C1C']}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={styles.trailerActionGradient}
+                    >
+                      <Ionicons name="logo-youtube" size={16} color="#fff" />
+                      <Text style={styles.trailerActionText}>Trailer</Text>
+                    </LinearGradient>
                   </TouchableOpacity>
                 ) : null}
+
+                {/* Watched Toggle Icon */}
                 {mediaType === 'movie' && (
                   <TouchableOpacity
-                    style={[styles.actionIcon, { borderColor: isMovieWatched ? theme.colors.gold : theme.colors.glassBorder, backgroundColor: isMovieWatched ? 'rgba(251, 191, 36, 0.15)' : theme.colors.glassBackground }]}
+                    style={[
+                      styles.actionIcon,
+                      {
+                        borderColor: isMovieWatched ? theme.colors.gold : theme.colors.glassBorder,
+                        backgroundColor: isMovieWatched ? 'rgba(251, 191, 36, 0.18)' : theme.colors.glassBackground,
+                      }
+                    ]}
+                    activeOpacity={0.8}
                     onPress={() => toggleWatched('movie')}
                   >
-                    <Ionicons name={isMovieWatched ? "eye" : "eye-outline"} size={18} color={isMovieWatched ? theme.colors.gold : theme.colors.text} />
+                    <Ionicons
+                      name={isMovieWatched ? "eye" : "eye-outline"}
+                      size={18}
+                      color={isMovieWatched ? theme.colors.gold : theme.colors.text}
+                    />
                   </TouchableOpacity>
                 )}
+
+                {/* Like / Bookmark Icon */}
                 <TouchableOpacity
-                  style={[styles.actionIcon, { borderColor: isLiked ? theme.colors.primary : theme.colors.glassBorder, backgroundColor: isLiked ? theme.colors.primaryLight : theme.colors.glassBackground }]}
+                  style={[
+                    styles.actionIcon,
+                    {
+                      borderColor: isLiked ? '#ff4757' : theme.colors.glassBorder,
+                      backgroundColor: isLiked ? 'rgba(255, 71, 87, 0.18)' : theme.colors.glassBackground,
+                    }
+                  ]}
+                  activeOpacity={0.8}
                   onPress={() => toggleLikeItem(meta)}
                 >
-                  <Ionicons name={isLiked ? "heart" : "heart-outline"} size={18} color={isLiked ? "#ff4757" : theme.colors.text} />
+                  <Ionicons
+                    name={isLiked ? "heart" : "heart-outline"}
+                    size={18}
+                    color={isLiked ? "#ff4757" : theme.colors.text}
+                  />
                 </TouchableOpacity>
+
+                {/* Share Details Icon */}
                 <TouchableOpacity
                   style={[styles.actionIcon, { borderColor: theme.colors.glassBorder, backgroundColor: theme.colors.glassBackground }]}
+                  activeOpacity={0.8}
                   onPress={async () => {
                     try {
                       const shareUrl = meta.imdb_id || (meta.id && String(meta.id).startsWith('tt') ? `https://www.imdb.com/title/${meta.id}` : null);
-                      const shareText = `Watch "${meta.name || 'Movie'}" on Streamer!${shareUrl ? `\n${shareUrl}` : ''}`;
+                      const shareText = `Watch "${meta.name || 'Movie'}" on ADM Streamer!${shareUrl ? `\n${shareUrl}` : ''}`;
                       if (await Sharing.isAvailableAsync()) {
                         await Clipboard.setStringAsync(shareText);
                         Alert.alert("Link Copied", `Title copied to clipboard:\n${shareText}`);
@@ -871,44 +880,86 @@ const queueStreams = (newStreams, signal) => {
                 </TouchableOpacity>
               </View>
 
-              {/* Description */}
-              <Text style={[styles.plot, { color: theme.colors.textSecondary }]}>
-                {meta.description || 'No description available.'}
-              </Text>
+              {/* Plot / Synopsis with Expandable Read More */}
+              <View style={styles.plotContainer}>
+                <Text
+                  style={[styles.plot, { color: theme.colors.textSecondary }]}
+                  numberOfLines={isPlotExpanded ? undefined : 3}
+                >
+                  {meta.description || 'No description available for this title.'}
+                </Text>
+                {meta.description && meta.description.length > 180 && (
+                  <TouchableOpacity
+                    onPress={() => setIsPlotExpanded(!isPlotExpanded)}
+                    style={styles.readMoreBtn}
+                  >
+                    <Text style={[styles.readMoreText, { color: theme.colors.primary }]}>
+                      {isPlotExpanded ? 'Show less' : 'Read more'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
 
               {/* Genre Pills */}
               {genres.length > 0 && (
                 <View style={styles.genreRow}>
                   {genres.map((g, i) => (
-                    <View key={i} style={[styles.genrePill, { backgroundColor: theme.colors.pillBackground || '#1A2232' }]}>
-                      <Text style={[styles.genrePillText, { color: '#E0E0E0' }]}>{g}</Text>
+                    <View
+                      key={i}
+                      style={[
+                        styles.genrePill,
+                        {
+                          backgroundColor: theme.colors.surfaceElevated || theme.colors.pillBackground,
+                          borderColor: theme.colors.glassBorder,
+                        }
+                      ]}
+                    >
+                      <Text style={[styles.genrePillText, { color: theme.colors.textSecondary }]}>{g}</Text>
                     </View>
                   ))}
                 </View>
               )}
 
-              {/* Cast */}
+              {/* Cast Chips */}
               {meta.cast && meta.cast.length > 0 && (
                 <View style={styles.crewSection}>
                   <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>CAST</Text>
                   <View style={styles.crewRow}>
                     {meta.cast.slice(0, 5).map((person, i) => (
-                      <View key={i} style={[styles.crewPill, { backgroundColor: theme.colors.cardBackgroundAlt || '#1A2232' }]}>
-                        <Text style={[styles.crewPillText, { color: '#E0E0E0' }]}>{person}</Text>
+                      <View
+                        key={i}
+                        style={[
+                          styles.crewPill,
+                          {
+                            backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
+                            borderColor: theme.colors.borderLight || theme.colors.border,
+                          }
+                        ]}
+                      >
+                        <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{person}</Text>
                       </View>
                     ))}
                   </View>
                 </View>
               )}
 
-              {/* Writer */}
+              {/* Director / Writer */}
               {((meta.writer && meta.writer.length > 0) || (meta.director && meta.director.length > 0)) && (
                 <View style={styles.crewSection}>
                   <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>{meta.writer ? 'WRITER' : 'DIRECTOR'}</Text>
                   <View style={styles.crewRow}>
                     {(meta.writer || meta.director).slice(0, 3).map((person, i) => (
-                      <View key={i} style={[styles.crewPill, { backgroundColor: theme.colors.cardBackgroundAlt || '#1A2232' }]}>
-                        <Text style={[styles.crewPillText, { color: '#E0E0E0' }]}>{person}</Text>
+                      <View
+                        key={i}
+                        style={[
+                          styles.crewPill,
+                          {
+                            backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
+                            borderColor: theme.colors.borderLight || theme.colors.border,
+                          }
+                        ]}
+                      >
+                        <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{person}</Text>
                       </View>
                     ))}
                   </View>
@@ -916,52 +967,67 @@ const queueStreams = (newStreams, signal) => {
               )}
 
               {/* Separator */}
-              <View style={[styles.separator, { backgroundColor: theme.colors.border, marginTop: 8 }]} />
+              <View style={[styles.separator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />
 
-              {/* Series Controls */}
+              {/* Series Controls: Season & Episodes */}
               {mediaType === 'series' && (
                 <View style={styles.seriesControls}>
-
-                  {/* Horizontal Season Selector */}
+                  {/* Season Switcher Pills */}
                   {meta.videos && (
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.seasonScroll} contentContainerStyle={{ gap: 24, paddingHorizontal: 4 }}>
-                      {[...new Set(meta.videos.map(v => v.season))]
-                        .filter(s => s >= 0)
-                        .sort((a, b) => a - b)
-                        .map(s => (
-                          <TouchableOpacity
-                            key={`season-${s}`}
-                            style={[
-                              styles.seasonTab,
-                              { backgroundColor: selectedSeason === s ? theme.colors.primary : theme.colors.inputBackground },
-                              selectedSeason === s && {
-                                shadowColor: theme.colors.primary,
-                                shadowOffset: { width: 0, height: 4 },
-                                shadowOpacity: 0.35,
-                                shadowRadius: 8,
-                                elevation: 5,
-                              }
-                            ]}
-                            onPress={() => {
-                              setSelectedSeason(s);
-                              setSelectedEpisode(null);
-                            }}
-                          >
-                            <Text style={[styles.seasonTabText, { color: selectedSeason === s ? '#fff' : theme.colors.textSecondary, fontWeight: selectedSeason === s ? '800' : '600' }]}>
-                              Season {s}
-                            </Text>
-                          </TouchableOpacity>
-                        ))}
-                    </ScrollView>
+                    <View style={styles.seasonScrollWrap}>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={{ gap: 10, paddingHorizontal: 2 }}
+                      >
+                        {[...new Set(meta.videos.map(v => v.season))]
+                          .filter(s => s >= 0)
+                          .sort((a, b) => a - b)
+                          .map(s => {
+                            const isSeasonActive = selectedSeason === s;
+                            return (
+                              <TouchableOpacity
+                                key={`season-${s}`}
+                                style={[
+                                  styles.seasonTab,
+                                  {
+                                    backgroundColor: isSeasonActive ? theme.colors.primaryLight : (theme.colors.surfaceElevated || theme.colors.surface),
+                                    borderColor: isSeasonActive ? theme.colors.primary : theme.colors.glassBorder,
+                                  }
+                                ]}
+                                activeOpacity={0.8}
+                                onPress={() => {
+                                  setSelectedSeason(s);
+                                  setSelectedEpisode(null);
+                                }}
+                              >
+                                {isSeasonActive && (
+                                  <View style={[styles.seasonActiveDot, { backgroundColor: theme.colors.primary }]} />
+                                )}
+                                <Text
+                                  style={[
+                                    styles.seasonTabText,
+                                    {
+                                      color: isSeasonActive ? theme.colors.primary : theme.colors.textSecondary,
+                                      fontWeight: isSeasonActive ? '800' : '600'
+                                    }
+                                  ]}
+                                >
+                                  Season {s}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                      </ScrollView>
+                    </View>
                   )}
 
-                  {/* Vertical Episode List for Selected Season */}
+                  {/* Vertical Episode Cards */}
                   {meta.videos && (
                     <View style={styles.episodesList}>
-                      {meta.videos.filter(v => v.season === selectedSeason).sort((a, b) => a.episode - b.episode).map((ep, index) => {
+                      {meta.videos.filter(v => v.season === selectedSeason).sort((a, b) => a.episode - b.episode).map((ep) => {
                         const videoId = `${ep.season}:${ep.episode}`;
                         const isWatched = watchedEpisodes[videoId];
-                        const isActive = selectedEpisode === ep.episode;
 
                         const isUpcoming = (() => {
                           if (!ep.released) return false;
@@ -976,11 +1042,8 @@ const queueStreams = (newStreams, signal) => {
                               styles.episodeCard,
                               {
                                 backgroundColor: theme.colors.cardBackground,
-                                borderColor: theme.colors.border,
-                                borderWidth: 1,
-                                padding: 0,
+                                borderColor: theme.colors.glassBorder,
                                 opacity: isUpcoming ? 0.65 : 1,
-                                marginBottom: 12,
                               }
                             ]}
                             onPress={isUpcoming ? undefined : () => {
@@ -990,7 +1053,8 @@ const queueStreams = (newStreams, signal) => {
                             disabled={isUpcoming}
                             activeOpacity={isUpcoming ? 1 : 0.7}
                           >
-                            <View style={{ flex: 1, flexDirection: 'row', padding: 10 }}>
+                            <View style={styles.episodeCardContent}>
+                              {/* Thumbnail preview with play badge */}
                               <View style={[styles.epImageContainer, { backgroundColor: theme.colors.skeletonBase }]}>
                                 <EpisodeImage
                                   uri={ep.thumbnail}
@@ -999,46 +1063,62 @@ const queueStreams = (newStreams, signal) => {
                                   style={styles.epImage}
                                   theme={theme}
                                 />
+                                {!isUpcoming && (
+                                  <View style={styles.epPlayOverlay}>
+                                    <Ionicons name="play" size={14} color="#fff" />
+                                  </View>
+                                )}
                               </View>
+
+                              {/* Episode Metadata */}
                               <View style={styles.epInfo}>
                                 <View style={styles.epHeader}>
                                   <Text style={[styles.epTitle, { color: theme.colors.text }]} numberOfLines={2}>
                                     {ep.episode}. {ep.name || ep.title}
                                   </Text>
                                   {isUpcoming && (
-                                    <View style={[styles.comingSoonBadge, { backgroundColor: theme.colors.gold + '25', borderColor: theme.colors.gold, borderWidth: 1 }]}>
-                                      <Text style={[styles.comingSoonText, { color: theme.colors.gold }]}>Coming Soon</Text>
+                                    <View style={[styles.comingSoonBadge, { backgroundColor: 'rgba(245, 158, 11, 0.2)', borderColor: theme.colors.gold }]}>
+                                      <Text style={[styles.comingSoonText, { color: theme.colors.gold }]}>Soon</Text>
                                     </View>
                                   )}
                                 </View>
-                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginVertical: 4 }}>
+
+                                <View style={styles.epMetaRow}>
                                   {ep.released && (
                                     <Text style={[styles.epDate, { color: theme.colors.textSecondary }]}>
-                                      {isUpcoming ? 'Scheduled: ' : ''}
                                       {new Date(ep.released).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
                                     </Text>
                                   )}
-                                  {(!isUpcoming && ep.released && (ep.runtime || meta.runtime)) && (
-                                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>•</Text>
-                                  )}
                                   {(!isUpcoming && (ep.runtime || meta.runtime)) && (
-                                    <Text style={[styles.epRuntime, { color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }]}>
-                                      {ep.runtime || meta.runtime}
-                                    </Text>
+                                    <>
+                                      <Text style={{ color: theme.colors.textSecondary, fontSize: 11 }}>•</Text>
+                                      <Text style={[styles.epRuntime, { color: theme.colors.textSecondary }]}>
+                                        {formatRuntime(ep.runtime || meta.runtime)}
+                                      </Text>
+                                    </>
                                   )}
                                 </View>
-                                <Text style={[styles.epDesc, { color: theme.colors.textSecondary }]} numberOfLines={4}>
-                                  {ep.overview || ep.description || (isUpcoming && ep.released ? `This episode is scheduled to release on ${new Date(ep.released).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.` : 'No description available')}
+
+                                <Text style={[styles.epDesc, { color: theme.colors.textSecondary }]} numberOfLines={3}>
+                                  {ep.overview || ep.description || (isUpcoming && ep.released ? `Scheduled to air on ${new Date(ep.released).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.` : 'No synopsis available.')}
                                 </Text>
                               </View>
                             </View>
 
+                            {/* Watched Toggle button */}
                             {!isUpcoming && (
                               <TouchableOpacity
-                                style={styles.epWatchedToggle}
+                                style={[
+                                  styles.epWatchedToggle,
+                                  {
+                                    backgroundColor: isWatched ? 'rgba(245, 158, 11, 0.25)' : 'rgba(10, 13, 20, 0.75)',
+                                    borderColor: isWatched ? theme.colors.gold : theme.colors.glassBorder,
+                                  }
+                                ]}
+                                activeOpacity={0.8}
                                 onPress={() => toggleWatched(videoId)}
                               >
-                                <Ionicons name={isWatched ? "eye" : "eye-off"} size={16} color={isWatched ? theme.colors.gold : "#fff"} />
+                                <Ionicons name={isWatched ? "eye" : "eye-outline"} size={14} color={isWatched ? theme.colors.gold : "#fff"} />
                               </TouchableOpacity>
                             )}
                           </AnimatedCard>
@@ -1046,11 +1126,10 @@ const queueStreams = (newStreams, signal) => {
                       })}
                     </View>
                   )}
-
                 </View>
               )}
 
-              {/* Inline sources and streams (movies only) */}
+              {/* Inline Sources & Streams for Movies */}
               {!isSeries && mediaType !== 'series' && (
                 <InlineStreamList
                   meta={meta}
@@ -1074,62 +1153,275 @@ const queueStreams = (newStreams, signal) => {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  heroWrap: { width: '100%', height: HERO_HEIGHT, position: 'relative' },
-  heroImage: { width: '100%', height: '100%' },
-  heroGradient: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '70%' },
-  content: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 100 },
-  titleLogo: { width: 220, height: 80, resizeMode: 'contain', alignSelf: 'flex-start', marginBottom: 12 },
-  title: { fontSize: 30, fontWeight: '800', marginBottom: 12, letterSpacing: -0.5 },
-  metaRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' },
-  metaLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
-  metaItemText: { fontSize: 14, fontWeight: '600' },
-  metaDot: { fontSize: 16, marginHorizontal: 8, fontWeight: '800' },
-  imdbInline: { flexDirection: 'row', alignItems: 'center' },
-  imdbBadge: { backgroundColor: '#FFD700', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 },
-  imdbText: { color: '#000', fontSize: 11, fontWeight: '800' },
-  quickActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
+  heroWrap: {
+    width: '100%',
+    height: HERO_HEIGHT,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  heroImage: {
+    width: '100%',
+    height: '100%',
+  },
+  heroGradient: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: '75%',
+  },
+  content: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    paddingBottom: 110,
+  },
+  logoContainer: {
+    marginBottom: 14,
+    alignSelf: 'flex-start',
+  },
+  titleLogo: {
+    width: 260,
+    height: 90,
+    resizeMode: 'contain',
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: '800',
+    marginBottom: 12,
+    letterSpacing: -0.5,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 16,
+    flexWrap: 'wrap',
+  },
+  metaBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  metaBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  imdbBadge: {
+    backgroundColor: 'rgba(251, 191, 36, 0.15)',
+    borderColor: 'rgba(251, 191, 36, 0.4)',
+  },
+  imdbLabel: {
+    marginLeft: 4,
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#000',
+    backgroundColor: '#F59E0B',
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 3,
+  },
+  quickActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 18,
+  },
+  trailerActionBtn: {
+    borderRadius: 14,
+    overflow: 'hidden',
+    elevation: 3,
+  },
+  trailerActionGradient: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 9.5,
+    gap: 6,
+  },
+  trailerActionText: {
+    color: '#fff',
+    fontWeight: '800',
+    fontSize: 13,
+  },
   actionIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 13,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.05)',
   },
-  plot: { fontSize: 15, lineHeight: 24, marginBottom: 16 },
-  genreRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 20 },
-  genrePill: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 },
-  genrePillText: { fontSize: 13, fontWeight: '600' },
-  crewSection: { marginBottom: 16 },
-  crewTitle: { fontSize: 13, fontWeight: '800', letterSpacing: 1, marginBottom: 8 },
-  crewRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  crewPill: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999 },
-  crewPillText: { fontSize: 13, fontWeight: '500' },
-  separator: { height: 1, marginBottom: 24 },
-
-  seriesControls: { marginBottom: 20 },
-  seasonScroll: { marginBottom: 20, borderBottomWidth: 1, borderBottomColor: 'rgba(148,163,184,0.1)', paddingBottom: 16 },
-  seasonTab: { paddingVertical: 10, paddingHorizontal: 20, borderRadius: 999 },
-  seasonTabActive: { backgroundColor: '#2563EB' },
-  seasonTabText: { fontSize: 15, fontWeight: '600' },
-
-  episodesList: { gap: 20 },
-  episodeCard: { flexDirection: 'row', borderRadius: 20, padding: 12, overflow: 'hidden' },
-  epImageContainer: { width: 130, height: 78, borderRadius: 12, overflow: 'hidden', position: 'relative' },
-  epImage: { width: '100%', height: '100%' },
-  watchedToggle: { position: 'absolute', top: 4, right: 4, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 6, padding: 6 },
-  epWatchedToggle: { position: 'absolute', top: 14, left: 108, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 6, padding: 6 },
-  epInfo: { flex: 1, marginLeft: 14, justifyContent: 'center' },
-  epHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 },
-  epTitle: { fontSize: 15, fontWeight: '700', flex: 1, marginRight: 8 },
-  epDate: { fontSize: 12, fontWeight: '500' },
-  epDesc: { fontSize: 12, lineHeight: 18 },
-  moviePlayBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 12, marginTop: 16, gap: 10 },
-  moviePlayBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
-  addonTab: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
-  addonTabText: { fontWeight: '700', fontSize: 12 },
+  plotContainer: {
+    marginBottom: 16,
+  },
+  plot: {
+    fontSize: 14.5,
+    lineHeight: 22,
+    fontWeight: '400',
+  },
+  readMoreBtn: {
+    marginTop: 4,
+    alignSelf: 'flex-start',
+  },
+  readMoreText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  genreRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 18,
+  },
+  genrePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  genrePillText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  crewSection: {
+    marginBottom: 14,
+  },
+  crewTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    marginBottom: 6,
+  },
+  crewRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  crewPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  crewPillText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  separator: {
+    height: 1,
+    marginVertical: 18,
+  },
+  seriesControls: {
+    marginBottom: 20,
+  },
+  seasonScrollWrap: {
+    marginBottom: 16,
+    paddingBottom: 6,
+  },
+  seasonTab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  seasonActiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginRight: 6,
+  },
+  seasonTabText: {
+    fontSize: 13,
+  },
+  episodesList: {
+    gap: 12,
+  },
+  episodeCard: {
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    marginBottom: 6,
+    position: 'relative',
+  },
+  episodeCardContent: {
+    flexDirection: 'row',
+    padding: 10,
+  },
+  epImageContainer: {
+    width: 125,
+    height: 76,
+    borderRadius: 12,
+    overflow: 'hidden',
+    position: 'relative',
+    alignSelf: 'center',
+  },
+  epImage: {
+    width: '100%',
+    height: '100%',
+  },
+  epPlayOverlay: {
+    position: 'absolute',
+    bottom: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  epInfo: {
+    flex: 1,
+    marginLeft: 12,
+    justifyContent: 'center',
+  },
+  epHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 3,
+  },
+  epTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    flex: 1,
+    marginRight: 6,
+  },
+  epMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  epDate: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  epRuntime: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  epDesc: {
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  epWatchedToggle: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+  },
   bannerPlayBtn: {
     position: 'absolute',
     top: 0,
@@ -1140,19 +1432,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bannerPlayIconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    width: 62,
+    height: 62,
+    borderRadius: 31,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.5,
     borderColor: '#fff',
+    elevation: 8,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
-    elevation: 6,
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
   },
   bannerCloseBtn: {
     position: 'absolute',
@@ -1161,24 +1452,21 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 10,
   },
   comingSoonBadge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
-    marginLeft: 8,
+    borderWidth: 1,
   },
   comingSoonText: {
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '800',
     textTransform: 'uppercase',
-  },
-  epRuntime: {
-    fontSize: 12,
   },
 });
 

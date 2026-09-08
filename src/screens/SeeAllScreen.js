@@ -61,9 +61,10 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                     {hasPoster ? (
                         <Image
                             source={{ uri: securePoster }}
+                            recyclingKey={securePoster}
                             style={StyleSheet.absoluteFill}
                             contentFit="cover"
-                            cachePolicy="memory-disk"
+                            cachePolicy="disk"
                             transition={200}
                             onError={() => setImgError(true)}
                         />

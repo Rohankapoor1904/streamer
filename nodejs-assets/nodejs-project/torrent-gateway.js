@@ -311,14 +311,14 @@ const getOrCreateSession = async (infoHash, trackers) => {
   // Self-heal/reinitialize client if it got destroyed or nullified
   if (!client) {
     log('[Gateway] Client was null during session creation, re-initializing client');
-    client = new WebTorrent({
-      // Fix [TV-7]: Fewer connections on TV to avoid OOM during DHT metadata.
-      maxConns: IS_TV_DEVICE ? 30 : 55,
-      dht: true,
-      tracker: true,
-      utp: false,
-      lsd: false,
-    });
+      client = new WebTorrent({
+        // Optimize memory footprint to prevent process heap exhaustion.
+        maxConns: IS_TV_DEVICE ? 25 : 55,
+        dht: true,
+        tracker: true,
+        utp: false,
+        lsd: false,
+      });
     client.on('error', (error) => {
       log(`[Gateway] client error: ${(error && error.message) || error}`);
     });
@@ -333,13 +333,10 @@ const getOrCreateSession = async (infoHash, trackers) => {
         path: DOWNLOADS_DIR,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
         strategy: 'sequential',
-        // Fix [TV-7]: Reduce connection limits when running on Android TV or low-memory
-        // environments. TV SoCs have less RAM; too many simultaneous WebTorrent
-        // peer connections exhaust the JVM process and cause ANR during DHT metadata.
-        maxConns: IS_TV_DEVICE ? 25 : 40,
-        maxWebConns: IS_TV_DEVICE ? 2 : 4,
+        maxConns: IS_TV_DEVICE ? 20 : 45,
+        maxWebConns: IS_TV_DEVICE ? 2 : 6,
         destroyStoreOnDestroy: true,
-        storeCacheSlots: 20
+        storeCacheSlots: 8
       });
       torrent.on('error', (err) => {
         log(`[Gateway] torrent ${infoHash} error: ${(err && err.message) || err}`);
@@ -642,8 +639,8 @@ const handleDownloadRequest = async (req, res, urlObj) => {
       torrent = client.add(magnet, {
         path: downloadDir,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
-        maxConns: 40,
-        maxWebConns: 4,
+        maxConns: IS_TV_DEVICE ? 25 : 100,
+        maxWebConns: IS_TV_DEVICE ? 2 : 15,
         destroyStoreOnDestroy: true,
         storeCacheSlots: 20
       });
@@ -981,8 +978,8 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
       });
 
       client = new WebTorrent({
-        // Fix [TV-7]: Fewer connections on TV to avoid OOM during DHT metadata burst.
-        maxConns: IS_TV_DEVICE ? 30 : 55,
+        // Optimize memory footprint to prevent process heap exhaustion.
+        maxConns: IS_TV_DEVICE ? 25 : 55,
         dht: true,
         tracker: true,
         utp: false,

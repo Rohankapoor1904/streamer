@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$env:JAVA_HOME = 'C:\Users\Deepak\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2'
-$env:ANDROID_HOME = 'C:\Users\Deepak\AppData\Local\Android\Sdk'
+$env:JAVA_HOME = 'C:\Users\rohan\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2'
+$env:ANDROID_HOME = 'C:\Users\rohan\AppData\Local\Android\Sdk'
 $env:GRADLE_USER_HOME = Join-Path $PSScriptRoot '.gradle'
 
 # Keep Gradle cache inside the project so wrapper/lock files are always writable

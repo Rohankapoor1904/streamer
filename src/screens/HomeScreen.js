@@ -36,6 +36,25 @@ const getFileIcon = (filename) => {
   return 'document-outline';
 };
 
+const getEta = (item) => {
+  if (!item || item.status !== 'Downloading' || !item.speed || item.speed <= 0) return null;
+  const total = item.totalSize || 0;
+  const downloaded = item.downloadedSize || 0;
+  if (total <= downloaded || total <= 0) return null;
+  const remaining = total - downloaded;
+  const seconds = Math.round(remaining / item.speed);
+  if (seconds <= 0) return null;
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}m ${secs}s`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  return `${hours}h ${mins}m`;
+};
+
 export default function HomeScreen() {
   const {
     downloads,
@@ -49,6 +68,7 @@ export default function HomeScreen() {
   } = useDownloads();
   const [url, setUrl] = useState('');
   const [activeSegment, setActiveSegment] = useState('queue'); // 'queue' or 'finished'
+  const [isInputFocused, setIsInputFocused] = useState(false);
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
@@ -74,35 +94,60 @@ export default function HomeScreen() {
     [downloads]
   );
 
+  const totalSpeed = useMemo(() => {
+    return activeDownloads.reduce((acc, d) => {
+      return acc + (d.status === 'Downloading' && d.speed ? Number(d.speed) : 0);
+    }, 0);
+  }, [activeDownloads]);
+
   const handlePaste = useCallback(async () => {
-    const content = (await Clipboard.getStringAsync())?.trim();
-    if (!content) {
-      Alert.alert('Clipboard empty', 'Copy a Stremio, direct HTTP link, or magnet link and try again.');
-      return;
+    try {
+      const content = (await Clipboard.getStringAsync())?.trim();
+      if (!content) {
+        Alert.alert('Clipboard Empty', 'Copy a Stremio stream URL, direct media link, or magnet URI and try again.');
+        return;
+      }
+      setUrl(content);
+    } catch (_) {
+      Alert.alert('Error', 'Unable to read from clipboard.');
     }
-    setUrl(content);
   }, []);
 
   const handleAdd = useCallback(() => {
     if (!url?.trim()) {
-      Alert.alert('Missing link', 'Paste a valid HTTP/HTTPS URL or magnet link.');
+      Alert.alert('Missing Link', 'Paste a valid HTTP/HTTPS media stream or magnet link.');
       return;
     }
     addDownload(url.trim());
     setUrl('');
   }, [url, addDownload]);
 
+  const handleClearInput = useCallback(() => {
+    setUrl('');
+  }, []);
+
+  const handleClearCompletedPrompt = useCallback(() => {
+    Alert.alert(
+      'Clear Finished Downloads',
+      'Remove all finished items from this list? (Downloaded files on your device will not be deleted.)',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Clear All', style: 'destructive', onPress: clearCompleted },
+      ]
+    );
+  }, [clearCompleted]);
+
   const handleShowInfo = useCallback(async (item) => {
     if (!item.fileUri) {
-      Alert.alert('No Path', 'Could not locate file path.');
+      Alert.alert('No Path', 'Could not locate the file storage path.');
       return;
     }
     const isPublic = item.fileUri.startsWith('content://') || item.fileUri.includes('/DCIM/') || item.fileUri.includes('/Pictures/');
-    const storageLocation = isPublic ? 'Public Storage (Gallery / "Streamer" album)' : 'App Private Storage (Sandbox)';
-    
+    const storageLocation = isPublic ? 'Public Storage (Gallery / "Streamer" album)' : 'App Sandbox Storage (Internal)';
+
     Alert.alert(
       'File Storage Details',
-      `File Name:\n${item.filename}\n\nStorage Area:\n${storageLocation}\n\nAbsolute File Path:\n${item.fileUri}\n\nTo access this file outside the app, you can copy the path below or tap "Share" to save it to your device's Files app.`,
+      `File Name:\n${item.filename}\n\nStorage Location:\n${storageLocation}\n\nAbsolute Path:\n${item.fileUri}\n\nYou can copy the exact URI or share the file to save it to your device's Files app.`,
       [
         { text: 'OK' },
         {
@@ -114,15 +159,15 @@ export default function HomeScreen() {
             } catch (_) {
               Alert.alert('Error', 'Failed to copy path.');
             }
-          }
-        }
+          },
+        },
       ]
     );
   }, []);
 
   const handleShare = useCallback(async (fileUri) => {
     if (!(await Sharing.isAvailableAsync())) {
-      Alert.alert('Unavailable', 'Sharing is not available on this platform.');
+      Alert.alert('Unavailable', 'Sharing is not supported on this platform.');
       return;
     }
     await Sharing.shareAsync(fileUri);
@@ -132,12 +177,12 @@ export default function HomeScreen() {
     if (item.fileUri) {
       navigation.navigate('Player', { url: item.fileUri, title: item.filename });
     } else {
-      Alert.alert('No file', 'Could not locate the downloaded file.');
+      Alert.alert('File Missing', 'Could not locate the downloaded file.');
     }
   }, [navigation]);
 
   const handleDelete = useCallback((id) => {
-    Alert.alert('Delete file', 'Remove this downloaded file from your device?', [
+    Alert.alert('Delete Download', 'Remove this downloaded file from your device?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => cancelDownload(id) },
     ]);
@@ -156,10 +201,12 @@ export default function HomeScreen() {
         return { color: theme.colors.primary, bg: theme.colors.primaryLight, icon: 'arrow-down-circle' };
       case 'Paused':
         return { color: theme.colors.warning, bg: theme.colors.warningLight, icon: 'pause-circle' };
+      case 'Finalizing':
+        return { color: theme.colors.gold || '#F59E0B', bg: 'rgba(245, 158, 11, 0.18)', icon: 'sync-circle' };
       case 'Error':
         return { color: theme.colors.error, bg: theme.colors.errorLight, icon: 'alert-circle' };
       case 'Queued':
-        return { color: theme.colors.textSecondary, bg: theme.colors.chipNeutral, icon: 'time' };
+        return { color: theme.colors.textSecondary, bg: theme.colors.chipNeutral, icon: 'time-outline' };
       default:
         return { color: theme.colors.textSecondary, bg: theme.colors.chipNeutral, icon: 'ellipsis-horizontal' };
     }
@@ -167,65 +214,135 @@ export default function HomeScreen() {
 
   const renderActiveItem = useCallback(({ item }) => {
     if (!item) return null;
-    const percent = ((item.progress || 0) * 100).toFixed(1);
+    const percent = Math.min(100, Math.max(0, Number(((item.progress || 0) * 100).toFixed(1))));
     const isDownloading = item.status === 'Downloading';
     const primaryActionLabel = isDownloading ? 'Pause' : item.status === 'Error' ? 'Retry' : 'Resume';
     const primaryAction = isDownloading ? pauseDownload : resumeDownload;
     const statusCfg = getStatusConfig(item.status);
     const fileIcon = getFileIcon(item.filename);
+    const eta = getEta(item);
 
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: theme.colors.surface,
+            borderColor: isDownloading ? (theme.colors.glassBorderGlow || theme.colors.primaryLight) : theme.colors.border,
+            shadowColor: theme.colors.cardShadow,
+          },
+        ]}
+      >
         <View style={styles.cardHeader}>
-          <View style={[styles.fileIconWrap, { backgroundColor: statusCfg.bg, borderColor: `${String(statusCfg.color).startsWith('#') ? statusCfg.color : theme.colors.primary}26` }]}>
-            <Ionicons name={fileIcon} size={17} color={statusCfg.color} />
+          <View
+            style={[
+              styles.fileIconWrap,
+              {
+                backgroundColor: statusCfg.bg,
+                borderColor: `${String(statusCfg.color).startsWith('#') ? statusCfg.color : theme.colors.primary}33`,
+              },
+            ]}
+          >
+            <Ionicons name={fileIcon} size={18} color={statusCfg.color} />
           </View>
+
           <View style={styles.cardTitleWrap}>
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
               {item.filename}
             </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <View style={styles.badgeRow}>
               <View style={[styles.statusBadge, { backgroundColor: statusCfg.bg }]}>
-                <Ionicons name={statusCfg.icon} size={10} color={statusCfg.color} />
+                <Ionicons name={statusCfg.icon} size={11} color={statusCfg.color} />
                 <Text style={[styles.statusText, { color: statusCfg.color }]}>{item.status}</Text>
               </View>
+
               {item.source === 'stremio-discover' && (
-                <View style={[styles.statusBadge, { backgroundColor: 'rgba(142,174,198,0.15)', marginLeft: 4 }]}>
+                <View style={[styles.sourceBadge, { backgroundColor: 'rgba(142, 174, 198, 0.15)', borderColor: 'rgba(142, 174, 198, 0.35)' }]}>
                   <Ionicons name="compass-outline" size={10} color="#8EAEC6" />
-                  <Text style={[styles.statusText, { color: '#8EAEC6' }]}>Stremio</Text>
+                  <Text style={[styles.sourceText, { color: '#8EAEC6' }]}>Stremio</Text>
                 </View>
               )}
               {item.source === 'magnet' && (
-                <View style={[styles.statusBadge, { backgroundColor: 'rgba(168, 85, 247, 0.15)', marginLeft: 4 }]}>
+                <View style={[styles.sourceBadge, { backgroundColor: 'rgba(168, 85, 247, 0.15)', borderColor: 'rgba(168, 85, 247, 0.35)' }]}>
                   <Ionicons name="magnet-outline" size={10} color="#A855F7" />
-                  <Text style={[styles.statusText, { color: '#A855F7' }]}>Magnet</Text>
+                  <Text style={[styles.sourceText, { color: '#A855F7' }]}>Magnet</Text>
+                </View>
+              )}
+              {(item.source === 'manual' || item.source === 'deeplink') && (
+                <View style={[styles.sourceBadge, { backgroundColor: 'rgba(56, 189, 248, 0.15)', borderColor: 'rgba(56, 189, 248, 0.35)' }]}>
+                  <Ionicons name="globe-outline" size={10} color="#38BDF8" />
+                  <Text style={[styles.sourceText, { color: '#38BDF8' }]}>Direct</Text>
                 </View>
               )}
             </View>
           </View>
+
+          <TouchableOpacity
+            style={[styles.quickHeaderBtn, { backgroundColor: statusCfg.bg }]}
+            onPress={() => primaryAction(item.id)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Ionicons
+              name={isDownloading ? 'pause' : 'play'}
+              size={15}
+              color={statusCfg.color}
+            />
+          </TouchableOpacity>
         </View>
-        {/* Progress Bar */}
-        <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
+
+        {/* Cinematic Glowing Progress Bar */}
+        <View style={[styles.progressTrack, { backgroundColor: theme.colors.borderLight || 'rgba(255, 255, 255, 0.08)' }]}>
           <LinearGradient
             colors={isDownloading ? theme.colors.primaryGradient : [theme.colors.primary, theme.colors.primary]}
-            start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-            style={[styles.progressFill, { width: `${Math.min(100, Math.max(0, Number(percent)))}%` }]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={[styles.progressFill, { width: `${percent}%` }]}
           />
         </View>
 
+        {/* Telemetry & Metrics Row */}
         <View style={styles.statsRow}>
-          <Text style={[styles.statsText, { color: theme.colors.textSecondary }]}>
-            {formatBytes(item.downloadedSize)} / {item.totalSize ? formatBytes(item.totalSize) : '?'}
-          </Text>
-          {isDownloading && item.speed ? (
-            <View style={styles.speedWrap}>
-              <Ionicons name="speedometer-outline" size={12} color={theme.colors.primary} />
-              <Text style={[styles.speedText, { color: theme.colors.primary }]}>{formatBytes(item.speed)}/s</Text>
+          <View style={styles.statsLeft}>
+            <Text style={[styles.statsSizeText, { color: theme.colors.textSecondary }]}>
+              {formatBytes(item.downloadedSize)} / {item.totalSize ? formatBytes(item.totalSize) : '?'}
+            </Text>
+
+            <View style={styles.telemetryPills}>
+              {isDownloading && Boolean(item.speed) && (
+                <View style={[styles.telemetryPill, { backgroundColor: theme.colors.primaryLight }]}>
+                  <Ionicons name="speedometer-outline" size={11} color={theme.colors.primary} />
+                  <Text style={[styles.telemetryText, { color: theme.colors.primary }]}>
+                    {formatBytes(item.speed)}/s
+                  </Text>
+                </View>
+              )}
+
+              {Boolean(item.numPeers) && Number(item.numPeers) > 0 && (
+                <View style={[styles.telemetryPill, { backgroundColor: 'rgba(142, 174, 198, 0.14)' }]}>
+                  <Ionicons name="people-outline" size={11} color={theme.colors.accent || '#8EAEC6'} />
+                  <Text style={[styles.telemetryText, { color: theme.colors.accent || '#8EAEC6' }]}>
+                    {item.numPeers} peers
+                  </Text>
+                </View>
+              )}
+
+              {Boolean(eta) && (
+                <View style={[styles.telemetryPill, { backgroundColor: theme.colors.chipNeutral }]}>
+                  <Ionicons name="timer-outline" size={11} color={theme.colors.textSecondary} />
+                  <Text style={[styles.telemetryText, { color: theme.colors.textSecondary }]}>
+                    ETA {eta}
+                  </Text>
+                </View>
+              )}
             </View>
-          ) : null}
-          <Text style={[styles.percentText, { color: theme.colors.text }]}>{percent}%</Text>
+          </View>
+
+          <Text style={[styles.percentText, { color: isDownloading ? theme.colors.primary : theme.colors.text }]}>
+            {percent}%
+          </Text>
         </View>
 
+        {/* Card Action Row */}
         <View style={styles.actionRow}>
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
@@ -234,6 +351,7 @@ export default function HomeScreen() {
             <Ionicons name={isDownloading ? 'pause' : 'play'} size={14} color={theme.colors.primary} />
             <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>{primaryActionLabel}</Text>
           </TouchableOpacity>
+
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.errorLight }]}
             onPress={() => cancelDownload(item.id)}
@@ -270,24 +388,42 @@ export default function HomeScreen() {
     const itemDate = item.timestamp || item.addedAt || item.completedAt || Date.now();
 
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: theme.colors.surface,
+            borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : theme.colors.border,
+            shadowColor: theme.colors.cardShadow,
+          },
+        ]}
+      >
         <View style={styles.cardHeader}>
-          <View style={[styles.fileIconWrap, { backgroundColor: isItemClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : 'rgba(16,185,129,0.3)' }]}>
+          <View
+            style={[
+              styles.fileIconWrap,
+              {
+                backgroundColor: isItemClip ? 'rgba(229, 9, 20, 0.15)' : theme.colors.successLight,
+                borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : 'rgba(16, 185, 129, 0.35)',
+              },
+            ]}
+          >
             <Ionicons
               name={isItemClip ? 'cut' : isVideo(itemFilename) ? 'videocam' : 'document'}
-              size={17}
+              size={18}
               color={isItemClip ? '#E50914' : theme.colors.success}
             />
           </View>
+
           <View style={styles.cardTitleWrap}>
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
               {itemFilename}
             </Text>
             <View style={styles.metaInline}>
               {isItemClip ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(229,9,20,0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, marginRight: 6 }}>
+                <View style={styles.clipBadge}>
                   <Ionicons name="timer-outline" size={10} color="#E50914" />
-                  <Text style={{ fontSize: 10, color: '#E50914', fontWeight: '700' }}>
+                  <Text style={styles.clipBadgeText}>
                     {item.clipDuration || 'Clip'} ({item.startTimeFormatted || '00:00'} - {item.endTimeFormatted || '00:30'})
                   </Text>
                 </View>
@@ -301,8 +437,9 @@ export default function HomeScreen() {
               </Text>
             </View>
           </View>
-          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight }]}>
-            <Ionicons name="checkmark" size={10} color={theme.colors.success} />
+
+          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: 'rgba(16, 185, 129, 0.3)' }]}>
+            <Ionicons name="checkmark-circle" size={12} color={theme.colors.success} />
             <Text style={[styles.doneChipText, { color: theme.colors.success }]}>Done</Text>
           </View>
         </View>
@@ -312,10 +449,12 @@ export default function HomeScreen() {
             <TouchableOpacity
               style={styles.playBtnWrap}
               onPress={() => handlePlay(item)}
+              activeOpacity={0.8}
             >
               <LinearGradient
                 colors={theme.colors.primaryGradient}
-                start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
                 style={styles.playBtn}
               >
                 <Ionicons name="play" size={14} color="#fff" />
@@ -326,7 +465,7 @@ export default function HomeScreen() {
 
           {isItemClip && (
             <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: 'rgba(16,185,129,0.15)' }]}
+              style={[styles.actionBtn, { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)', borderWidth: 1 }]}
               onPress={() => handleSaveToGallery(item)}
             >
               <Ionicons name="images-outline" size={14} color="#10B981" />
@@ -341,17 +480,21 @@ export default function HomeScreen() {
             <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
             <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>Share</Text>
           </TouchableOpacity>
+
           <TouchableOpacity
             style={[styles.iconActionBtn, { backgroundColor: theme.colors.chipNeutral }]}
             onPress={() => handleShowInfo(item)}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           >
-            <Ionicons name="folder-open-outline" size={14} color={theme.colors.textSecondary} />
+            <Ionicons name="folder-open-outline" size={15} color={theme.colors.textSecondary} />
           </TouchableOpacity>
+
           <TouchableOpacity
             style={[styles.iconActionBtn, { backgroundColor: theme.colors.errorLight }]}
             onPress={() => handleDelete(item.id)}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           >
-            <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+            <Ionicons name="trash-outline" size={15} color={theme.colors.error} />
           </TouchableOpacity>
         </View>
       </View>
@@ -362,24 +505,36 @@ export default function HomeScreen() {
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
 
+      {/* Cinematic Header */}
       <View style={styles.headerWrap}>
-        <View>
-          <Text style={[styles.heroTitle, { color: theme.colors.text }]}>Downloads</Text>
-          <Text style={[styles.heroSubtitle, { color: theme.colors.textSecondary }]}>
-            {activeSegment === 'queue'
-              ? `${activeDownloads.length} active download${activeDownloads.length !== 1 ? 's' : ''}`
-              : `${completedDownloads.length} finished file${completedDownloads.length !== 1 ? 's' : ''}`
-            }
-          </Text>
+        <View style={styles.headerTitleWrap}>
+          <Text style={[styles.heroTitle, { color: theme.colors.text }]}>Transfers</Text>
+          <View style={styles.subtitleRow}>
+            <Text style={[styles.heroSubtitle, { color: theme.colors.textSecondary }]}>
+              {activeSegment === 'queue'
+                ? `${activeDownloads.length} active transfer${activeDownloads.length !== 1 ? 's' : ''}`
+                : `${completedDownloads.length} completed file${completedDownloads.length !== 1 ? 's' : ''}`}
+            </Text>
+            {activeSegment === 'queue' && totalSpeed > 0 && (
+              <View style={[styles.speedHeaderBadge, { backgroundColor: theme.colors.primaryLight, borderColor: `${theme.colors.primary}44` }]}>
+                <Ionicons name="speedometer" size={11} color={theme.colors.primary} />
+                <Text style={[styles.speedHeaderBadgeText, { color: theme.colors.primary }]}>
+                  {formatBytes(totalSpeed)}/s
+                </Text>
+              </View>
+            )}
+          </View>
         </View>
-        {activeSegment === 'finished' && !!completedDownloads.length && (
-          <TouchableOpacity style={styles.clearBtn} onPress={clearCompleted}>
+
+        {activeSegment === 'finished' && Boolean(completedDownloads.length) && (
+          <TouchableOpacity style={styles.clearBtn} onPress={handleClearCompletedPrompt}>
             <LinearGradient
-              colors={['rgba(239,68,68,0.18)', 'rgba(239,68,68,0.10)']}
-              start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+              colors={['rgba(239, 68, 68, 0.18)', 'rgba(239, 68, 68, 0.08)']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
               style={styles.clearBtnGradient}
             >
-              <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+              <Ionicons name="trash-outline" size={13} color={theme.colors.error} />
               <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
             </LinearGradient>
           </TouchableOpacity>
@@ -389,8 +544,8 @@ export default function HomeScreen() {
       {/* Segmented Controller */}
       <SegmentedControl
         segments={[
-          { key: 'queue', label: 'Queue', icon: 'time', count: activeDownloads.length },
-          { key: 'finished', label: 'Finished', icon: 'checkmark-circle', count: completedDownloads.length },
+          { key: 'queue', label: 'Active Queue', icon: 'time', count: activeDownloads.length },
+          { key: 'finished', label: 'Completed', icon: 'checkmark-circle', count: completedDownloads.length },
         ]}
         active={activeSegment}
         onChange={switchSegment}
@@ -404,91 +559,135 @@ export default function HomeScreen() {
         style={styles.segmentWrap}
       />
 
-      <View style={{ flex: 1 }}>
+      <View style={styles.contentWrap}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={{ flex: 1 }}
+          style={styles.keyboardWrap}
         >
-        {activeSegment === 'queue' ? (
-          <FlatList
-            key="active-downloads-list"
-            data={activeDownloads}
-            renderItem={renderActiveItem}
-            keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
-            contentContainerStyle={styles.list}
-            keyboardShouldPersistTaps="handled"
-            ListHeaderComponent={(
-              <>
-                <View style={[styles.composer, { borderColor: theme.colors.border, shadowColor: theme.colors.cardShadow }]}>
+          {activeSegment === 'queue' ? (
+            <FlatList
+              key="active-downloads-list"
+              data={activeDownloads}
+              renderItem={renderActiveItem}
+              keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
+              contentContainerStyle={styles.list}
+              keyboardShouldPersistTaps="handled"
+              ListHeaderComponent={
+                <View
+                  style={[
+                    styles.composer,
+                    {
+                      backgroundColor: theme.colors.surface,
+                      borderColor: isInputFocused ? (theme.colors.glassBorderGlow || theme.colors.primary) : theme.colors.border,
+                      shadowColor: theme.colors.cardShadow,
+                    },
+                  ]}
+                >
                   <LinearGradient
                     colors={[theme.colors.surface, theme.colors.cardBackgroundAlt]}
-                    start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 0, y: 1 }}
                     style={styles.composerGradient}
                   >
                     <View style={styles.composerInner}>
-                      <View style={[styles.inputRow, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border }]}>
-                        <Ionicons name="link-outline" size={18} color={theme.colors.textSecondary} style={{ marginRight: 8 }} />
+                      <View style={styles.composerHeaderRow}>
+                        <View style={[styles.composerIconWrap, { backgroundColor: theme.colors.primaryLight }]}>
+                          <Ionicons name="cloud-download-outline" size={14} color={theme.colors.primary} />
+                        </View>
+                        <Text style={[styles.composerTitle, { color: theme.colors.text }]}>
+                          Add Media Stream or Magnet
+                        </Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.inputRow,
+                          {
+                            backgroundColor: theme.colors.inputBackground,
+                            borderColor: isInputFocused ? theme.colors.primary : theme.colors.border,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="link-outline"
+                          size={18}
+                          color={isInputFocused ? theme.colors.primary : theme.colors.textSecondary}
+                          style={styles.inputLeadingIcon}
+                        />
                         <TextInput
                           style={[styles.input, { color: theme.colors.text }]}
-                          placeholder="Paste URL or magnet link..."
+                          placeholder="Paste HTTP stream, torrent or magnet link..."
                           placeholderTextColor={theme.colors.textSecondary}
                           value={url}
                           onChangeText={setUrl}
+                          onFocus={() => setIsInputFocused(true)}
+                          onBlur={() => setIsInputFocused(false)}
                           autoCapitalize="none"
                           autoCorrect={false}
                         />
+                        {Boolean(url) && (
+                          <TouchableOpacity onPress={handleClearInput} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                            <Ionicons name="close-circle" size={18} color={theme.colors.textSecondary} />
+                          </TouchableOpacity>
+                        )}
                       </View>
 
                       <View style={styles.composerActions}>
-                        <TouchableOpacity style={[styles.ghostBtn, { borderColor: theme.colors.border }]} onPress={handlePaste}>
+                        <TouchableOpacity
+                          style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.chipNeutral }]}
+                          onPress={handlePaste}
+                          activeOpacity={0.7}
+                        >
                           <Ionicons name="clipboard-outline" size={15} color={theme.colors.text} />
-                          <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>Paste</Text>
+                          <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>Paste Link</Text>
                         </TouchableOpacity>
+
                         <TouchableOpacity
                           style={styles.primaryBtn}
                           onPress={handleAdd}
+                          activeOpacity={0.8}
                         >
                           <LinearGradient
                             colors={theme.colors.primaryGradient}
-                            start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 0 }}
                             style={styles.primaryBtnGradient}
                           >
-                            <Ionicons name="add-circle-outline" size={15} color="#fff" />
-                            <Text style={styles.primaryBtnText}>Add Download</Text>
+                            <Ionicons name="arrow-down-circle-outline" size={15} color="#fff" />
+                            <Text style={styles.primaryBtnText}>Start Download</Text>
                           </LinearGradient>
                         </TouchableOpacity>
                       </View>
                     </View>
                   </LinearGradient>
                 </View>
-              </>
-            )}
-            ListEmptyComponent={(
-              <EmptyState
-                icon="cloud-download-outline"
-                title="No active downloads"
-                subtitle="Add a link above to start downloading."
-                colors={theme.colors}
-              />
-            )}
-          />
-        ) : (
-          <FlatList
-            key="completed-downloads-list"
-            data={completedDownloads}
-            renderItem={renderCompletedItem}
-            keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
-            contentContainerStyle={styles.list}
-            ListEmptyComponent={(
-              <EmptyState
-                icon="checkmark-done-outline"
-                title="No completed downloads"
-                subtitle="Finished files will appear here."
-                colors={theme.colors}
-              />
-            )}
-          />
-        )}
+              }
+              ListEmptyComponent={
+                <EmptyState
+                  icon="cloud-download-outline"
+                  title="Queue is Empty"
+                  subtitle="Paste a Stremio stream URL, direct media link, or torrent magnet above to download offline."
+                  colors={theme.colors}
+                />
+              }
+            />
+          ) : (
+            <FlatList
+              key="completed-downloads-list"
+              data={completedDownloads}
+              renderItem={renderCompletedItem}
+              keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
+              contentContainerStyle={styles.list}
+              ListEmptyComponent={
+                <EmptyState
+                  icon="checkmark-done-circle-outline"
+                  title="No Completed Downloads"
+                  subtitle="Finished video streams, audio, and trimmed clips will appear here ready for playback."
+                  colors={theme.colors}
+                />
+              }
+            />
+          )}
         </KeyboardAvoidingView>
       </View>
     </SafeAreaView>
@@ -497,26 +696,51 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  list: { padding: 16, paddingBottom: 100 },
+  contentWrap: { flex: 1 },
+  keyboardWrap: { flex: 1 },
+  list: { padding: 16, paddingBottom: 110 },
+
+  // Header
   headerWrap: {
-    marginHorizontal: 16, marginTop: 8,
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    marginHorizontal: 16,
+    marginTop: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 4,
   },
-  heroTitle: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
-  heroSubtitle: { fontSize: 14, marginTop: 2 },
+  headerTitleWrap: { flex: 1 },
+  heroTitle: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  subtitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 },
+  heroSubtitle: { fontSize: 13, fontWeight: '500' },
+  speedHeaderBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  speedHeaderBadgeText: { fontSize: 11, fontWeight: '700' },
   clearBtn: {
     borderRadius: 12,
     overflow: 'hidden',
   },
   clearBtnGradient: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 14, paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderWidth: 1,
-    borderColor: 'rgba(239,68,68,0.3)',
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    borderRadius: 12,
   },
-  clearBtnText: { fontSize: 13, fontWeight: '700' },
+  clearBtnText: { fontSize: 12, fontWeight: '700' },
   segmentWrap: { marginHorizontal: 16, marginVertical: 12 },
+
+  // Composer
   composer: {
     borderWidth: 1,
     borderRadius: 20,
@@ -529,75 +753,187 @@ const styles = StyleSheet.create({
   },
   composerGradient: { flex: 1 },
   composerInner: { padding: 16 },
+  composerHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 12 },
+  composerIconWrap: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerTitle: { fontSize: 13, fontWeight: '700' },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderRadius: 14,
     paddingHorizontal: 12,
-    height: 50,
+    height: 48,
   },
+  inputLeadingIcon: { marginRight: 8 },
   input: { flex: 1, fontSize: 14 },
   composerActions: { marginTop: 12, flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
   ghostBtn: {
-    flex: 1, borderWidth: 1, borderRadius: 12, paddingVertical: 10,
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
   },
-  ghostBtnText: { fontSize: 14, fontWeight: '600' },
+  ghostBtnText: { fontSize: 13, fontWeight: '600' },
   primaryBtn: {
-    flex: 1.4, borderRadius: 12,
+    flex: 1.35,
+    borderRadius: 12,
     overflow: 'hidden',
   },
   primaryBtnGradient: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     paddingVertical: 10,
   },
-  primaryBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
-  // Card
+  primaryBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+
+  // Download Cards
   card: {
-    borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14,
-    elevation: 4, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 10,
+    borderWidth: 1,
+    borderRadius: 20,
+    padding: 16,
+    marginBottom: 14,
+    elevation: 4,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
     overflow: 'hidden',
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
   fileIconWrap: {
-    width: 42, height: 42, borderRadius: 13,
-    alignItems: 'center', justifyContent: 'center',
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 1,
   },
   cardTitleWrap: { flex: 1, gap: 4 },
-  filename: { fontSize: 15, fontWeight: '700' },
+  filename: { fontSize: 15, fontWeight: '700', letterSpacing: -0.2 },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
   statusBadge: {
-    flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start',
-    paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, gap: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    gap: 4,
   },
   statusText: { fontSize: 11, fontWeight: '700' },
-  progressTrack: { height: 8, borderRadius: 999, overflow: 'hidden', marginBottom: 8 },
-  progressFill: { height: '100%', borderRadius: 999 },
-  statsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  statsText: { fontSize: 13, fontWeight: '600' },
-  speedWrap: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  speedText: { fontSize: 12, fontWeight: '700' },
-  percentText: { fontSize: 14, fontWeight: '800' },
-  actionRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, alignItems: 'center' },
-  actionBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10,
+  sourceBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    gap: 3,
   },
-  actionBtnText: { fontSize: 13, fontWeight: '700' },
+  sourceText: { fontSize: 10, fontWeight: '700' },
+  quickHeaderBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // Progress Bar
+  progressTrack: {
+    height: 7,
+    borderRadius: 999,
+    overflow: 'hidden',
+    marginBottom: 10,
+  },
+  progressFill: { height: '100%', borderRadius: 999 },
+
+  // Stats & Telemetry
+  statsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  statsLeft: { flex: 1, gap: 4 },
+  statsSizeText: { fontSize: 12, fontWeight: '600' },
+  telemetryPills: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+  telemetryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  telemetryText: { fontSize: 11, fontWeight: '700' },
+  percentText: { fontSize: 15, fontWeight: '800', letterSpacing: -0.3, marginLeft: 8 },
+
+  // Action Buttons
+  actionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: 6,
+    alignItems: 'center',
+  },
+  actionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  actionBtnText: { fontSize: 12, fontWeight: '700' },
   playBtnWrap: { borderRadius: 10, overflow: 'hidden' },
   playBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 5,
-    paddingHorizontal: 14, paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  playBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  playBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   iconActionBtn: {
-    width: 34, height: 34, borderRadius: 10,
-    alignItems: 'center', justifyContent: 'center',
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  doneChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, gap: 3 },
+  doneChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    gap: 4,
+  },
   doneChipText: { fontSize: 11, fontWeight: '700' },
-  metaInline: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  metaText: { fontSize: 13 },
-  metaDot: { fontSize: 12 },
+  metaInline: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
+  clipBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(229, 9, 20, 0.12)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    marginRight: 4,
+  },
+  clipBadgeText: { fontSize: 10, color: '#E50914', fontWeight: '700' },
+  metaText: { fontSize: 12 },
+  metaDot: { fontSize: 11 },
 });

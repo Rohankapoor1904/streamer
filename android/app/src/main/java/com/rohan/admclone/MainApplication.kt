@@ -137,5 +137,24 @@ class MainApplication : Application(), ReactApplication {
     super.onConfigurationChanged(newConfig)
     ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)
   }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    try {
+      com.bumptech.glide.Glide.get(this).trimMemory(level)
+      if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        com.bumptech.glide.Glide.get(this).clearMemory()
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  override fun onLowMemory() {
+    super.onLowMemory()
+    try {
+      com.bumptech.glide.Glide.get(this).clearMemory()
+    } catch (_: Throwable) {
+    }
+  }
 }
 

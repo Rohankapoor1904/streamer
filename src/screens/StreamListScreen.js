@@ -16,7 +16,7 @@ import { FlashList } from '@shopify/flash-list';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
-import { searchAllAddons, getInbuiltAddons } from '../utils/addons';
+import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon, isStreamCapableAddon } from '../utils/addons';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -380,36 +380,53 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
 const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
   const qColor = getQualityColor(source.quality);
   const specs = extractStreamSpecs(source.postTitle);
+  const isAddon = !!source.isAddon;
 
   return (
     <AnimatedCard
       style={[
         styles.streamCard,
-        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.3)', opacity: isLoading ? 0.7 : 1 },
+        {
+          backgroundColor: theme.colors.surface,
+          borderColor: isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(167,139,250,0.3)',
+          opacity: isLoading ? 0.7 : 1,
+        },
       ]}
       onPress={() => onTap(source)}
     >
       <View style={styles.streamHeader}>
-        <View style={[styles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
+        <View style={[styles.playIconContainer, { backgroundColor: isAddon ? '#2563EB' : '#7C5CBF' }]}>
           {isLoading
             ? <ActivityIndicator size={12} color="#fff" />
-            : <Ionicons name="server-outline" size={13} color="#fff" />}
+            : <Ionicons name={isAddon ? "extension-puzzle-outline" : "server-outline"} size={13} color="#fff" />}
         </View>
         <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {source.providerName}
         </Text>
-        {source.quality && source.quality !== 'Unknown' && (
-          <View style={[styles.qualityBadge, qColor
-            ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
-            : { backgroundColor: theme.colors.chipNeutral }]}>
-            <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
-              {source.quality}
+        {isAddon ? (
+          <View style={[styles.qualityBadge, { backgroundColor: 'rgba(59,130,246,0.15)', borderColor: 'rgba(59,130,246,0.35)', borderWidth: 1 }]}>
+            <Text style={[styles.qualityText, { color: '#3B82F6', fontWeight: '700' }]}>
+              ADDON
             </Text>
           </View>
+        ) : (
+          source.quality && source.quality !== 'Unknown' && (
+            <View style={[styles.qualityBadge, qColor
+              ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
+              : { backgroundColor: theme.colors.chipNeutral }]}>
+              <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
+                {source.quality}
+              </Text>
+            </View>
+          )
         )}
-        <View style={[styles.streamPill, { backgroundColor: 'rgba(167,139,250,0.18)', borderColor: 'rgba(167,139,250,0.4)', borderWidth: 1 }]}>
-          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color="#A78BFA" />
-          <Text style={[styles.streamPillText, { color: '#A78BFA', fontWeight: '800' }]}>
+        <View style={[styles.streamPill, {
+          backgroundColor: isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(167,139,250,0.18)',
+          borderColor: isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(167,139,250,0.4)',
+          borderWidth: 1,
+        }]}>
+          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#A78BFA"} />
+          <Text style={[styles.streamPillText, { color: isAddon ? "#3B82F6" : "#A78BFA", fontWeight: '800' }]}>
             {isLoading ? 'Loading...' : 'Tap to load'}
           </Text>
         </View>
@@ -446,7 +463,7 @@ const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) =
 });
 
 const StreamListScreen = ({ route, navigation }) => {
-  const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle } = route.params || {};
+  const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon } = route.params || {};
   const { settings, addons, addDownload } = useDownloads();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
@@ -564,11 +581,21 @@ const StreamListScreen = ({ route, navigation }) => {
 
     if (signal?.aborted) return;
 
-    // Shared dedup-aware stream callback for addon search
-    const addStream = (newStreams) => {
-      if (signal?.aborted) return;
-      queueStreams(newStreams, signal);
-    };
+    // Populate stream-capable addons as initial source cards (on-demand)
+    const addonSources = effectiveAddons
+      .filter(a => isStreamCapableAddon(a.resources))
+      .map(addon => ({
+        providerValue: `addon_${addon.id || addon.name}`,
+        providerName: addon.name || 'Addon',
+        postTitle: addon.description || `Search streams via ${addon.name || 'Addon'}`,
+        quality: 'Multi',
+        languages: [],
+        size: null,
+        isTorrent: true,
+        isAddon: true,
+        addon: addon,
+      }));
+    setSources(addonSources);
 
     try {
       let effectiveMeta = {
@@ -592,7 +619,7 @@ const StreamListScreen = ({ route, navigation }) => {
         } catch (_) {}
       }
 
-      // PHASE 1A: Priority stream resolution if user specifically clicked a provider card
+      // PHASE 1A: Priority stream resolution if user specifically arrived with a selected provider or addon
       let priorityStreamPromise = Promise.resolve([]);
       if (targetProvider) {
         priorityStreamPromise = extensionManager.getStreamForProvider(
@@ -606,19 +633,34 @@ const StreamListScreen = ({ route, navigation }) => {
         ).then(fetched => {
           if (Array.isArray(fetched) && fetched.length > 0) {
             queueStreams(fetched, signal);
+            setActiveAddonTab(targetProviderName || targetProvider);
           }
           return fetched;
         }).catch(err => {
           console.warn('[StreamListScreen] targetProvider stream error:', err?.message);
           return [];
         });
+      } else if (targetAddon) {
+        priorityStreamPromise = fetchStreamsFromAddon(
+          targetAddon,
+          streamType,
+          id,
+          season,
+          episode,
+          signal
+        ).then(fetched => {
+          if (Array.isArray(fetched) && fetched.length > 0) {
+            queueStreams(fetched, signal);
+            setActiveAddonTab(targetAddon.name || 'Addon');
+          }
+          return fetched;
+        }).catch(err => {
+          console.warn('[StreamListScreen] targetAddon stream error:', err?.message);
+          return [];
+        });
       }
 
-      // PHASE 1B: Stremio-compatible addon search (Torrentio, YTS, etc.)
-      const searchPromise = searchAllAddons(effectiveAddons, streamType, id, season, episode, addStream, signal)
-        .catch(err => console.warn('[StreamListScreen] Addon search error:', err?.message));
-
-      // PHASE 1C: Site scraper fast discovery (getSearchPosts only, 2-3s)
+      // PHASE 1B: Site scraper fast discovery (getSearchPosts only, on-demand without auto-extracting streams)
       const addSource = (sourceCard) => {
         if (signal?.aborted) return;
         setSources(prev => {
@@ -638,20 +680,19 @@ const StreamListScreen = ({ route, navigation }) => {
         }));
       };
 
-      // PHASE 1C: Site scraper fast discovery + auto stream extraction
       const scrapersPromise = extensionManager.getProviderPosts(
         effectiveMeta,
         streamType,
         signal,
         addSource,
-        handleProviderStatus,
-        addStream
+        handleProviderStatus
+        // On-demand: do NOT pass addStream here! Streams load only when user taps a card!
       ).catch(err => {
         console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
         return [];
       });
 
-      await Promise.allSettled([priorityStreamPromise, searchPromise, scrapersPromise]);
+      await Promise.allSettled([priorityStreamPromise, scrapersPromise]);
     } catch (e) {
       console.warn('[StreamListScreen] loadStreams error:', e?.message || e);
     } finally {
@@ -659,15 +700,37 @@ const StreamListScreen = ({ route, navigation }) => {
         setLoadingStreams(false);
       }
     }
-  }, [addons, settings, queueStreams, meta, streamType, id, season, episode]);
+  }, [addons, queueStreams, meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon]);
 
-  // PHASE 2: When user taps a provider source card, extract streams for THAT provider & episode
+  // PHASE 2: When user taps a provider or addon source card, extract streams for THAT specific source
   const handleSourceTap = useCallback(async (source) => {
     // Per-source guard: tapping a different provider while one resolves is
     // allowed (parallel Phase-2 extraction); only the same card is blocked.
     if (loadingSourceIds.has(source.providerValue)) return;
     setLoadingSourceIds(prev => new Set(prev).add(source.providerValue));
     try {
+      if (source.isAddon) {
+        const fetchedStreams = await fetchStreamsFromAddon(
+          source.addon,
+          streamType,
+          id,
+          season,
+          episode,
+          null
+        );
+
+        if (!fetchedStreams || fetchedStreams.length === 0) {
+          Alert.alert('No Streams Found', `Could not find streams from ${source.providerName || 'this addon'}.`);
+          return;
+        }
+
+        queueStreams(fetchedStreams);
+        if (source.providerName) {
+          setActiveAddonTab(source.providerName);
+        }
+        return;
+      }
+
       let effectiveMeta = {
         name: meta?.name || meta?.title || 'Media',
         year: meta?.year || meta?.releaseInfo || '',
@@ -678,6 +741,8 @@ const StreamListScreen = ({ route, navigation }) => {
         season,
         episode,
         targetProvider: source.providerValue,
+        targetPostLink: source.postLink,
+        targetPostTitle: source.postTitle,
         ...(typeof meta === 'object' ? meta : {}),
       };
 
@@ -982,10 +1047,10 @@ const StreamListScreen = ({ route, navigation }) => {
               <View style={{ marginBottom: 16 }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
-                    Available Providers ({filteredSources.length})
+                    Available Sources ({filteredSources.length})
                   </Text>
                   <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>
-                    Tap provider to load streams
+                    Tap to load streams
                   </Text>
                 </View>
                 {Object.keys(providerStatuses).length > 0 && (
@@ -1006,6 +1071,15 @@ const StreamListScreen = ({ route, navigation }) => {
                     isLoading={loadingSourceIds.has(source.providerValue)}
                   />
                 ))}
+
+                {displayStreams.length === 0 && !loadingStreams && (
+                  <View style={{ alignItems: 'center', paddingVertical: 14, marginVertical: 4 }}>
+                    <Ionicons name="flash-outline" size={22} color={theme.colors.primary} style={{ opacity: 0.7, marginBottom: 4 }} />
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', textAlign: 'center' }}>
+                      Tap any provider or addon above to load streams
+                    </Text>
+                  </View>
+                )}
 
                 {displayStreams.length > 0 && (
                   <View style={{ marginTop: 14, marginBottom: 4 }}>

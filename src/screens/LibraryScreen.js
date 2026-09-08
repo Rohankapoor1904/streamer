@@ -4,10 +4,10 @@ import {
   LayoutAnimation,
   Platform,
   UIManager,
-  FlatList,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
   Dimensions,
@@ -30,75 +30,118 @@ import EmptyState from '../components/EmptyState';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const COLUMN_WIDTH = (SCREEN_WIDTH - 48) / 3;
 
-const LibraryGridItem = memo(({ item, theme, navigation }) => {
+const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
   const [imgError, setImgError] = useState(false);
   const rawUri = item.poster || item.background || null;
   const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
+  const isSeries = item.type === 'series';
+
+  const handleLongPress = useCallback(() => {
+    if (!onRemove) return;
+    Alert.alert(
+      'Remove Bookmark',
+      `Remove "${item.name || 'this title'}" from your saved library?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Remove', style: 'destructive', onPress: () => onRemove(item) },
+      ]
+    );
+  }, [item, onRemove]);
 
   return (
     <TouchableOpacity
-      style={[styles.likedCard, { shadowColor: theme.colors.cardShadow, borderColor: theme.colors.border }]}
+      style={[
+        styles.likedCard,
+        {
+          backgroundColor: theme.colors.surface,
+          borderColor: theme.colors.border,
+          shadowColor: theme.colors.cardShadow,
+        },
+      ]}
       activeOpacity={0.85}
       onPress={() => navigation.navigate('Discover', { screen: 'MovieDetails', params: { item, type: item.type || 'movie' } })}
+      onLongPress={handleLongPress}
+      delayLongPress={450}
     >
       <View style={styles.poster}>
         <View style={[StyleSheet.absoluteFill, styles.posterSkeleton, { backgroundColor: theme.colors.skeletonBase }]} />
         {secureUri && !imgError ? (
           <Image
             source={{ uri: secureUri }}
+            recyclingKey={secureUri}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
-            cachePolicy="memory-disk"
+            cachePolicy="disk"
             transition={250}
             onError={() => setImgError(true)}
           />
         ) : (
           <View style={[StyleSheet.absoluteFill, styles.posterFallback]}>
             <Ionicons name="film-outline" size={28} color={theme.colors.textTertiary} />
-            <Text style={[styles.posterFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>{item.name || ''}</Text>
+            <Text style={[styles.posterFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+              {item.name || ''}
+            </Text>
           </View>
         )}
       </View>
-      {item.imdbRating ? (
+
+      {/* IMDb Rating Badge */}
+      {Boolean(item.imdbRating) && (
         <View style={styles.ratingBadge}>
-          <Ionicons name="star" size={8} color={theme.colors.gold} />
-          <Text style={[styles.ratingText, { color: theme.colors.gold }]}>{item.imdbRating}</Text>
+          <Ionicons name="star" size={8} color={theme.colors.gold || '#F59E0B'} />
+          <Text style={[styles.ratingText, { color: theme.colors.gold || '#F59E0B' }]}>{item.imdbRating}</Text>
         </View>
-      ) : null}
+      )}
+
+      {/* Media Type Badge */}
+      <View style={[styles.typeBadge, { backgroundColor: isSeries ? 'rgba(168, 85, 247, 0.75)' : 'rgba(0, 0, 0, 0.65)' }]}>
+        <Text style={styles.typeBadgeText}>{isSeries ? 'SERIES' : 'MOVIE'}</Text>
+      </View>
+
+      {/* Title & Metadata Bottom Fade */}
       <LinearGradient
-        colors={['transparent', 'rgba(0,0,0,0.85)']}
+        colors={['transparent', 'rgba(0, 0, 0, 0.60)', 'rgba(0, 0, 0, 0.95)']}
         style={styles.posterOverlay}
       >
-        <Text style={styles.posterTitle} numberOfLines={2}>{item.name || ''}</Text>
-        {item.year ? <Text style={styles.posterYear}>{item.year}</Text> : null}
+        <Text style={styles.posterTitle} numberOfLines={2}>
+          {item.name || ''}
+        </Text>
+        {Boolean(item.year) && <Text style={styles.posterYear}>{item.year}</Text>}
       </LinearGradient>
     </TouchableOpacity>
   );
 });
 
 export default function LibraryScreen() {
-  const { 
-    downloads = [], 
-    clearCompleted = () => {}, 
-    cancelDownload = () => {}, 
-    settings = {}, 
-    likedItems = [] 
+  const {
+    downloads = [],
+    clearCompleted = () => {},
+    cancelDownload = () => {},
+    saveFileToMediaLibrary,
+    settings = {},
+    likedItems = [],
+    toggleLikeItem,
   } = useDownloads() || {};
   const { theme: contextTheme } = useTheme();
-  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
+  const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
+
   const [activeSegment, setActiveSegment] = useState('liked'); // 'liked' or 'downloaded'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [likedFilter, setLikedFilter] = useState('all'); // 'all', 'movie', 'series'
+  const [downloadFilter, setDownloadFilter] = useState('all'); // 'all', 'video', 'clip'
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
 
   // Enable LayoutAnimation on Android
   if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
     UIManager.setLayoutAnimationEnabledExperimental(true);
   }
 
-  const switchSegment = (seg) => {
+  const switchSegment = useCallback((seg) => {
     if (seg === activeSegment) return;
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setActiveSegment(seg);
-  };
+  }, [activeSegment]);
 
   const completedDownloads = useMemo(
     () => (downloads || []).filter((d) => d && d.status === 'Completed'),
@@ -110,17 +153,61 @@ export default function LibraryScreen() {
     [likedItems]
   );
 
-  const handleShowInfo = async (item) => {
-    if (!item || !item.fileUri) {
-      Alert.alert('No Path', 'Could not locate file path.');
+  // Filtered Liked Items
+  const filteredLikedItems = useMemo(() => {
+    return safeLikedItems.filter((item) => {
+      const matchesType =
+        likedFilter === 'all' ||
+        (likedFilter === 'movie' && (item.type === 'movie' || !item.type)) ||
+        (likedFilter === 'series' && item.type === 'series');
+      if (!matchesType) return false;
+
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.trim().toLowerCase();
+      const title = (item.name || item.title || '').toLowerCase();
+      return title.includes(q);
+    });
+  }, [safeLikedItems, likedFilter, searchQuery]);
+
+  // Filtered Completed Downloads
+  const filteredDownloads = useMemo(() => {
+    return completedDownloads.filter((item) => {
+      const isClip = Boolean(item.isClip);
+      const matchesType =
+        downloadFilter === 'all' ||
+        (downloadFilter === 'video' && !isClip) ||
+        (downloadFilter === 'clip' && isClip);
+      if (!matchesType) return false;
+
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.trim().toLowerCase();
+      const name = (item.filename || item.title || '').toLowerCase();
+      return name.includes(q);
+    });
+  }, [completedDownloads, downloadFilter, searchQuery]);
+
+  const handleClearCompletedPrompt = useCallback(() => {
+    Alert.alert(
+      'Clear Completed Downloads',
+      'Remove all completed downloads from this list? (Files saved to your device will not be deleted.)',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Clear All', style: 'destructive', onPress: clearCompleted },
+      ]
+    );
+  }, [clearCompleted]);
+
+  const handleShowInfo = useCallback(async (item) => {
+    if (!item?.fileUri) {
+      Alert.alert('No Path', 'Could not locate the file storage path.');
       return;
     }
     const isPublic = item.fileUri.startsWith('content://') || item.fileUri.includes('/DCIM/') || item.fileUri.includes('/Pictures/');
-    const storageLocation = isPublic ? 'Public Storage (Gallery / "Streamer" album)' : 'App Private Storage (Sandbox)';
-    
+    const storageLocation = isPublic ? 'Public Storage (Gallery / "Streamer" album)' : 'App Sandbox Storage (Internal)';
+
     Alert.alert(
       'File Storage Details',
-      `File Name:\n${item.filename || 'Unknown'}\n\nStorage Area:\n${storageLocation}\n\nAbsolute File Path:\n${item.fileUri}\n\nTo access this file outside the app, you can copy the path below or tap "Share" to save it to your device's Files app.`,
+      `File Name:\n${item.filename || 'Unknown'}\n\nStorage Location:\n${storageLocation}\n\nAbsolute Path:\n${item.fileUri}\n\nYou can copy the exact URI or share the file to save it to your device's Files app.`,
       [
         { text: 'OK' },
         {
@@ -132,36 +219,52 @@ export default function LibraryScreen() {
             } catch (_) {
               Alert.alert('Error', 'Failed to copy path.');
             }
-          }
-        }
+          },
+        },
       ]
     );
-  };
+  }, []);
 
-  const handleShare = async (fileUri) => {
+  const handleShare = useCallback(async (fileUri) => {
     if (!fileUri) return;
     if (!(await Sharing.isAvailableAsync())) {
       Alert.alert('Unavailable', 'Sharing is not available on this platform.');
       return;
     }
     await Sharing.shareAsync(fileUri);
-  };
+  }, []);
 
-  const handlePlay = (item) => {
-    if (item && item.fileUri) {
+  const handlePlay = useCallback((item) => {
+    if (item?.fileUri) {
       navigation.navigate('Player', { url: item.fileUri, title: item.filename || 'Video' });
     } else {
-      Alert.alert('No file', 'Could not locate the downloaded file.');
+      Alert.alert('File Missing', 'Could not locate the downloaded file.');
     }
-  };
+  }, [navigation]);
 
-  const handleDelete = (id) => {
+  const handleDelete = useCallback((id) => {
     if (!id) return;
-    Alert.alert('Delete file', 'Remove this downloaded file from your device?', [
+    Alert.alert('Delete Download', 'Remove this downloaded file from your device?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => cancelDownload(id) },
     ]);
-  };
+  }, [cancelDownload]);
+
+  const handleSaveToGallery = useCallback(async (item) => {
+    if (!item?.fileUri) return;
+    try {
+      if (saveFileToMediaLibrary) {
+        const publicUri = await saveFileToMediaLibrary(item.fileUri, item.filename);
+        if (publicUri) {
+          Alert.alert('Saved to Gallery', 'Video clip has been saved to your phone\'s Gallery ("Streamer" album).');
+          return;
+        }
+      }
+      Alert.alert('Permission Needed', 'Please grant media gallery permissions to export this clip.');
+    } catch (e) {
+      Alert.alert('Save Error', e?.message || 'Failed to save to gallery.');
+    }
+  }, [saveFileToMediaLibrary]);
 
   const isVideo = (filename) => {
     if (!filename) return false;
@@ -170,7 +273,7 @@ export default function LibraryScreen() {
     );
   };
 
-  const renderDownloadItem = ({ item }) => {
+  const renderDownloadItem = useCallback(({ item }) => {
     if (!item) return null;
     const isItemClip = Boolean(item.isClip);
     const itemFilename = item.filename || item.title || 'video_file.mp4';
@@ -178,24 +281,42 @@ export default function LibraryScreen() {
     const itemDate = item.timestamp || item.addedAt || item.completedAt || Date.now();
 
     return (
-      <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: isItemClip ? 'rgba(229,9,20,0.3)' : theme.colors.border }]}>
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: theme.colors.surface,
+            borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : theme.colors.border,
+            shadowColor: theme.colors.cardShadow,
+          },
+        ]}
+      >
         <View style={styles.cardHeader}>
-          <View style={[styles.iconWrap, { backgroundColor: isItemClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight }]}>
+          <View
+            style={[
+              styles.iconWrap,
+              {
+                backgroundColor: isItemClip ? 'rgba(229, 9, 20, 0.15)' : theme.colors.successLight,
+                borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : 'rgba(16, 185, 129, 0.35)',
+              },
+            ]}
+          >
             <Ionicons
               name={isItemClip ? 'cut' : isVideo(itemFilename) ? 'videocam' : 'document'}
-              size={16}
+              size={18}
               color={isItemClip ? '#E50914' : theme.colors.success}
             />
           </View>
+
           <View style={styles.titleWrap}>
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
               {itemFilename}
             </Text>
             <View style={styles.metaInline}>
               {isItemClip ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(229,9,20,0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, marginRight: 6 }}>
+                <View style={styles.clipBadge}>
                   <Ionicons name="timer-outline" size={10} color="#E50914" />
-                  <Text style={{ fontSize: 10, color: '#E50914', fontWeight: '700' }}>
+                  <Text style={styles.clipBadgeText}>
                     {item.clipDuration || 'Clip'} ({item.startTimeFormatted || '00:00'} - {item.endTimeFormatted || '00:30'})
                   </Text>
                 </View>
@@ -209,8 +330,9 @@ export default function LibraryScreen() {
               </Text>
             </View>
           </View>
-          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight }]}>
-            <Ionicons name="checkmark" size={10} color={theme.colors.success} />
+
+          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: 'rgba(16, 185, 129, 0.3)' }]}>
+            <Ionicons name="checkmark-circle" size={12} color={theme.colors.success} />
             <Text style={[styles.doneChipText, { color: theme.colors.success }]}>Done</Text>
           </View>
         </View>
@@ -220,10 +342,12 @@ export default function LibraryScreen() {
             <TouchableOpacity
               style={styles.playBtnWrap}
               onPress={() => handlePlay(item)}
+              activeOpacity={0.8}
             >
               <LinearGradient
                 colors={theme.colors.primaryGradient}
-                start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
                 style={styles.playBtn}
               >
                 <Ionicons name="play" size={14} color="#fff" />
@@ -231,6 +355,17 @@ export default function LibraryScreen() {
               </LinearGradient>
             </TouchableOpacity>
           )}
+
+          {isItemClip && (
+            <TouchableOpacity
+              style={[styles.actionBtn, { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)', borderWidth: 1 }]}
+              onPress={() => handleSaveToGallery(item)}
+            >
+              <Ionicons name="images-outline" size={14} color="#10B981" />
+              <Text style={[styles.actionBtnText, { color: '#10B981' }]}>Gallery</Text>
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
             onPress={() => handleShare(item.fileUri)}
@@ -238,49 +373,69 @@ export default function LibraryScreen() {
             <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
             <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>Share</Text>
           </TouchableOpacity>
+
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.chipNeutral }]}
+            style={[styles.iconActionBtn, { backgroundColor: theme.colors.chipNeutral }]}
             onPress={() => handleShowInfo(item)}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           >
-            <Ionicons name="folder-open-outline" size={14} color={theme.colors.textSecondary} />
+            <Ionicons name="folder-open-outline" size={15} color={theme.colors.textSecondary} />
           </TouchableOpacity>
+
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.errorLight }]}
+            style={[styles.iconActionBtn, { backgroundColor: theme.colors.errorLight }]}
             onPress={() => handleDelete(item.id)}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           >
-            <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+            <Ionicons name="trash-outline" size={15} color={theme.colors.error} />
           </TouchableOpacity>
         </View>
       </View>
     );
-  };
+  }, [theme, handlePlay, handleSaveToGallery, handleShare, handleShowInfo, handleDelete]);
 
-  const renderLikedItem = useCallback(({ item }) => (
-    <LibraryGridItem item={item} theme={theme} navigation={navigation} />
-  ), [theme, navigation]);
+  const renderLikedItem = useCallback(
+    ({ item }) => (
+      <LibraryGridItem
+        item={item}
+        theme={theme}
+        navigation={navigation}
+        onRemove={toggleLikeItem}
+      />
+    ),
+    [theme, navigation, toggleLikeItem]
+  );
+
+  // Filter chip counts
+  const likedMovieCount = useMemo(() => safeLikedItems.filter((i) => i.type !== 'series').length, [safeLikedItems]);
+  const likedSeriesCount = useMemo(() => safeLikedItems.filter((i) => i.type === 'series').length, [safeLikedItems]);
+  const downloadVideoCount = useMemo(() => completedDownloads.filter((i) => !i.isClip).length, [completedDownloads]);
+  const downloadClipCount = useMemo(() => completedDownloads.filter((i) => Boolean(i.isClip)).length, [completedDownloads]);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
 
+      {/* Screen Header */}
       <View style={styles.headerWrap}>
-        <View>
+        <View style={styles.headerTitleWrap}>
           <Text style={[styles.title, { color: theme.colors.text }]}>Library</Text>
           <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
             {activeSegment === 'liked'
-              ? `${safeLikedItems.length} item${safeLikedItems.length !== 1 ? 's' : ''} saved`
-              : `${completedDownloads.length} file${completedDownloads.length !== 1 ? 's' : ''} completed`
-            }
+              ? `${safeLikedItems.length} saved title${safeLikedItems.length !== 1 ? 's' : ''}`
+              : `${completedDownloads.length} downloaded file${completedDownloads.length !== 1 ? 's' : ''}`}
           </Text>
         </View>
-        {activeSegment === 'downloaded' && !!completedDownloads.length && (
-          <TouchableOpacity style={styles.clearBtn} onPress={clearCompleted}>
+
+        {activeSegment === 'downloaded' && Boolean(completedDownloads.length) && (
+          <TouchableOpacity style={styles.clearBtn} onPress={handleClearCompletedPrompt}>
             <LinearGradient
-              colors={['rgba(239,68,68,0.18)', 'rgba(239,68,68,0.10)']}
-              start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+              colors={['rgba(239, 68, 68, 0.18)', 'rgba(239, 68, 68, 0.08)']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
               style={styles.clearBtnGradient}
             >
-              <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+              <Ionicons name="trash-outline" size={13} color={theme.colors.error} />
               <Text style={[styles.clearBtnText, { color: theme.colors.error }]}>Clear All</Text>
             </LinearGradient>
           </TouchableOpacity>
@@ -290,8 +445,8 @@ export default function LibraryScreen() {
       {/* Segmented Controller */}
       <SegmentedControl
         segments={[
-          { key: 'liked', label: 'Liked', icon: 'heart', count: safeLikedItems.length },
-          { key: 'downloaded', label: 'Downloaded', icon: 'download', count: completedDownloads.length },
+          { key: 'liked', label: 'Watchlist', icon: 'heart', count: safeLikedItems.length },
+          { key: 'downloaded', label: 'Offline Media', icon: 'download', count: completedDownloads.length },
         ]}
         active={activeSegment}
         onChange={switchSegment}
@@ -305,44 +460,195 @@ export default function LibraryScreen() {
         style={styles.segmentWrap}
       />
 
-      <View style={{ flex: 1 }}>
+      {/* Search Bar */}
+      <View
+        style={[
+          styles.searchBar,
+          {
+            backgroundColor: theme.colors.surface,
+            borderColor: isSearchFocused ? (theme.colors.glassBorderGlow || theme.colors.primary) : theme.colors.border,
+          },
+        ]}
+      >
+        <Ionicons
+          name="search-outline"
+          size={17}
+          color={isSearchFocused ? theme.colors.primary : theme.colors.textSecondary}
+          style={styles.searchIcon}
+        />
+        <TextInput
+          style={[styles.searchInput, { color: theme.colors.text }]}
+          placeholder={activeSegment === 'liked' ? 'Search saved titles...' : 'Search downloaded files...'}
+          placeholderTextColor={theme.colors.textSecondary}
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          onFocus={() => setIsSearchFocused(true)}
+          onBlur={() => setIsSearchFocused(false)}
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        {Boolean(searchQuery) && (
+          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Ionicons name="close-circle" size={17} color={theme.colors.textSecondary} />
+          </TouchableOpacity>
+        )}
+      </View>
 
-      {activeSegment === 'liked' ? (
-        <FlashList
-          key="liked-grid-list"
-          data={safeLikedItems}
-          renderItem={renderLikedItem}
-          keyExtractor={(item) => item.id}
-          numColumns={3}
-          estimatedItemSize={210}
-          contentContainerStyle={styles.likedList}
-          ListEmptyComponent={(
-            <EmptyState
-              icon="heart-outline"
-              title="No liked movies or series"
-              subtitle="Tap the heart while browsing to save favorites here."
-              colors={theme.colors}
-            />
-          )}
-        />
-      ) : (
-        <FlashList
-          key="downloaded-linear-list"
-          data={completedDownloads}
-          renderItem={renderDownloadItem}
-          keyExtractor={(item) => item.id}
-          estimatedItemSize={120}
-          contentContainerStyle={styles.list}
-          ListEmptyComponent={(
-            <EmptyState
-              icon="checkmark-done-outline"
-              title="No completed downloads"
-              subtitle="Finished downloads will appear here."
-              colors={theme.colors}
-            />
-          )}
-        />
-      )}
+      {/* Filter Capsules */}
+      <View style={styles.filterRow}>
+        {activeSegment === 'liked' ? (
+          <>
+            <TouchableOpacity
+              style={[
+                styles.filterCapsule,
+                likedFilter === 'all'
+                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+              onPress={() => setLikedFilter('all')}
+            >
+              {likedFilter === 'all' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+              <Text style={[styles.filterText, { color: likedFilter === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                All ({safeLikedItems.length})
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.filterCapsule,
+                likedFilter === 'movie'
+                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+              onPress={() => setLikedFilter('movie')}
+            >
+              {likedFilter === 'movie' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+              <Text style={[styles.filterText, { color: likedFilter === 'movie' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                Movies ({likedMovieCount})
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.filterCapsule,
+                likedFilter === 'series'
+                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+              onPress={() => setLikedFilter('series')}
+            >
+              {likedFilter === 'series' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+              <Text style={[styles.filterText, { color: likedFilter === 'series' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                Series ({likedSeriesCount})
+              </Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            <TouchableOpacity
+              style={[
+                styles.filterCapsule,
+                downloadFilter === 'all'
+                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+              onPress={() => setDownloadFilter('all')}
+            >
+              {downloadFilter === 'all' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+              <Text style={[styles.filterText, { color: downloadFilter === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                All ({completedDownloads.length})
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.filterCapsule,
+                downloadFilter === 'video'
+                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+              onPress={() => setDownloadFilter('video')}
+            >
+              {downloadFilter === 'video' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+              <Text style={[styles.filterText, { color: downloadFilter === 'video' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                Full Streams ({downloadVideoCount})
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.filterCapsule,
+                downloadFilter === 'clip'
+                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+              onPress={() => setDownloadFilter('clip')}
+            >
+              {downloadFilter === 'clip' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
+              <Text style={[styles.filterText, { color: downloadFilter === 'clip' ? theme.colors.primary : theme.colors.textSecondary }]}>
+                Clips ({downloadClipCount})
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </View>
+
+      {/* Main Content Area */}
+      <View style={styles.contentWrap}>
+        {activeSegment === 'liked' ? (
+          <FlashList
+            key="liked-grid-list"
+            data={filteredLikedItems}
+            renderItem={renderLikedItem}
+            keyExtractor={(item) => item.id}
+            numColumns={3}
+            estimatedItemSize={215}
+            contentContainerStyle={styles.likedList}
+            ListEmptyComponent={
+              Boolean(searchQuery.trim()) ? (
+                <EmptyState
+                  icon="search-outline"
+                  title="No Matching Titles"
+                  subtitle={`No saved movies or series match "${searchQuery.trim()}".`}
+                  colors={theme.colors}
+                />
+              ) : (
+                <EmptyState
+                  icon="heart-outline"
+                  title="Your Watchlist is Empty"
+                  subtitle="Explore the catalog and tap the heart icon to save your favorite movies and series."
+                  colors={theme.colors}
+                />
+              )
+            }
+          />
+        ) : (
+          <FlashList
+            key="downloaded-linear-list"
+            data={filteredDownloads}
+            renderItem={renderDownloadItem}
+            keyExtractor={(item) => item.id}
+            estimatedItemSize={140}
+            contentContainerStyle={styles.list}
+            ListEmptyComponent={
+              Boolean(searchQuery.trim()) ? (
+                <EmptyState
+                  icon="search-outline"
+                  title="No Matching Downloads"
+                  subtitle={`No downloaded files match "${searchQuery.trim()}".`}
+                  colors={theme.colors}
+                />
+              ) : (
+                <EmptyState
+                  icon="checkmark-done-circle-outline"
+                  title="No Downloaded Files"
+                  subtitle="Finished streams and video clips will appear here ready for offline playback."
+                  colors={theme.colors}
+                />
+              )
+            }
+          />
+        )}
       </View>
     </SafeAreaView>
   );
@@ -350,76 +656,216 @@ export default function LibraryScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  contentWrap: { flex: 1 },
+
+  // Header
   headerWrap: {
-    marginHorizontal: 16, marginTop: 8,
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    marginHorizontal: 16,
+    marginTop: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 4,
   },
-  title: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8 },
-  subtitle: { marginTop: 2, fontSize: 14 },
+  headerTitleWrap: { flex: 1 },
+  title: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
   clearBtn: {
     borderRadius: 12,
     overflow: 'hidden',
   },
   clearBtnGradient: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 14, paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderWidth: 1,
-    borderColor: 'rgba(239,68,68,0.3)',
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    borderRadius: 12,
   },
-  clearBtnText: { fontSize: 13, fontWeight: '700' },
-  segmentWrap: { marginHorizontal: 16, marginVertical: 12 },
-  list: { paddingHorizontal: 16, paddingBottom: 100 },
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 12, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 8 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
-  iconWrap: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  titleWrap: { flex: 1 },
-  filename: { fontSize: 15, fontWeight: '700', marginBottom: 3 },
-  metaInline: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  metaText: { fontSize: 13 },
-  metaDot: { fontSize: 12 },
-  doneChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, gap: 3 },
-  doneChipText: { fontSize: 11, fontWeight: '700' },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, alignItems: 'center' },
-  actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12 },
-  actionBtnText: { fontSize: 14, fontWeight: '700' },
-  playBtnWrap: { borderRadius: 12, overflow: 'hidden' },
-  playBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 16, paddingVertical: 10 },
-  playBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  clearBtnText: { fontSize: 12, fontWeight: '700' },
+  segmentWrap: { marginHorizontal: 16, marginVertical: 10 },
 
-  // Grid Styles for Liked
-  likedList: { paddingHorizontal: 12, paddingBottom: 100 },
+  // Search Bar
+  searchBar: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    height: 44,
+  },
+  searchIcon: { marginRight: 8 },
+  searchInput: { flex: 1, fontSize: 13 },
+
+  // Filter Capsules
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    gap: 8,
+    marginBottom: 10,
+  },
+  filterCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    gap: 5,
+  },
+  filterDot: { width: 5, height: 5, borderRadius: 3 },
+  filterText: { fontSize: 11, fontWeight: '700' },
+
+  // Liked Grid
+  likedList: { paddingHorizontal: 12, paddingBottom: 110 },
   likedCard: {
     flex: 1,
     aspectRatio: 2 / 3,
     borderRadius: 16,
     overflow: 'hidden',
-    marginBottom: 8,
+    marginBottom: 10,
     marginHorizontal: 4,
     position: 'relative',
     borderWidth: 1,
     elevation: 4,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
+    shadowOpacity: 0.18,
+    shadowRadius: 5,
   },
-  poster: { flex: 1, backgroundColor: '#0c101b' },
+  poster: { flex: 1, backgroundColor: '#07090E' },
   posterSkeleton: {},
   posterFallback: { alignItems: 'center', justifyContent: 'center', padding: 8, gap: 6 },
   posterFallbackText: { color: '#8E8E9F', fontSize: 10, fontWeight: '700', textAlign: 'center', marginTop: 4 },
   ratingBadge: {
-    position: 'absolute', top: 8, left: 8,
-    backgroundColor: 'rgba(0,0,0,0.72)',
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 6, paddingVertical: 3,
-    borderRadius: 6, gap: 2, zIndex: 2,
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    backgroundColor: 'rgba(0, 0, 0, 0.75)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+    gap: 2.5,
+    zIndex: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
   },
   ratingText: { fontSize: 9, fontWeight: '900' },
+  typeBadge: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    paddingHorizontal: 5,
+    paddingVertical: 2.5,
+    borderRadius: 5,
+    zIndex: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.15)',
+  },
+  typeBadgeText: { color: '#fff', fontSize: 8, fontWeight: '800', letterSpacing: 0.4 },
   posterOverlay: {
-    position: 'absolute', left: 0, right: 0, bottom: 0,
-    paddingHorizontal: 8, paddingTop: 20, paddingBottom: 8,
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 8,
+    paddingTop: 24,
+    paddingBottom: 8,
     zIndex: 1,
   },
-  posterTitle: { color: '#fff', fontSize: 11, fontWeight: '800', textShadowColor: 'rgba(0,0,0,0.5)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 },
-  posterYear: { color: 'rgba(255,255,255,0.75)', fontSize: 9, fontWeight: '700', marginTop: 2 },
+  posterTitle: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '800',
+    textShadowColor: 'rgba(0, 0, 0, 0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  posterYear: { color: 'rgba(255, 255, 255, 0.75)', fontSize: 9, fontWeight: '700', marginTop: 2 },
+
+  // Downloaded Linear List
+  list: { paddingHorizontal: 16, paddingBottom: 110 },
+  card: {
+    borderWidth: 1,
+    borderRadius: 20,
+    padding: 16,
+    marginBottom: 12,
+    elevation: 4,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+  },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
+  iconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  titleWrap: { flex: 1, gap: 3 },
+  filename: { fontSize: 15, fontWeight: '700', letterSpacing: -0.2 },
+  metaInline: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
+  clipBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(229, 9, 20, 0.12)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    marginRight: 4,
+  },
+  clipBadgeText: { fontSize: 10, color: '#E50914', fontWeight: '700' },
+  metaText: { fontSize: 12 },
+  metaDot: { fontSize: 11 },
+  doneChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    gap: 4,
+  },
+  doneChipText: { fontSize: 11, fontWeight: '700' },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: 6,
+    alignItems: 'center',
+  },
+  actionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  actionBtnText: { fontSize: 12, fontWeight: '700' },
+  playBtnWrap: { borderRadius: 10, overflow: 'hidden' },
+  playBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  playBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  iconActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

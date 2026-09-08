@@ -24,7 +24,7 @@ import * as Network from 'expo-network';
 import { fetchCatalog, fetchPopular, searchMetas } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
-import { lightTheme, darkTheme } from '../styles/theme';
+import { lightTheme, darkTheme, borderRadius, spacing, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
@@ -33,7 +33,7 @@ import { FlashList } from '@shopify/flash-list';
 import { extensionManager } from '../utils/ExtensionManager';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const HERO_HEIGHT = 260;
+const HERO_HEIGHT = 320;
 const ITEMS_PER_PAGE = 50; // Stremio returns 50 items per page
 
 const ALL_GENRES = [
@@ -64,7 +64,7 @@ const ALL_GENRES = [
 const MOVIE_GENRES = ALL_GENRES;
 const SERIES_GENRES = ALL_GENRES;
 
-// Horizontal search/result card poster â€” no external placeholder dependency,
+// Horizontal search/result card poster — no external placeholder dependency,
 // falls back to an icon tile if the image URL is missing or fails to load.
 const HorizontalPoster = memo(({ item, theme }) => {
     const [imgError, setImgError] = useState(false);
@@ -73,7 +73,7 @@ const HorizontalPoster = memo(({ item, theme }) => {
     if (!secureUri || imgError) {
         return (
             <View style={[styles.horizontalPoster, styles.horizontalPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
-                <Ionicons name="film-outline" size={22} color={theme.colors.textTertiary} />
+                <Ionicons name="film-outline" size={24} color={theme.colors.textTertiary} />
                 <Text style={[styles.posterFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>{item.name}</Text>
             </View>
         );
@@ -81,9 +81,10 @@ const HorizontalPoster = memo(({ item, theme }) => {
     return (
         <Image
             source={{ uri: secureUri }}
+            recyclingKey={secureUri}
             style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase }]}
             contentFit="cover"
-            cachePolicy="memory-disk"
+            cachePolicy="disk"
             transition={200}
             onError={() => setImgError(true)}
         />
@@ -97,18 +98,25 @@ const GridItem = memo(({ item, theme }) => {
 
     return (
         <View
-            style={[styles.card, { shadowColor: theme.colors.cardShadow, backgroundColor: theme.colors.cardBackground, width: '100%', borderColor: theme.colors.border }]}
+            style={[
+                styles.card,
+                {
+                    shadowColor: theme.colors.cardShadow,
+                    backgroundColor: theme.colors.cardBackground,
+                    borderColor: theme.colors.borderLight || theme.colors.glassBorder,
+                }
+            ]}
         >
-            {/* Wrapper view owns the aspect-ratio; skeleton & image layer inside with absoluteFill */}
+            {/* Wrapper view owns the aspect-ratio */}
             <View style={[styles.poster, { backgroundColor: theme.colors.skeletonBase }]}>
-                {/* Skeleton: always rendered as dark background until image loads */}
                 <View style={[StyleSheet.absoluteFill, styles.posterSkeleton, { backgroundColor: theme.colors.skeletonBase }]} />
                 {secureUri && !imgError ? (
                     <Image
                         source={{ uri: secureUri }}
+                        recyclingKey={secureUri}
                         style={StyleSheet.absoluteFill}
                         contentFit="cover"
-                        cachePolicy="memory-disk"
+                        cachePolicy="disk"
                         transition={250}
                         onError={() => setImgError(true)}
                     />
@@ -119,39 +127,101 @@ const GridItem = memo(({ item, theme }) => {
                     </View>
                 )}
             </View>
+
+            {/* IMDb Rating Badge */}
             {item.imdbRating ? (
-                <View style={styles.ratingBadge}>
-                    <Ionicons name="star" size={8} color={theme.colors.gold} />
+                <View style={[styles.ratingBadge, { backgroundColor: 'rgba(10, 13, 20, 0.82)', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 0.5 }]}>
+                    <Ionicons name="star" size={9} color={theme.colors.gold} />
                     <Text style={[styles.ratingText, { color: theme.colors.gold }]}>{item.imdbRating}</Text>
                 </View>
             ) : null}
+
+            {/* Bottom Gradient Overlay */}
             <LinearGradient
-                colors={['transparent', 'rgba(0,0,0,0.85)']}
+                colors={['transparent', 'rgba(0,0,0,0.5)', 'rgba(7,9,14,0.95)']}
+                locations={[0, 0.45, 1]}
                 style={styles.posterOverlay}
             >
                 <Text style={styles.posterTitle} numberOfLines={2}>{item.name}</Text>
-                {item.year ? <Text style={styles.posterYear}>{item.year}</Text> : null}
+                {item.year ? (
+                    <View style={styles.posterYearContainer}>
+                        <Text style={styles.posterYear}>{item.year}</Text>
+                    </View>
+                ) : null}
             </LinearGradient>
         </View>
     );
 });
 
+export const formatCwDuration = (seconds) => {
+    if (!seconds || seconds <= 0) return '';
+    const totalSecs = Math.floor(seconds);
+    const hrs = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    if (hrs > 0) {
+        return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+    }
+    return `${Math.max(1, mins)}m`;
+};
+
+export const getCwSubtitle = (item) => {
+    const isSeries = Boolean(item.season && item.episode);
+    const pos = Number(item.position) || 0;
+    const dur = Number(item.duration) || 0;
+
+    let timeText = '';
+    if (dur > 0 && pos > 0) {
+        const remaining = dur - pos;
+        if (remaining > 60) {
+            timeText = `${formatCwDuration(remaining)} left`;
+        } else if (remaining > 0) {
+            timeText = 'Almost done';
+        } else {
+            timeText = 'Finished';
+        }
+    } else if (pos > 0) {
+        timeText = `${formatCwDuration(pos)} watched`;
+    } else if (dur > 0) {
+        timeText = formatCwDuration(dur);
+    } else if (item.updatedAt) {
+        timeText = timeAgo(item.updatedAt);
+    }
+
+    if (isSeries) {
+        const epText = `S${item.season} • E${item.episode}`;
+        return timeText ? `${epText} • ${timeText}` : epText;
+    }
+
+    if (timeText) {
+        return timeText;
+    }
+    return item.mediaType === 'series' ? 'TV Series' : 'Movie';
+};
+
 const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
     const [imgError, setImgError] = useState(false);
     
     const rawPoster = React.useMemo(() => {
+        if (item.background) return item.background;
         if (item.poster) return item.poster;
         const match = String(item.id || '').match(/(tt\d+)/);
-        return match ? `https://images.metahub.space/poster/small/${match[1]}/img` : '';
-    }, [item.poster, item.id]);
+        return match ? `https://images.metahub.space/background/medium/${match[1]}/img` : '';
+    }, [item.background, item.poster, item.id]);
 
     const securePoster = rawPoster && /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : (rawPoster || '');
     const hasPoster = !!securePoster && !imgError;
+    const subtitleText = React.useMemo(() => getCwSubtitle(item), [item]);
 
     return (
         <View style={styles.cwCardContainer}>
             <TouchableOpacity
-                style={[styles.cwCard, { backgroundColor: theme.colors.cardBackground }]}
+                style={[
+                    styles.cwCard,
+                    {
+                        backgroundColor: theme.colors.cardBackground,
+                        borderColor: theme.colors.glassBorder,
+                    }
+                ]}
                 activeOpacity={0.85}
                 onPress={() => {
                     if (item.url && item.url.includes('/api/stream')) {
@@ -171,32 +241,75 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     });
                 }}
             >
-                {hasPoster ? (
-                    <Image source={{ uri: securePoster }} style={styles.cwPoster} contentFit="cover" cachePolicy="memory-disk" transition={200} onError={() => setImgError(true)} />
-                ) : (
-                    <View style={[styles.cwPoster, styles.cwPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
-                        <Ionicons name="film-outline" size={32} color={theme.colors.textTertiary} />
-                        <Text style={[styles.cwFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>{item.title || 'Video'}</Text>
+                {/* Poster container */}
+                <View style={styles.cwPosterWrap}>
+                    {hasPoster ? (
+                        <Image
+                            source={{ uri: securePoster }}
+                            recyclingKey={securePoster}
+                            style={styles.cwPoster}
+                            contentFit="cover"
+                            cachePolicy="disk"
+                            transition={200}
+                            onError={() => setImgError(true)}
+                        />
+                    ) : (
+                        <View style={[styles.cwPoster, styles.cwPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
+                            <Ionicons name="play-circle-outline" size={32} color={theme.colors.textTertiary} />
+                            <Text style={[styles.cwFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>{item.title || 'Video'}</Text>
+                        </View>
+                    )}
+
+                    {/* Play Button Indicator */}
+                    <View style={styles.cwPlayCenterIcon}>
+                        <LinearGradient
+                            colors={theme.colors.primaryGradient}
+                            style={styles.cwPlayCircle}
+                        >
+                            <Ionicons name="play" size={14} color="#fff" style={{ marginLeft: 2 }} />
+                        </LinearGradient>
                     </View>
-                )}
-                <LinearGradient
-                    colors={['transparent', 'rgba(0,0,0,0.85)']}
-                    style={styles.cwGradient}
-                />
-                {progress > 0 && (
+
+                    <LinearGradient
+                        colors={['transparent', 'rgba(0,0,0,0.35)', 'rgba(7,9,14,0.85)']}
+                        locations={[0, 0.45, 1]}
+                        style={styles.cwGradient}
+                    />
+
+                    {/* Progress bar docked directly to bottom of poster image */}
                     <View style={styles.cwProgressTrack}>
-                        <View style={[styles.cwProgressFill, { width: `${Math.round(progress * 100)}%`, backgroundColor: theme.colors.primary }]} />
+                        {progress > 0 ? (
+                            <LinearGradient
+                                colors={theme.colors.primaryGradient}
+                                start={{ x: 0, y: 0 }}
+                                end={{ x: 1, y: 0 }}
+                                style={[styles.cwProgressFill, { width: `${Math.max(4, Math.min(100, Math.round(progress * 100)))}%` }]}
+                            />
+                        ) : null}
                     </View>
-                )}
-                <Text style={styles.cwTitle} numberOfLines={1}>{item.title || 'Untitled'}</Text>
+                </View>
+
+                {/* Metadata container with uniform height for all cards */}
+                <View style={styles.cwMetaContainer}>
+                    <Text style={styles.cwTitle} numberOfLines={1}>{item.title || 'Untitled'}</Text>
+                    <Text style={[styles.cwSubtitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                        {subtitleText}
+                    </Text>
+                </View>
             </TouchableOpacity>
 
             <TouchableOpacity
-                style={styles.cwMenuButton}
+                style={[
+                    styles.cwMenuButton,
+                    {
+                        backgroundColor: 'rgba(13, 16, 26, 0.75)',
+                        borderColor: theme.colors.glassBorder,
+                    }
+                ]}
                 activeOpacity={0.7}
                 onPress={() => onShowMenu(item)}
             >
-                <Ionicons name="ellipsis-vertical" size={15} color="#fff" />
+                <Ionicons name="ellipsis-vertical" size={14} color="#fff" />
             </TouchableOpacity>
         </View>
     );
@@ -276,6 +389,7 @@ const DiscoverScreen = ({ navigation }) => {
     const skipRef = useRef(0);
     const activeTabRef = useRef(activeTab);
     const activeGenreRef = useRef('Default');
+    
     // Dynamic genre list based on active tab
     const genresList = useMemo(() => {
         return activeTab === 'movie' ? MOVIE_GENRES : SERIES_GENRES;
@@ -396,7 +510,7 @@ const DiscoverScreen = ({ navigation }) => {
         hasMoreRef.current = true;
         isFetchingRef.current = false;
         try {
-            await loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current, selectedSourceRef.current);
+            await loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current);
         } catch (e) {
             console.error('Refresh error:', e);
         } finally {
@@ -429,8 +543,6 @@ const DiscoverScreen = ({ navigation }) => {
     }
 
     const handleItemPress = (item, type) => {
-        // Open the details screen for both movies and series so
-        // MovieDetailsScreen can show metadata and inline sources.
         navigation.navigate('MovieDetails', { item, type: item.type || type || 'movie' });
     };
 
@@ -438,7 +550,7 @@ const DiscoverScreen = ({ navigation }) => {
         if (!featuredItem || query.trim() || (activeGenre !== 'Default' && activeGenre !== 'Popular')) return null;
 
         return (
-            <View style={[styles.heroBanner, { borderColor: 'rgba(255,255,255,0.12)', borderWidth: 1 }]}>
+            <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
                 {/* Dark skeleton shown while hero image is downloading */}
                 <View style={[styles.heroImage, styles.heroImageSkeleton, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
                     <Ionicons name="film-outline" size={48} color={theme.colors.textTertiary} />
@@ -448,43 +560,42 @@ const DiscoverScreen = ({ navigation }) => {
                         source={{ uri: heroUri }}
                         style={[styles.heroImage, { position: 'absolute' }]}
                         contentFit="cover"
-                        cachePolicy="memory-disk"
+                        cachePolicy="disk"
                         transition={400}
                         onError={() => setHeroImgError(true)}
                     />
                 )}
                 {/* Top Soft Vignette Gradient */}
                 <LinearGradient
-                    colors={['rgba(7,9,14,0.7)', 'transparent']}
-                    style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 70 }}
+                    colors={['rgba(7,9,14,0.65)', 'transparent']}
+                    style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 80 }}
                 />
-                {/* Bottom Rich Gradient Blend */}
+                {/* Top Badge: Positioned at top-left of Hero Banner */}
+                <View style={styles.heroTopTagContainer}>
+                    <View style={[
+                        styles.featuredBadge,
+                        {
+                            backgroundColor: 'rgba(10, 13, 22, 0.78)',
+                            borderColor: theme.colors.glassBorderGlow,
+                        }
+                    ]}>
+                        <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
+                        <Text style={[styles.featuredBadgeText, { color: theme.colors.primary }]}>
+                            {activeTab === 'movie' ? 'FEATURED MOVIE' : 'FEATURED SERIES'}
+                        </Text>
+                    </View>
+                </View>
+
+                {/* Bottom Rich Deep Gradient Blend */}
                 <LinearGradient
-                    colors={['transparent', 'rgba(7,9,14,0.5)', 'rgba(7,9,14,0.96)']}
-                    locations={[0, 0.45, 1]}
+                    colors={['transparent', 'rgba(7,9,14,0.3)', 'rgba(7,9,14,0.82)', 'rgba(7,9,14,0.98)']}
+                    locations={[0, 0.35, 0.75, 1]}
                     style={styles.heroGradient}
                 />
+                
                 <View style={styles.heroContent}>
-                    {/* Featured Tag */}
-                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
-                        <View style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            backgroundColor: theme.colors.primaryLight,
-                            borderColor: theme.colors.glassBorderGlow,
-                            borderWidth: 1,
-                            paddingHorizontal: 8,
-                            paddingVertical: 3,
-                            borderRadius: 6,
-                            gap: 4,
-                        }}>
-                            <Ionicons name="sparkles" size={10} color={theme.colors.primary} />
-                            <Text style={{ color: theme.colors.primary, fontSize: 10, fontWeight: '800', letterSpacing: 0.5 }}>
-                                {activeTab === 'movie' ? 'FEATURED MOVIE' : 'FEATURED SERIES'}
-                            </Text>
-                        </View>
-                    </View>
 
+                    {/* Title or Logo */}
                     {(() => {
                         const imdbId = featuredItem?.id || featuredItem?.imdb_id;
                         const cleanImdbId = imdbId ? imdbId.split(':')[0] : null;
@@ -497,7 +608,7 @@ const DiscoverScreen = ({ navigation }) => {
                                     source={{ uri: secureLogo }}
                                     style={styles.heroTitleLogo}
                                     contentFit="contain"
-                                    cachePolicy="memory-disk"
+                                    cachePolicy="disk"
                                     transition={200}
                                     onError={() => setHeroLogoError(true)}
                                 />
@@ -505,63 +616,58 @@ const DiscoverScreen = ({ navigation }) => {
                         }
                         return <Text style={[styles.heroTitle, { color: theme.colors.text }]} numberOfLines={2}>{featuredItem.name}</Text>;
                     })()}
+
+                    {/* Metadata Pills */}
                     <View style={styles.heroMeta}>
                         {featuredItem.year ? (
-                            <View style={[styles.heroPill, { backgroundColor: theme.colors.pillBackground, borderColor: theme.colors.pillBorder, borderWidth: 1 }]}>
-                                <Text style={[styles.heroPillText, { color: theme.colors.textSecondary }]}>{featuredItem.year}</Text>
+                            <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.12)', borderColor: 'rgba(255, 255, 255, 0.15)', borderWidth: 1 }]}>
+                                <Text style={styles.heroPillText}>{featuredItem.year}</Text>
                             </View>
                         ) : null}
                         {featuredItem.imdbRating ? (
-                            <View style={[styles.heroPill, styles.ratingPill, { borderColor: 'rgba(251, 191, 36, 0.3)', borderWidth: 1 }]}>
+                            <View style={[styles.heroPill, styles.ratingPill, { borderColor: 'rgba(251, 191, 36, 0.35)', borderWidth: 1 }]}>
                                 <Ionicons name="star" size={10} color={theme.colors.gold} />
                                 <Text style={[styles.heroPillText, { color: theme.colors.gold }]}>
                                     {featuredItem.imdbRating}
                                 </Text>
                             </View>
                         ) : null}
+                        <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.08)', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 1 }]}>
+                            <Text style={[styles.heroPillText, { color: '#E2E8F0', letterSpacing: 0.5 }]}>4K ULTRA HD</Text>
+                        </View>
                     </View>
+
+                    {/* Action Buttons */}
                     <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
                         <TouchableOpacity
                             activeOpacity={0.88}
                             onPress={() => handleItemPress(featuredItem, activeTab)}
-                            style={{ flex: 1, maxWidth: 160, borderRadius: 14, overflow: 'hidden', elevation: 4 }}
+                            style={styles.heroPrimaryBtnContainer}
                         >
                             <LinearGradient
                                 colors={theme.colors.primaryGradient}
                                 start={{ x: 0, y: 0 }}
                                 end={{ x: 1, y: 0 }}
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    paddingVertical: 11,
-                                    paddingHorizontal: 16,
-                                    gap: 6,
-                                }}
+                                style={styles.heroPrimaryBtnGradient}
                             >
-                                <Ionicons name="play" size={14} color="#fff" />
-                                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>Stream Now</Text>
+                                <Ionicons name="play" size={15} color="#fff" />
+                                <Text style={styles.heroPrimaryBtnText}>Stream Now</Text>
                             </LinearGradient>
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                paddingVertical: 10,
-                                paddingHorizontal: 16,
-                                borderRadius: 14,
-                                backgroundColor: theme.colors.glassBackground,
-                                borderColor: theme.colors.glassBorder,
-                                borderWidth: 1,
-                                gap: 6,
-                            }}
+                            style={[
+                                styles.heroSecondaryBtn,
+                                {
+                                    backgroundColor: theme.colors.glassBackground,
+                                    borderColor: theme.colors.glassBorder,
+                                }
+                            ]}
                             activeOpacity={0.85}
                             onPress={() => handleItemPress(featuredItem, activeTab)}
                         >
-                            <Ionicons name="information-circle-outline" size={16} color={theme.colors.text} />
-                            <Text style={{ color: theme.colors.text, fontWeight: '700', fontSize: 13 }}>Details</Text>
+                            <Ionicons name="information-circle-outline" size={17} color={theme.colors.text} />
+                            <Text style={[styles.heroSecondaryBtnText, { color: theme.colors.text }]}>Details</Text>
                         </TouchableOpacity>
                     </View>
                 </View>
@@ -586,7 +692,7 @@ const DiscoverScreen = ({ navigation }) => {
 
     const renderGridItem = useCallback(({ item }) => (
         <AnimatedCard
-            style={{ flex: 1, marginHorizontal: 6, marginBottom: 14 }}
+            style={{ flex: 1, marginHorizontal: 5, marginBottom: 12 }}
             onPress={() => handleItemPress(item, activeTab)}
         >
             <GridItem item={item} theme={theme} />
@@ -603,8 +709,8 @@ const DiscoverScreen = ({ navigation }) => {
                 <HorizontalPoster item={item} theme={theme} />
                 {item.imdbRating ? (
                     <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
-                        <Ionicons name="star" size={7} color={theme.colors.gold} />
-                        <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9 }]}>{item.imdbRating}</Text>
+                        <Ionicons name="star" size={8} color={theme.colors.gold} />
+                        <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
                     </View>
                 ) : null}
             </View>
@@ -620,7 +726,7 @@ const DiscoverScreen = ({ navigation }) => {
     const renderFooter = () => {
         if (!isFetching) return <View style={{ height: 40 }} />;
         return (
-            <View style={{ paddingVertical: 20, alignItems: 'center' }}>
+            <View style={{ paddingVertical: 24, alignItems: 'center' }}>
                 <ActivityIndicator size="small" color={theme.colors.primary} />
             </View>
         );
@@ -632,29 +738,45 @@ const DiscoverScreen = ({ navigation }) => {
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 style={{ flex: 1 }}
             >
+                {/* Header & Controls Area */}
                 <View style={styles.header}>
-                    <Text style={[styles.headline, { color: theme.colors.text }]}>Discover</Text>
+                    <View style={styles.headlineRow}>
+                        <View>
+                            <Text style={[styles.headline, { color: theme.colors.text }]}>Discover</Text>
+                            <Text style={[styles.subHeadline, { color: theme.colors.textSecondary }]}>Browse unlimited cinema & series</Text>
+                        </View>
 
+                        {/* Filter Shortcut Icon Button */}
+                        <TouchableOpacity
+                            style={[
+                                styles.headerFilterBtn,
+                                {
+                                    backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+                                    borderColor: theme.colors.glassBorder,
+                                }
+                            ]}
+                            activeOpacity={0.8}
+                            onPress={() => setIsFilterModalVisible(true)}
+                        >
+                            <Ionicons name="options" size={17} color={theme.colors.primary} />
+                        </TouchableOpacity>
+                    </View>
+
+                    {/* Frosted Glass Search Bar */}
                     <TouchableOpacity
                         activeOpacity={1}
                         onPress={() => searchInputRef.current?.focus()}
-                        onFocus={() => setIsSearchFocused(true)}
-                        onBlur={() => setIsSearchFocused(false)}
                         style={[
                             styles.searchBar,
                             {
                                 backgroundColor: isSearchFocused ? theme.colors.inputBackground : theme.colors.glassBackground,
                                 borderColor: isSearchFocused ? theme.colors.primary : theme.colors.glassBorder,
-                                borderWidth: isSearchFocused ? 1.5 : 1.2,
+                                borderWidth: isSearchFocused ? 1.5 : 1,
                                 shadowColor: theme.colors.glassShadow,
-                                shadowOffset: { width: 0, height: 4 },
-                                shadowOpacity: 0.15,
-                                shadowRadius: 8,
-                                elevation: 3,
                             },
                         ]}
                     >
-                        <Ionicons name="search" size={18} color={theme.colors.textSecondary} style={{ marginRight: 8 }} />
+                        <Ionicons name="search" size={18} color={isSearchFocused ? theme.colors.primary : theme.colors.textSecondary} style={{ marginRight: 8 }} />
                         <TextInput
                             ref={searchInputRef}
                             style={[styles.searchInput, { color: theme.colors.text }]}
@@ -664,50 +786,65 @@ const DiscoverScreen = ({ navigation }) => {
                             onChangeText={setQuery}
                             onFocus={() => setIsSearchFocused(true)}
                             onBlur={() => setIsSearchFocused(false)}
+                            returnKeyType="search"
                         />
                         {query.length > 0 && (
-                            <TouchableOpacity onPress={() => setQuery('')} focusable={false}>
+                            <TouchableOpacity onPress={() => setQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                                 <Ionicons name="close-circle" size={18} color={theme.colors.textSecondary} />
                             </TouchableOpacity>
                         )}
                     </TouchableOpacity>
 
+                    {/* Segmented Tab Switcher (Movies vs Series) */}
                     {!isSearching && (
-                        <View style={styles.typeChipRow}>
-                            {['movie', 'series'].map((tab) => (
-                                <TouchableOpacity
-                                    key={tab}
-                                    style={[
-                                        styles.typeChip,
-                                        {
-                                            borderColor: activeTab === tab ? theme.colors.primary : theme.colors.border,
-                                            backgroundColor: activeTab === tab ? theme.colors.primaryLight : theme.colors.surface,
-                                        },
-                                    ]}
-                                    onPress={() => { activeTabRef.current = tab; activeGenreRef.current = 'Popular'; setActiveTab(tab); setActiveGenre('Popular'); }}
-                                >
-                                    <Ionicons
-                                        name={tab === 'movie' ? 'film-outline' : 'tv-outline'}
-                                        size={14}
-                                        color={activeTab === tab ? theme.colors.primary : theme.colors.textSecondary}
-                                        style={{ marginRight: 4 }}
-                                    />
-                                    <Text
+                        <View style={[styles.segmentedContainer, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
+                            {[
+                                { key: 'movie', label: 'Movies', icon: 'film' },
+                                { key: 'series', label: 'TV Series', icon: 'tv' },
+                            ].map((tab) => {
+                                const isSelected = activeTab === tab.key;
+                                return (
+                                    <TouchableOpacity
+                                        key={tab.key}
                                         style={[
-                                            styles.typeChipText,
-                                            { color: activeTab === tab ? theme.colors.primary : theme.colors.textSecondary },
+                                            styles.segmentedTab,
+                                            isSelected && [
+                                                styles.segmentedTabActive,
+                                                { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }
+                                            ]
                                         ]}
+                                        activeOpacity={0.8}
+                                        onPress={() => {
+                                            activeTabRef.current = tab.key;
+                                            activeGenreRef.current = 'Popular';
+                                            setActiveTab(tab.key);
+                                            setActiveGenre('Popular');
+                                        }}
                                     >
-                                        {tab === 'movie' ? 'Movies' : 'Series'}
-                                    </Text>
-                                </TouchableOpacity>
-                            ))}
+                                        <Ionicons
+                                            name={isSelected ? tab.icon : `${tab.icon}-outline`}
+                                            size={15}
+                                            color={isSelected ? theme.colors.primary : theme.colors.textSecondary}
+                                            style={{ marginRight: 6 }}
+                                        />
+                                        <Text
+                                            style={[
+                                                styles.segmentedTabText,
+                                                { color: isSelected ? theme.colors.primary : theme.colors.textSecondary, fontWeight: isSelected ? '800' : '600' }
+                                            ]}
+                                        >
+                                            {tab.label}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     )}
                 </View>
 
+                {/* Genre Filter Pill Carousel */}
                 {!isSearching && (
-                    <View>
+                    <View style={styles.genreContainer}>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.genreTabs}>
                             {genresList.map((genre) => {
                                 const isGenreActive = activeGenre === genre;
@@ -717,16 +854,25 @@ const DiscoverScreen = ({ navigation }) => {
                                         style={[
                                             styles.genreTab,
                                             {
-                                                backgroundColor: isGenreActive ? theme.colors.primaryLight : theme.colors.surface,
-                                                borderColor: isGenreActive ? theme.colors.primary : theme.colors.border,
+                                                backgroundColor: isGenreActive ? theme.colors.primaryLight : (theme.colors.surfaceElevated || theme.colors.surface),
+                                                borderColor: isGenreActive ? theme.colors.primary : theme.colors.glassBorder,
                                             },
                                         ]}
                                         activeOpacity={0.75}
-                                        onPress={() => { activeGenreRef.current = genre; setActiveGenre(genre); }}
+                                        onPress={() => {
+                                            activeGenreRef.current = genre;
+                                            setActiveGenre(genre);
+                                        }}
                                     >
+                                        {isGenreActive && (
+                                            <View style={[styles.genreActiveDot, { backgroundColor: theme.colors.primary }]} />
+                                        )}
                                         <Text style={[
                                             styles.genreTabText,
-                                            { color: isGenreActive ? theme.colors.primary : theme.colors.textSecondary, fontWeight: isGenreActive ? '800' : '600' }
+                                            {
+                                                color: isGenreActive ? theme.colors.primary : theme.colors.textSecondary,
+                                                fontWeight: isGenreActive ? '800' : '600'
+                                            }
                                         ]}>
                                             {genre}
                                         </Text>
@@ -737,6 +883,7 @@ const DiscoverScreen = ({ navigation }) => {
                     </View>
                 )}
 
+                {/* Content Area */}
                 {isSearching ? (
                     isFetching && !hasSearchResults ? (
                         <ActivityIndicator size="large" color={theme.colors.primary} style={{ marginTop: 40 }} />
@@ -781,7 +928,7 @@ const DiscoverScreen = ({ navigation }) => {
                         <EmptyState
                             icon="search-outline"
                             title="No results found"
-                            subtitle="Try another title or a shorter keyword."
+                            subtitle="Try searching with a different movie title, series name, or actor."
                             colors={theme.colors}
                         />
                     )
@@ -802,19 +949,21 @@ const DiscoverScreen = ({ navigation }) => {
                         ListHeaderComponent={
                             <>
                                 {renderHeroBanner()}
+
+                                {/* Continue Watching Section */}
                                 {continueList && continueList.length > 0 && (
-                                    <View style={{ marginTop: 12, marginBottom: 16 }}>
-                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                                    <View style={styles.cwSectionWrap}>
+                                        <View style={styles.cwHeaderRow}>
                                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <Ionicons name="play-circle-outline" size={18} color={theme.colors.primary} />
+                                                <Ionicons name="play-circle" size={19} color={theme.colors.primary} />
                                                 <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>Continue Watching</Text>
                                             </View>
                                             <TouchableOpacity
-                                                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+                                                style={styles.seeAllBtn}
                                                 onPress={() => navigation.navigate('SeeAll', { title: 'Continue Watching' })}
                                             >
-                                                <Text style={{ color: theme.colors.primary, fontWeight: '700', fontSize: 13 }}>See All</Text>
-                                                <Ionicons name="chevron-forward" size={14} color={theme.colors.primary} />
+                                                <Text style={[styles.seeAllText, { color: theme.colors.primary }]}>See All</Text>
+                                                <Ionicons name="chevron-forward" size={13} color={theme.colors.primary} />
                                             </TouchableOpacity>
                                         </View>
                                         <FlatList
@@ -822,7 +971,7 @@ const DiscoverScreen = ({ navigation }) => {
                                             horizontal
                                             keyExtractor={(i) => i.id}
                                             showsHorizontalScrollIndicator={false}
-                                            contentContainerStyle={{ paddingRight: 4 }}
+                                            contentContainerStyle={{ paddingRight: 8 }}
                                             keyboardShouldPersistTaps="handled"
                                             renderItem={({ item }) => {
                                                 const progress = item.duration > 0 ? Math.min(1, item.position / item.duration) : 0;
@@ -839,11 +988,13 @@ const DiscoverScreen = ({ navigation }) => {
                                         />
                                     </View>
                                 )}
-                                <View style={[styles.sectionHeader, { paddingHorizontal: 0, marginTop: (activeGenre !== 'Default' && activeGenre !== 'Popular') ? 12 : 4, marginBottom: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+
+                                {/* Catalog Section Header */}
+                                <View style={styles.catalogSectionHeader}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                                         <Ionicons
-                                            name={activeTab === 'movie' ? 'flame-outline' : 'tv-outline'}
-                                            size={18}
+                                            name={activeTab === 'movie' ? 'flame' : 'tv'}
+                                            size={19}
                                             color={theme.colors.primary}
                                         />
                                         <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
@@ -853,12 +1004,16 @@ const DiscoverScreen = ({ navigation }) => {
                                             }
                                         </Text>
                                     </View>
+
+                                    {/* Sort & Filter Button */}
                                     <TouchableOpacity
-                                        style={[styles.filterButton, { backgroundColor: theme.colors.cardBackgroundAlt }]}
+                                        style={[styles.filterButton, { backgroundColor: theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt, borderColor: theme.colors.glassBorder }]}
                                         onPress={() => setIsFilterModalVisible(true)}
                                     >
-                                        <Ionicons name="options-outline" size={16} color={theme.colors.text} style={{ marginRight: 4 }} />
-                                        <Text style={[styles.filterButtonText, { color: theme.colors.text }]}>Sort & Filter</Text>
+                                        <Ionicons name="filter-outline" size={14} color={theme.colors.textSecondary} style={{ marginRight: 4 }} />
+                                        <Text style={[styles.filterButtonText, { color: theme.colors.textSecondary }]}>
+                                            {sortBy !== 'Default' ? sortBy : 'Sort & Filter'}
+                                        </Text>
                                     </TouchableOpacity>
                                 </View>
                             </>
@@ -866,6 +1021,7 @@ const DiscoverScreen = ({ navigation }) => {
                     />
                 )}
             </KeyboardAvoidingView>
+
             {renderFilterModal()}
             {renderCwMenuModal()}
         </SafeAreaView>
@@ -873,7 +1029,6 @@ const DiscoverScreen = ({ navigation }) => {
 
     function renderCwMenuModal() {
         if (!selectedCwItem) return null;
-
         const isSeries = selectedCwItem.id.split(':').length > 1;
 
         return (
@@ -888,21 +1043,18 @@ const DiscoverScreen = ({ navigation }) => {
                     activeOpacity={1}
                     onPress={() => setSelectedCwItem(null)}
                 >
-                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceGlass || theme.colors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderColor: theme.colors.border }]}>
-                        {/* Drag Handle */}
+                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
                         <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
 
-                        {/* Title Info */}
-                        <Text style={[styles.modalTitle, { color: theme.colors.text, textAlign: 'left', fontSize: 18, marginBottom: 4 }]} numberOfLines={1}>
+                        <Text style={[styles.modalTitle, { color: theme.colors.text }]} numberOfLines={1}>
                             {selectedCwItem.title}
                         </Text>
-                        <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary, marginTop: 4, marginBottom: 15 }]}>
-                            {isSeries ? 'Series Episode Progress' : 'Movie Progress'}
+                        <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary, marginBottom: 14 }]}>
+                            {isSeries ? 'Series Progress' : 'Movie Progress'}
                         </Text>
 
-                        {/* Options */}
                         <TouchableOpacity
-                            style={[styles.cwMenuOption, { borderBottomColor: theme.colors.border }]}
+                            style={[styles.cwMenuOption, { borderBottomColor: theme.colors.borderLight || theme.colors.border }]}
                             onPress={() => {
                                 const item = selectedCwItem;
                                 setSelectedCwItem(null);
@@ -916,11 +1068,11 @@ const DiscoverScreen = ({ navigation }) => {
                             }}
                         >
                             <Ionicons name="information-circle-outline" size={20} color={theme.colors.text} style={{ marginRight: 12 }} />
-                            <Text style={[styles.cwMenuOptionText, { color: theme.colors.text }]}>View Details / Episodes List</Text>
+                            <Text style={[styles.cwMenuOptionText, { color: theme.colors.text }]}>View Details & Streams</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                            style={[styles.cwMenuOption, { borderBottomColor: theme.colors.border }]}
+                            style={[styles.cwMenuOption, { borderBottomColor: theme.colors.borderLight || theme.colors.border }]}
                             onPress={() => {
                                 const item = selectedCwItem;
                                 setSelectedCwItem(null);
@@ -941,8 +1093,8 @@ const DiscoverScreen = ({ navigation }) => {
                                 });
                             }}
                         >
-                            <Ionicons name="play-outline" size={20} color={theme.colors.primary} style={{ marginRight: 12 }} />
-                            <Text style={[styles.cwMenuOptionText, { color: theme.colors.primary, fontWeight: '700' }]}>Play / Resume</Text>
+                            <Ionicons name="play-circle-outline" size={20} color={theme.colors.primary} style={{ marginRight: 12 }} />
+                            <Text style={[styles.cwMenuOptionText, { color: theme.colors.primary, fontWeight: '700' }]}>Resume Playback</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity
@@ -957,8 +1109,8 @@ const DiscoverScreen = ({ navigation }) => {
                                 }
                             }}
                         >
-                            <Ionicons name="trash-outline" size={20} color="#ff4d4d" style={{ marginRight: 12 }} />
-                            <Text style={[styles.cwMenuOptionText, { color: '#ff4d4d' }]}>Remove from Continue Watching</Text>
+                            <Ionicons name="trash-outline" size={20} color={theme.colors.error || '#ff4d4d'} style={{ marginRight: 12 }} />
+                            <Text style={[styles.cwMenuOptionText, { color: theme.colors.error || '#ff4d4d' }]}>Remove from Continue Watching</Text>
                         </TouchableOpacity>
                     </View>
                 </TouchableOpacity>
@@ -979,20 +1131,19 @@ const DiscoverScreen = ({ navigation }) => {
                     activeOpacity={1}
                     onPress={() => setIsFilterModalVisible(false)}
                 >
-                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surface }]}>
-                        {/* Drag indicator handle */}
+                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
                         <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
 
                         <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Sort & Filter</Text>
 
                         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
                             {/* Sort Options */}
-                            <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>RELEASE TIME</Text>
+                            <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>SORT BY</Text>
                             <View style={styles.sortOptionsRow}>
                                 {[
-                                    { label: 'Popular', value: 'Default' },
-                                    { label: 'Newest First', value: 'Newest' },
-                                    { label: 'Oldest First', value: 'Oldest' }
+                                    { label: 'Popular', value: 'Default', icon: 'flame-outline' },
+                                    { label: 'Newest First', value: 'Newest', icon: 'calendar-outline' },
+                                    { label: 'Oldest First', value: 'Oldest', icon: 'time-outline' }
                                 ].map((opt) => (
                                     <TouchableOpacity
                                         key={opt.value}
@@ -1005,6 +1156,12 @@ const DiscoverScreen = ({ navigation }) => {
                                         ]}
                                         onPress={() => setSortBy(opt.value)}
                                     >
+                                        <Ionicons
+                                            name={opt.icon}
+                                            size={13}
+                                            color={sortBy === opt.value ? theme.colors.primary : theme.colors.textSecondary}
+                                            style={{ marginRight: 5 }}
+                                        />
                                         <Text style={[
                                             styles.sortOptionChipText,
                                             { color: sortBy === opt.value ? theme.colors.primary : theme.colors.textSecondary }
@@ -1015,10 +1172,10 @@ const DiscoverScreen = ({ navigation }) => {
                                 ))}
                             </View>
 
-                            <View style={[styles.modalSeparator, { backgroundColor: theme.colors.border }]} />
+                            <View style={[styles.modalSeparator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />
 
                             {/* Genres List */}
-                            <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>GENRES</Text>
+                            <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>FILTER BY GENRE</Text>
                             {genresList.map((g) => (
                                 <TouchableOpacity
                                     key={g}
@@ -1039,7 +1196,7 @@ const DiscoverScreen = ({ navigation }) => {
                                         {g}
                                     </Text>
                                     {activeGenre === g && (
-                                        <Ionicons name="checkmark" size={18} color={theme.colors.primary} />
+                                        <Ionicons name="checkmark-circle" size={19} color={theme.colors.primary} />
                                     )}
                                 </TouchableOpacity>
                             ))}
@@ -1055,63 +1212,113 @@ const styles = StyleSheet.create({
     container: { flex: 1 },
     header: {
         paddingHorizontal: 16,
-        paddingTop: 12,
-        paddingBottom: 12,
-        gap: 10,
+        paddingTop: 10,
+        paddingBottom: 10,
+        gap: 12,
+    },
+    headlineRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
     },
     headline: {
-        fontSize: 34,
+        fontSize: 30,
         fontWeight: '800',
-        letterSpacing: -1,
+        letterSpacing: -0.6,
+    },
+    subHeadline: {
+        fontSize: 12.5,
+        fontWeight: '500',
+        marginTop: 2,
+    },
+    headerFilterBtn: {
+        width: 38,
+        height: 38,
+        borderRadius: 12,
+        borderWidth: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     searchBar: {
         flexDirection: 'row',
         alignItems: 'center',
         borderRadius: 16,
-        borderWidth: 1,
-        paddingHorizontal: 16,
-        height: 50,
+        paddingHorizontal: 14,
+        height: 48,
+        shadowOffset: { width: 0, height: 3 },
+        shadowOpacity: 0.12,
+        shadowRadius: 8,
+        elevation: 2,
     },
-    searchInput: { flex: 1, fontSize: 15 },
-    typeChip: {
-        borderWidth: 1,
+    searchInput: {
+        flex: 1,
+        fontSize: 14.5,
+        fontWeight: '500',
+    },
+    segmentedContainer: {
+        flexDirection: 'row',
         borderRadius: 14,
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        marginRight: 10,
+        borderWidth: 1,
+        padding: 4,
+        gap: 4,
+    },
+    segmentedTab: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'center',
+        paddingVertical: 8,
+        borderRadius: 10,
     },
-    typeChipRow: { flexDirection: 'row' },
-    typeChipText: { fontSize: 13, fontWeight: '700' },
+    segmentedTabActive: {
+        borderWidth: 1,
+    },
+    segmentedTabText: {
+        fontSize: 13,
+    },
     // Genre Tabs (pill style)
-    genreTabs: { paddingHorizontal: 16, paddingBottom: 12 },
+    genreContainer: {
+        marginBottom: 6,
+    },
+    genreTabs: {
+        paddingHorizontal: 16,
+        paddingVertical: 4,
+        gap: 8,
+    },
     genreTab: {
-        backgroundColor: 'transparent',
+        flexDirection: 'row',
+        alignItems: 'center',
         borderRadius: 999,
         paddingHorizontal: 14,
         paddingVertical: 7,
-        marginRight: 8,
         borderWidth: 1,
     },
-    genreTabText: { fontSize: 13, fontWeight: '600' },
+    genreActiveDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        marginRight: 6,
+    },
+    genreTabText: {
+        fontSize: 12.5,
+    },
     // Hero Banner
     heroBanner: {
         width: '100%',
-        height: 310,
+        height: HERO_HEIGHT,
         borderRadius: 24,
         overflow: 'hidden',
-        marginBottom: 20,
-        elevation: 12,
+        marginBottom: 22,
+        elevation: 10,
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 10 },
+        shadowOffset: { width: 0, height: 8 },
         shadowOpacity: 0.45,
-        shadowRadius: 20,
+        shadowRadius: 18,
+        borderWidth: 1,
     },
     heroImage: {
         width: '100%',
         height: '100%',
-        position: 'absolute',
     },
     heroImageSkeleton: {
         backgroundColor: '#0A0D14',
@@ -1121,7 +1328,7 @@ const styles = StyleSheet.create({
         left: 0,
         right: 0,
         bottom: 0,
-        height: '70%',
+        height: '75%',
     },
     heroContent: {
         position: 'absolute',
@@ -1129,73 +1336,120 @@ const styles = StyleSheet.create({
         left: 16,
         right: 16,
     },
+    heroTopTagContainer: {
+        position: 'absolute',
+        top: 14,
+        left: 14,
+        zIndex: 15,
+    },
+    featuredBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderWidth: 1,
+        paddingHorizontal: 8,
+        paddingVertical: 3.5,
+        borderRadius: 8,
+        gap: 4.5,
+    },
+    featuredBadgeText: {
+        fontSize: 10,
+        fontWeight: '800',
+        letterSpacing: 0.6,
+    },
     heroTitleLogo: {
         width: 260,
-        height: 90,
+        height: 85,
         resizeMode: 'contain',
         alignSelf: 'flex-start',
-        marginBottom: 10,
+        marginBottom: 8,
     },
     heroTitle: {
-        color: '#fff',
-        fontSize: 24,
+        fontSize: 23,
         fontWeight: '800',
-        textShadowColor: 'rgba(0,0,0,0.6)',
-        textShadowOffset: { width: 0, height: 1 },
-        textShadowRadius: 4,
+        letterSpacing: -0.3,
         marginBottom: 6,
     },
-    heroMeta: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+    heroMeta: {
+        flexDirection: 'row',
+        gap: 6,
+        marginBottom: 12,
+        alignItems: 'center',
+    },
     heroPill: {
-        backgroundColor: 'rgba(255,255,255,0.2)',
         paddingHorizontal: 8,
         paddingVertical: 3,
-        borderRadius: 999,
+        borderRadius: 8,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 3,
     },
-    heroPillText: { color: '#fff', fontSize: 11, fontWeight: '700' },
-    ratingPill: { backgroundColor: 'rgba(0,0,0,0.4)' },
-    heroButton: {
-        backgroundColor: '#2563EB',
+    heroPillText: {
+        color: '#fff',
+        fontSize: 10.5,
+        fontWeight: '700',
+    },
+    ratingPill: {
+        backgroundColor: 'rgba(0,0,0,0.5)',
+    },
+    heroPrimaryBtnContainer: {
+        flex: 1,
+        maxWidth: 160,
+        borderRadius: 14,
+        overflow: 'hidden',
+        elevation: 4,
+    },
+    heroPrimaryBtnGradient: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: 12,
-        paddingHorizontal: 24,
-        borderRadius: 14,
-        alignSelf: 'flex-start',
+        paddingVertical: 10.5,
+        paddingHorizontal: 16,
         gap: 6,
     },
-    heroButtonText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+    heroPrimaryBtnText: {
+        color: '#fff',
+        fontWeight: '800',
+        fontSize: 13,
+    },
+    heroSecondaryBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingVertical: 10,
+        paddingHorizontal: 16,
+        borderRadius: 14,
+        borderWidth: 1,
+        gap: 6,
+    },
+    heroSecondaryBtnText: {
+        fontWeight: '700',
+        fontSize: 13,
+    },
     // Grid
-    listContainer: { paddingHorizontal: 16, paddingBottom: 100 },
-    row: { justifyContent: 'space-between' },
+    listContainer: {
+        paddingHorizontal: 12,
+        paddingBottom: 100,
+    },
     card: {
-        width: '31.5%',
-        marginBottom: 14,
-        borderRadius: 16,
+        width: '100%',
+        borderRadius: 15,
         overflow: 'hidden',
-        position: 'relative',
-        elevation: 8,
+        borderWidth: 1,
+        elevation: 5,
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.15,
-        shadowRadius: 12,
-        borderWidth: 1,
+        shadowRadius: 8,
     },
     poster: {
         width: '100%',
         aspectRatio: 2 / 3,
-        borderRadius: 16,
     },
     posterFallback: {
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
     },
-    posterSkeleton: {
-    },
+    posterSkeleton: {},
     posterFallbackText: {
         fontSize: 10,
         fontWeight: '600',
@@ -1208,50 +1462,79 @@ const styles = StyleSheet.create({
         left: 0,
         right: 0,
         bottom: 0,
-        paddingHorizontal: 8,
-        paddingTop: 24,
-        paddingBottom: 10,
-        borderBottomLeftRadius: 16,
-        borderBottomRightRadius: 16,
+        paddingHorizontal: 7,
+        paddingTop: 26,
+        paddingBottom: 8,
     },
     posterTitle: {
-        fontSize: 12,
+        fontSize: 11.5,
         color: '#fff',
         fontWeight: '700',
         lineHeight: 14,
     },
-    posterYear: {
-        fontSize: 10,
-        color: 'rgba(255,255,255,0.7)',
+    posterYearContainer: {
         marginTop: 2,
+    },
+    posterYear: {
+        fontSize: 9.5,
+        color: 'rgba(255,255,255,0.75)',
+        fontWeight: '600',
     },
     ratingBadge: {
         position: 'absolute',
         top: 6,
         right: 6,
-        backgroundColor: 'rgba(0,0,0,0.65)',
-        paddingHorizontal: 6,
-        paddingVertical: 3,
-        borderRadius: 8,
+        paddingHorizontal: 5.5,
+        paddingVertical: 2.5,
+        borderRadius: 7,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 2,
+        gap: 2.5,
         zIndex: 2,
     },
-    ratingBadgeSmall: { top: 4, right: 4 },
-    ratingText: { fontSize: 10, fontWeight: '700' },
+    ratingBadgeSmall: {
+        top: 5,
+        right: 5,
+    },
+    ratingText: {
+        fontSize: 10,
+        fontWeight: '800',
+    },
     // Sections
-    sectionContainer: { marginBottom: 20 },
+    sectionContainer: {
+        marginBottom: 22,
+    },
     sectionHeader: {
         flexDirection: 'row',
         alignItems: 'center',
         paddingHorizontal: 16,
         marginBottom: 10,
     },
-    sectionTitle: { fontSize: 20, fontWeight: '700', letterSpacing: -0.3 },
-    horizontalList: { paddingHorizontal: 16, gap: 12 },
-    horizontalCard: { width: 122 },
-    horizontalPosterWrap: { position: 'relative' },
+    catalogSectionHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingHorizontal: 4,
+        marginTop: 6,
+        marginBottom: 14,
+    },
+    sectionTitle: {
+        fontSize: 19,
+        fontWeight: '800',
+        letterSpacing: -0.3,
+    },
+    horizontalList: {
+        paddingHorizontal: 16,
+        gap: 12,
+    },
+    horizontalCard: {
+        width: 122,
+    },
+    horizontalPosterWrap: {
+        position: 'relative',
+        borderRadius: 14,
+        overflow: 'hidden',
+    },
     horizontalPoster: {
         width: '100%',
         aspectRatio: 2 / 3,
@@ -1263,132 +1546,132 @@ const styles = StyleSheet.create({
         gap: 4,
     },
     horizontalTitle: {
-        marginTop: 8,
-        fontSize: 13,
+        marginTop: 6,
+        fontSize: 12.5,
         fontWeight: '600',
         lineHeight: 16,
     },
     // Continue Watching
-    cwSectionTitle: { fontSize: 20, fontWeight: '800' },
-    cwCard: {
-        width: 140,
-        marginRight: 12,
-        borderRadius: 18,
-        overflow: 'hidden',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.08)',
-    },
-    cwPoster: { width: '100%', height: 180 },
-    cwPosterFallback: {
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 8,
-        gap: 8,
-    },
-    cwFallbackText: { fontSize: 11, fontWeight: '600', textAlign: 'center' },
-    cwGradient: {
-        position: 'absolute', bottom: 0, left: 0, right: 0, height: 80,
-    },
-    cwProgressTrack: {
-        position: 'absolute', bottom: 22, left: 0, right: 0, height: 4,
-        backgroundColor: 'rgba(255,255,255,0.25)',
-    },
-    cwProgressFill: { height: '100%', borderRadius: 999 },
-    cwTitle: {
-        color: '#fff', fontSize: 12, fontWeight: '700',
-        paddingHorizontal: 6, paddingVertical: 4, height: 22,
-        backgroundColor: 'rgba(0,0,0,0.7)',
-    },
-    filterButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 12,
-        gap: 4,
-    },
-    filterButtonText: {
-        fontSize: 12,
-        fontWeight: '700',
-    },
-    // Modal / Bottom Sheet
-    modalOverlay: {
-        flex: 1,
-        backgroundColor: 'rgba(0, 0, 0, 0.65)',
-        justifyContent: 'flex-end',
-    },
-    modalContent: {
-        borderTopLeftRadius: 24,
-        borderTopRightRadius: 24,
-        paddingHorizontal: 20,
-        paddingTop: 10,
-        height: '65%',
-    },
-    modalHandle: {
-        width: 40,
-        height: 5,
-        borderRadius: 3,
-        alignSelf: 'center',
-        marginBottom: 16,
-    },
-    modalTitle: {
-        fontSize: 20,
-        fontWeight: '800',
+    cwSectionWrap: {
         marginBottom: 20,
-        textAlign: 'center',
     },
-    modalSectionTitle: {
-        fontSize: 11,
-        fontWeight: '800',
-        letterSpacing: 1,
-        marginBottom: 12,
-        marginTop: 6,
-    },
-    sortOptionsRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 8,
-        marginBottom: 12,
-    },
-    sortOptionChip: {
-        borderWidth: 1,
-        borderRadius: 10,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-    },
-    sortOptionChipText: {
-        fontSize: 12,
-        fontWeight: '700',
-    },
-    modalSeparator: {
-        height: 1,
-        marginVertical: 16,
-    },
-    genreOptionRow: {
+    cwHeaderRow: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        paddingVertical: 14,
-        borderBottomWidth: 0.5,
-        borderBottomColor: 'rgba(148, 163, 184, 0.08)',
+        paddingHorizontal: 4,
+        marginBottom: 10,
     },
-    genreOptionText: {
-        fontSize: 15,
+    cwSectionTitle: {
+        fontSize: 18,
+        fontWeight: '800',
+        letterSpacing: -0.2,
+    },
+    seeAllBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+    },
+    seeAllText: {
+        fontWeight: '700',
+        fontSize: 12.5,
     },
     cwCardContainer: {
         position: 'relative',
         marginRight: 12,
     },
+    cwCard: {
+        width: 175,
+        borderRadius: 16,
+        overflow: 'hidden',
+        borderWidth: 1,
+    },
+    cwPosterWrap: {
+        width: '100%',
+        height: 104,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    cwPoster: {
+        width: '100%',
+        height: '100%',
+    },
+    cwPosterFallback: {
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 8,
+        gap: 6,
+    },
+    cwFallbackText: {
+        fontSize: 11,
+        fontWeight: '600',
+        textAlign: 'center',
+    },
+    cwPlayCenterIcon: {
+        position: 'absolute',
+        top: '50%',
+        left: '50%',
+        marginTop: -18,
+        marginLeft: -18,
+        zIndex: 5,
+    },
+    cwPlayCircle: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        alignItems: 'center',
+        justifyContent: 'center',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 3 },
+        shadowOpacity: 0.4,
+        shadowRadius: 5,
+        elevation: 4,
+    },
+    cwGradient: {
+        position: 'absolute',
+        bottom: 0,
+        left: 0,
+        right: 0,
+        height: 48,
+    },
+    cwProgressTrack: {
+        position: 'absolute',
+        bottom: 0,
+        left: 0,
+        right: 0,
+        height: 3,
+        backgroundColor: 'rgba(255,255,255,0.2)',
+        zIndex: 10,
+    },
+    cwProgressFill: {
+        height: '100%',
+        borderRadius: 999,
+    },
+    cwMetaContainer: {
+        paddingHorizontal: 9,
+        paddingVertical: 6,
+        height: 48,
+        justifyContent: 'center',
+        backgroundColor: 'rgba(7, 9, 14, 0.95)',
+    },
+    cwTitle: {
+        color: '#fff',
+        fontSize: 11.5,
+        fontWeight: '700',
+    },
+    cwSubtitle: {
+        fontSize: 10,
+        fontWeight: '500',
+        marginTop: 1.5,
+    },
     cwMenuButton: {
         position: 'absolute',
-        top: 8,
-        right: 8,
-        width: 28,
-        height: 28,
-        borderRadius: 14,
-        backgroundColor: 'rgba(10, 13, 20, 0.75)',
+        top: 6,
+        right: 6,
+        width: 26,
+        height: 26,
+        borderRadius: 13,
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.1)',
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 20,
@@ -1398,14 +1681,95 @@ const styles = StyleSheet.create({
         shadowOpacity: 0.3,
         shadowRadius: 3,
     },
+    filterButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 10,
+        borderWidth: 1,
+    },
+    filterButtonText: {
+        fontSize: 11.5,
+        fontWeight: '600',
+    },
+    // Modal / Bottom Sheet
+    modalOverlay: {
+        flex: 1,
+        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+        justifyContent: 'flex-end',
+    },
+    modalContent: {
+        borderTopLeftRadius: 28,
+        borderTopRightRadius: 28,
+        borderTopWidth: 1,
+        borderLeftWidth: 1,
+        borderRightWidth: 1,
+        paddingHorizontal: 20,
+        paddingTop: 12,
+        height: '65%',
+    },
+    modalHandle: {
+        width: 36,
+        height: 4,
+        borderRadius: 2,
+        alignSelf: 'center',
+        marginBottom: 14,
+    },
+    modalTitle: {
+        fontSize: 19,
+        fontWeight: '800',
+        marginBottom: 16,
+        textAlign: 'center',
+    },
+    modalSectionTitle: {
+        fontSize: 10.5,
+        fontWeight: '800',
+        letterSpacing: 0.8,
+        marginBottom: 10,
+        marginTop: 4,
+    },
+    sortOptionsRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        marginBottom: 12,
+    },
+    sortOptionChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+    },
+    sortOptionChipText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    modalSeparator: {
+        height: 1,
+        marginVertical: 14,
+    },
+    genreOptionRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingVertical: 13,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: 'rgba(255, 255, 255, 0.08)',
+    },
+    genreOptionText: {
+        fontSize: 14.5,
+    },
     cwMenuOption: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingVertical: 15,
+        paddingVertical: 14,
         borderBottomWidth: StyleSheet.hairlineWidth,
     },
     cwMenuOptionText: {
-        fontSize: 15,
+        fontSize: 14.5,
         fontWeight: '600',
     },
 });

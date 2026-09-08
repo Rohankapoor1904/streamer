@@ -234,36 +234,53 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
 const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
   const qColor = getQualityColor(source.quality);
   const specs = extractStreamSpecs(source.postTitle);
+  const isAddon = !!source.isAddon;
 
   return (
     <AnimatedCard
       style={[
         localStyles.streamCard,
-        { backgroundColor: theme.colors.surface, borderColor: 'rgba(167,139,250,0.3)', opacity: isLoading ? 0.7 : 1 },
+        {
+          backgroundColor: theme.colors.surface,
+          borderColor: isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(167,139,250,0.3)',
+          opacity: isLoading ? 0.7 : 1,
+        },
       ]}
       onPress={() => onTap(source)}
     >
       <View style={localStyles.streamHeader}>
-        <View style={[localStyles.playIconContainer, { backgroundColor: '#7C5CBF' }]}>
+        <View style={[localStyles.playIconContainer, { backgroundColor: isAddon ? '#2563EB' : '#7C5CBF' }]}>
           {isLoading
             ? <ActivityIndicator size={12} color="#fff" />
-            : <Ionicons name="server-outline" size={13} color="#fff" />}
+            : <Ionicons name={isAddon ? "extension-puzzle-outline" : "server-outline"} size={13} color="#fff" />}
         </View>
         <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {source.providerName}
         </Text>
-        {source.quality && source.quality !== 'Unknown' && (
-          <View style={[localStyles.qualityBadge, qColor
-            ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
-            : { backgroundColor: theme.colors.chipNeutral }]}>
-            <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
-              {source.quality}
+        {isAddon ? (
+          <View style={[localStyles.qualityBadge, { backgroundColor: 'rgba(59,130,246,0.15)', borderColor: 'rgba(59,130,246,0.35)', borderWidth: 1 }]}>
+            <Text style={[localStyles.qualityText, { color: '#3B82F6', fontWeight: '700' }]}>
+              ADDON
             </Text>
           </View>
+        ) : (
+          source.quality && source.quality !== 'Unknown' && (
+            <View style={[localStyles.qualityBadge, qColor
+              ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
+              : { backgroundColor: theme.colors.chipNeutral }]}>
+              <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
+                {source.quality}
+              </Text>
+            </View>
+          )
         )}
-        <View style={[localStyles.streamPill, { backgroundColor: 'rgba(167,139,250,0.18)', borderColor: 'rgba(167,139,250,0.4)', borderWidth: 1 }]}>
-          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color="#A78BFA" />
-          <Text style={[localStyles.streamPillText, { color: '#A78BFA', fontWeight: '800' }]}>
+        <View style={[localStyles.streamPill, {
+          backgroundColor: isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(167,139,250,0.18)',
+          borderColor: isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(167,139,250,0.4)',
+          borderWidth: 1,
+        }]}>
+          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#A78BFA"} />
+          <Text style={[localStyles.streamPillText, { color: isAddon ? "#3B82F6" : "#A78BFA", fontWeight: '800' }]}>
             {isLoading ? 'Loading...' : 'Tap to load'}
           </Text>
         </View>
@@ -609,6 +626,22 @@ const InlineStreamList = ({
           />
         ))}
 
+        {filteredSources.length > 0 && displayStreams.length === 0 && !loadingStreams && (
+          <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.textSecondary }}>
+              Tap any provider or addon above to load streams
+            </Text>
+          </View>
+        )}
+
+        {displayStreams.length > 0 && (
+          <View style={{ marginTop: 14, marginBottom: 8 }}>
+            <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+              Playable Streams ({displayStreams.length})
+            </Text>
+          </View>
+        )}
+
         {/* Provider tab status: why a selected provider has no card/streams */}
         {activeTabStatus && filteredSources.length === 0 && displayStreams.length === 0 && (
           <View style={[localStyles.providerStatusRow, { borderColor: theme.colors.border }]}>
@@ -665,7 +698,7 @@ const InlineStreamList = ({
             <Text style={{ color: theme.colors.textSecondary, marginTop: 10, fontSize: 13, textAlign: 'center', fontWeight: '600' }}>
               {displayStreams.length > 0
                 ? `Searching additional sources... Found ${displayStreams.length} streams`
-                : 'Searching addons & providers...'}
+                : (filteredSources.length > 0 ? `Searching providers... Found ${filteredSources.length} source(s)` : 'Searching addons & providers...')}
             </Text>
           </View>
         )}

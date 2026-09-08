@@ -17,10 +17,9 @@ const DEFAULT_SOURCE = {
   url: 'https://raw.githubusercontent.com/vega-org/vega-providers/main',
 };
 
-// Phase 1 (source-card discovery) budget per query. Must leave room for a
-// cold sandbox invoke on a slow site — module code itself is pre-warmed at
-// startup by prefetchProviderModules().
-const PHASE1_POSTS_TIMEOUT_MS = 25000;
+// Phase 1 (source-card discovery) budget per query. Fast 10s budget prevents
+// unresponsive mirrors from blocking concurrent discovery slots.
+const PHASE1_POSTS_TIMEOUT_MS = 10000;
 // Phase-1 provider fan-out. The sandbox rate limiter caps total in-flight
 // HTTP at 24 across all hosts; reserving headroom for Phase-2 auto stream
 // extraction keeps requests from queueing up to maxQueueWaitMs (20s) and
@@ -72,7 +71,8 @@ export const PROVIDER_URL_KEY_ALIASES = {
   eonmovies: 'eonMovies',
   kickassanime: 'kickAssAnime',
   cinewood: '1cinevood',
-  cinevood: 'cinevood',
+  cinevood: '1cinevood',
+  '1cinevood': '1cinevood',
   multimovies: 'multi',
   multi: 'multi',
   moviesdrive: 'drive',
@@ -81,6 +81,15 @@ export const PROVIDER_URL_KEY_ALIASES = {
   extra: 'extra',
   flixhq: 'consumet',
   hianime: 'consumet',
+  showbox: 'showbox',
+  autoembed: 'autoembed',
+  dooflix: 'dooflix',
+  filmyfly: 'filmyfly',
+  movies4u: 'movies4u',
+  zeefliz: 'zeefliz',
+  primewire: 'primewire',
+  anikoto: 'anikoto',
+  cinefreak: 'cinefreak',
 };
 
 const providerUrlKey = (providerValue) => {
@@ -334,7 +343,7 @@ export const DEFAULT_MANIFEST = [
   { value: 'vega', display_name: 'VMovies', version: '1.0.0', type: 'global', disabled: false },
   { value: 'autoEmbed', display_name: 'MultiStream', version: '1.0.0', type: 'global', disabled: false },
   { value: 'drive', display_name: 'MoviesDrive', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'multi', display_name: 'MultiMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'multi', display_name: 'MultiMovies', version: '1.0.0', type: 'global', disabled: true },
   { value: '4khdhub', display_name: '4khdHub', version: '1.0.0', type: 'global', disabled: false },
   { value: '1cinevood', display_name: 'Cinewood', version: '1.0.0', type: 'global', disabled: false },
   { value: 'world4u', display_name: 'World4uFree', version: '1.0.0', type: 'global', disabled: false },
@@ -342,7 +351,7 @@ export const DEFAULT_MANIFEST = [
   { value: 'mod', display_name: 'MoviesMod', version: '1.0.0', type: 'global', disabled: false },
   { value: 'uhd', display_name: 'UHDMovies', version: '1.0.0', type: 'global', disabled: false },
   { value: 'protonMovies', display_name: 'ProtonMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.0.0', type: 'global', disabled: true },
   { value: 'filmyfly', display_name: 'FilmyFly', version: '1.0.0', type: 'global', disabled: false },
   { value: 'movieBox', display_name: 'MovieBox App', version: '1.0.0', type: 'global', disabled: false },
   { value: 'movieBoxWeb', display_name: 'MovieBox Web', version: '1.0.0', type: 'global', disabled: false },
@@ -350,34 +359,34 @@ export const DEFAULT_MANIFEST = [
   { value: 'mkvDrama', display_name: 'MKVDrama', version: '1.0.0', type: 'global', disabled: false },
   { value: 'eonMovies', display_name: 'EonMovies', version: '1.0.0', type: 'global', disabled: false },
   { value: 'movies4u', display_name: 'Movies4U', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'kmMovies', display_name: 'KmMovies', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'kmMovies', display_name: 'KmMovies', version: '1.0.0', type: 'global', disabled: true },
   { value: 'zeefliz', display_name: 'Zeefliz', version: '1.0.0', type: 'global', disabled: false },
   { value: 'katMovieFix', display_name: 'KatMovieFix', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'ringz', display_name: 'Ringz', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'ringz', display_name: 'Ringz', version: '1.0.0', type: 'global', disabled: true },
   { value: 'netflixMirror', display_name: 'NetflixMirror', version: '1.0.0', type: 'global', disabled: false },
   { value: 'primeMirror', display_name: 'PrimeMirror', version: '1.0.0', type: 'global', disabled: false },
   { value: 'hdhub4u', display_name: 'HdHub4u', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'ogomovies', display_name: 'Ogomovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'a111477', display_name: 'A.111477', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'vadapav', display_name: 'VadaPav', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'moviesApi', display_name: 'MoviesAPI', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'ogomovies', display_name: 'Ogomovies', version: '1.0.0', type: 'global', disabled: true },
+  { value: 'a111477', display_name: 'A.111477', version: '1.0.0', type: 'global', disabled: true },
+  { value: 'vadapav', display_name: 'VadaPav', version: '1.0.0', type: 'global', disabled: true },
+  { value: 'moviesApi', display_name: 'MoviesAPI', version: '1.0.0', type: 'global', disabled: true },
   { value: 'moviezwap', display_name: 'MoviezWap', version: '1.0.0', type: 'global', disabled: false },
   { value: 'showbox', display_name: 'ShowBox', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'flixhq', display_name: 'FlixHQ', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.0.0', type: 'global', disabled: true },
+  { value: 'flixhq', display_name: 'FlixHQ', version: '1.0.0', type: 'global', disabled: true },
   { value: 'primewire', display_name: 'Primewire', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'hiAnime', display_name: 'HiAnime', version: '1.0.0', type: 'anime', disabled: false },
-  { value: 'animetsu', display_name: 'Animetsu', version: '1.0.0', type: 'anime', disabled: false },
+  { value: 'hiAnime', display_name: 'HiAnime', version: '1.0.0', type: 'anime', disabled: true },
+  { value: 'animetsu', display_name: 'Animetsu', version: '1.0.0', type: 'anime', disabled: true },
   { value: 'tokyoInsider', display_name: 'TokyoInsider', version: '1.0.0', type: 'anime', disabled: false },
   { value: 'kissKh', display_name: 'KissKh', version: '1.0.0', type: 'anime', disabled: false },
   { value: 'dooflix', display_name: 'Dooflix', version: '1.0.0', type: 'global', disabled: false },
   { value: 'luxMovies', display_name: 'RogMovies', version: '1.0.0', type: 'global', disabled: false },
   { value: 'topmovies', display_name: 'TopMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'guardahd', display_name: 'GuardaHD', version: '1.0.0', type: 'anime', disabled: false },
+  { value: 'guardahd', display_name: 'GuardaHD', version: '1.0.0', type: 'anime', disabled: true },
   { value: 'skyMovieHD', display_name: 'SkyMovieHD', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'Joya9tv', display_name: 'Joya9tv', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'uniquestream', display_name: 'AnimeStream', version: '1.0.0', type: 'anime', disabled: false },
-  { value: 'cinefreak', display_name: 'CineFreak', version: '1.0.0', type: 'global', disabled: false },
+  { value: 'Joya9tv', display_name: 'Joya9tv', version: '1.0.0', type: 'global', disabled: true },
+  { value: 'uniquestream', display_name: 'AnimeStream', version: '1.0.0', type: 'anime', disabled: true },
+  { value: 'cinefreak', display_name: 'CineFreak', version: '1.0.0', type: 'global', disabled: true },
   { value: 'anikoto', display_name: 'Anikoto', version: '1.8', type: 'anime', disabled: false },
   { value: 'kickAssAnime', display_name: 'KickAssAnime', version: '1.4', type: 'anime', disabled: false },
 ];
@@ -410,15 +419,15 @@ export class ExtensionManager {
       multi: { name: 'multimovies', url: 'https://multimovies.fyi' },
       multimovies: { name: 'multimovies', url: 'https://multimovies.fyi' },
       '4khdhub': { name: '4khdhub', url: 'https://4khdhub.one' },
-      '1cinevood': { name: '1cinevood', url: 'https://cinevood.bingo' },
-      cinewood: { name: '1cinevood', url: 'https://cinevood.bingo' },
-      cinevood: { name: '1cinevood', url: 'https://cinevood.bingo' },
+      '1cinevood': { name: '1cinevood', url: 'https://1cinevood.net' },
+      cinewood: { name: '1cinevood', url: 'https://1cinevood.net' },
+      cinevood: { name: '1cinevood', url: 'https://1cinevood.net' },
       w4u: { name: 'world4ufree', url: 'https://world4ufree.farm' },
       world4u: { name: 'world4ufree', url: 'https://world4ufree.farm' },
       world4ufree: { name: 'world4ufree', url: 'https://world4ufree.farm' },
-      kat: { name: 'katmovies', url: 'https://new.katmoviehd.top' },
-      katmovies: { name: 'katmovies', url: 'https://new.katmoviehd.top' },
-      katmovieshd: { name: 'katmovies', url: 'https://new.katmoviehd.top' },
+      kat: { name: 'katmovies', url: 'https://katmoviehd.top' },
+      katmovies: { name: 'katmovies', url: 'https://katmoviehd.top' },
+      katmovieshd: { name: 'katmovies', url: 'https://katmoviehd.top' },
       katmoviefix: { name: 'katmoviefix', url: 'https://katmoviefix.study' },
       mod: { name: 'moviesmod', url: 'https://moviesmod.zone' },
       moviesmod: { name: 'moviesmod', url: 'https://moviesmod.zone' },
@@ -435,18 +444,18 @@ export class ExtensionManager {
       gokuhd: { name: 'gokuhd', url: 'https://gokuhd.com' },
       mkvdrama: { name: 'mkvdrama', url: 'https://mkvdrama.net' },
       eonmovies: { name: 'eonmovies', url: 'https://new4.eonmovies.click' },
-      movies4u: { name: 'movies4u', url: 'https://movies4u.ag' },
+      movies4u: { name: 'movies4u', url: 'https://movies4u.kg' },
       kmmovies: { name: 'kmmovies', url: 'https://kmmovies.online' },
       zeefliz: { name: 'zeefliz', url: 'https://zeefliz.beer' },
       ringz: { name: 'ringz', url: 'https://ringz.top' },
-      netflixmirror: { name: 'nfmirror', url: 'https://net22.cc' },
-      nfmirror: { name: 'nfmirror', url: 'https://net22.cc' },
-      primemirror: { name: 'primemirror', url: 'https://primemirror.com' },
+      netflixmirror: { name: 'nfmirror', url: 'https://netmirror.lol' },
+      nfmirror: { name: 'nfmirror', url: 'https://netmirror.lol' },
+      primemirror: { name: 'primemirror', url: 'https://netmirror.lol' },
       ogomovies: { name: 'ogomovies', url: 'https://ogomovies.lat' },
       a111477: { name: 'a111477', url: 'https://a.111477.xyz' },
       vadapav: { name: 'vadapav', url: 'https://vadapav.mov' },
       moviezwap: { name: 'moviezwap', url: 'https://www.moviezwap.best' },
-      showbox: { name: 'showbox', url: 'https://www.showbox.media' },
+      showbox: { name: 'showbox', url: 'https://showbox.media' },
       ridomovies: { name: 'ridomovies', url: 'https://ridomovies.tv' },
       flixhq: { name: 'flixhq', url: 'https://flixhq.to' },
       consumet: { name: 'consumet', url: 'https://api.consumet.org' },
@@ -455,7 +464,7 @@ export class ExtensionManager {
       animetsu: { name: 'animetsu', url: 'https://animetsu.cc' },
       tokyoinsider: { name: 'tokyoinsider', url: 'https://www.tokyoinsider.com' },
       kisskh: { name: 'kisskh', url: 'https://kisskh.is' },
-      dooflix: { name: 'dooflix', url: 'https://dooflix.app' },
+      dooflix: { name: 'dooflix', url: 'https://dooflixpanel.com' },
       topmovies: { name: 'topmovies', url: 'https://moviesleech.art' },
       guardahd: { name: 'guardahd', url: 'https://guardahd.stream' },
       skymovieshd: { name: 'skymovieshd', url: 'https://skymovieshd.meme' },
@@ -464,7 +473,7 @@ export class ExtensionManager {
       cinefreak: { name: 'cinefreak', url: 'https://cinefreak.net' },
       anikoto: { name: 'anikoto', url: 'https://anikototv.to' },
       kickassanime: { name: 'kickassanime', url: 'https://kaa.lt' },
-      autoembed: { name: 'autoembed', url: 'https://autoembed.cc' },
+      autoembed: { name: 'autoembed', url: 'https://autoembed.co' },
       movieboxweb: { name: 'movieboxweb', url: 'https://officialmoviebox.com' },
       moviebox: { name: 'moviebox', url: 'https://officialmoviebox.com' },
       extra: { name: 'extra', url: 'https://extramovies.ist' },
@@ -599,10 +608,19 @@ export class ExtensionManager {
       ]);
 
       if (storedSource) this.activeSource = JSON.parse(storedSource);
-      if (storedDisabled) this.disabledProviders = new Set(JSON.parse(storedDisabled));
+      if (storedDisabled) {
+        this.disabledProviders = new Set(JSON.parse(storedDisabled));
+      } else {
+        const defaultDisabled = DEFAULT_MANIFEST.filter(p => p.disabled).map(p => p.value);
+        this.disabledProviders = new Set(defaultDisabled);
+      }
 
       if (storedProviders) {
-        this.installedProviders = JSON.parse(storedProviders);
+        const parsed = JSON.parse(storedProviders);
+        const existingKeys = new Set(parsed.map(p => (p?.value || '').toLowerCase()));
+        const missing = DEFAULT_MANIFEST.filter(p => !existingKeys.has((p?.value || '').toLowerCase()))
+          .map(p => ({ ...p, installed: true, source: this.activeSource }));
+        this.installedProviders = [...parsed, ...missing];
       } else {
         this.installedProviders = DEFAULT_MANIFEST.map(p => ({
           ...p,
@@ -1078,6 +1096,17 @@ export class ExtensionManager {
       }
 
       const providerBaseUrl = await this.resolveBaseUrl(provider.value);
+      if (!providerBaseUrl) {
+        if (onProviderStatus) {
+          onProviderStatus({
+            providerValue: provider.value,
+            providerName: provider.display_name,
+            status: 'unavailable',
+            reason: 'no base URL configured',
+          });
+        }
+        return;
+      }
       let posts = [];
       let lastError = null;
       const tried = new Set();
