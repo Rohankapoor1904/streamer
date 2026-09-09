@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DeviceEventEmitter } from 'react-native';
+import { getCached } from './cinemeta';
 
 const STORAGE_KEY = '@adm_continue_watching_v1';
 export const CONTINUE_WATCHING_CHANGED_EVENT = 'adm:continue-watching-changed';
@@ -9,7 +10,45 @@ const load = async () => {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+
+    let hasChanges = false;
+    const sanitized = parsed.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      // If item is explicitly a movie, ensure season and episode are stripped and id is cleaned
+      if (item.mediaType === 'movie') {
+        if (item.season !== undefined || item.episode !== undefined || (item.id && String(item.id).includes(':'))) {
+          hasChanges = true;
+          return {
+            ...item,
+            id: item.id ? String(item.id).split(':')[0] : item.id,
+            season: undefined,
+            episode: undefined,
+            seriesId: undefined,
+            mediaType: 'movie',
+          };
+        }
+      } else if (item.mediaType === 'series' && Number(item.season) === 1 && Number(item.episode) === 1) {
+        const baseId = item.id ? String(item.id).split(':')[0] : null;
+        if (baseId && typeof getCached === 'function' && getCached(`meta:movie:${baseId}`)) {
+          hasChanges = true;
+          return {
+            ...item,
+            id: baseId,
+            season: undefined,
+            episode: undefined,
+            seriesId: undefined,
+            mediaType: 'movie',
+          };
+        }
+      }
+      return item;
+    });
+
+    if (hasChanges) {
+      void saveAll(sanitized);
+    }
+    return sanitized;
   } catch (_) {
     return [];
   }
@@ -42,10 +81,11 @@ export const getSavedProgress = async ({ id, season, episode, url, title } = {})
     if (!list || list.length === 0) return null;
 
     const targetId = buildUniqueMediaId(id, season, episode);
+    const baseId = id ? String(id).split(':')[0] : null;
 
-    // 1. Direct unique ID match
+    // 1. Direct unique ID match or baseId match for movies
     if (targetId) {
-      const exact = list.find((x) => x && x.id === targetId);
+      const exact = list.find((x) => x && (x.id === targetId || (season === undefined && episode === undefined && baseId && (x.id === baseId || String(x.id).split(':')[0] === baseId))));
       if (exact) return exact;
     }
 
@@ -53,7 +93,6 @@ export const getSavedProgress = async ({ id, season, episode, url, title } = {})
     if (id && season !== undefined && episode !== undefined) {
       const s = Number(season);
       const e = Number(episode);
-      const baseId = String(id).split(':')[0];
       const epMatch = list.find((x) => {
         if (!x) return false;
         if (x.id === `${baseId}:${s}:${e}`) return true;
@@ -115,18 +154,19 @@ export const saveContinuePosition = async ({
     const current = await load();
     const now = Date.now();
 
-    const isSeries = mediaType === 'series' || (season !== undefined && episode !== undefined);
-    const parsedSeason = season !== undefined && season !== null ? Number(season) : undefined;
-    const parsedEpisode = episode !== undefined && episode !== null ? Number(episode) : undefined;
-    const resolvedSeriesId = seriesId || (isSeries && id ? String(id).split(':')[0] : undefined);
-    const uniqueId = buildUniqueMediaId(id, parsedSeason, parsedEpisode);
+    const isSeries = mediaType === 'series' || (mediaType !== 'movie' && season !== undefined && episode !== undefined);
+    const parsedSeason = isSeries && season !== undefined && season !== null ? Number(season) : undefined;
+    const parsedEpisode = isSeries && episode !== undefined && episode !== null ? Number(episode) : undefined;
+    const resolvedSeriesId = isSeries ? (seriesId || (id ? String(id).split(':')[0] : undefined)) : undefined;
+    const baseMediaId = id ? String(id).split(':')[0] : url;
+    const uniqueId = isSeries ? buildUniqueMediaId(id, parsedSeason, parsedEpisode) : String(baseMediaId);
 
     const titleLower = (title || mediaTitle || '').toLowerCase().trim();
 
     // Clean existing entries:
     // - Always remove matching uniqueId
     // - For TV series: do NOT wipe other episodes of the same series! Only remove matching episode.
-    // - For movies: deduplicate by title if it was played with another stream link.
+    // - For movies: deduplicate by title or base id if it was played with another stream link or had old :1:1 id.
     const cleaned = current.filter((i) => {
       if (!i) return false;
       if (i.id === uniqueId) return false;
@@ -142,8 +182,11 @@ export const saveContinuePosition = async ({
         return true;
       }
 
-      // Movies: deduplicate identical titles
-      if (!isSeries && i.season === undefined && i.episode === undefined) {
+      // Movies: deduplicate identical titles or base ids
+      if (!isSeries) {
+        if (i.id === id || String(i.id).split(':')[0] === baseMediaId) {
+          return false;
+        }
         if (titleLower && (i.title || i.mediaTitle || '').toLowerCase().trim() === titleLower) {
           return false;
         }
@@ -180,9 +223,13 @@ export const removeContinueItem = async (id, season, episode) => {
   try {
     const current = await load();
     const targetId = buildUniqueMediaId(id, season, episode);
+    const baseId = String(id).split(':')[0];
     const filtered = current.filter((i) => {
       if (!i) return false;
       if (i.id === targetId || i.id === id) return false;
+      if (season === undefined && episode === undefined) {
+        if (String(i.id).split(':')[0] === baseId) return false;
+      }
       return true;
     });
     await saveAll(filtered);

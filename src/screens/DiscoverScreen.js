@@ -165,7 +165,7 @@ export const formatCwDuration = (seconds) => {
 };
 
 export const getCwSubtitle = (item) => {
-    const isSeries = Boolean(item.season && item.episode);
+    const isSeries = item?.mediaType === 'series' || (item?.mediaType !== 'movie' && Boolean(item?.season && item?.episode));
     const pos = Number(item.position) || 0;
     const dur = Number(item.duration) || 0;
 
@@ -187,7 +187,7 @@ export const getCwSubtitle = (item) => {
         timeText = timeAgo(item.updatedAt);
     }
 
-    if (isSeries) {
+    if (isSeries && item?.season !== undefined && item?.episode !== undefined && item?.season !== null && item?.episode !== null) {
         const epText = `S${item.season} • E${item.episode}`;
         return timeText ? `${epText} • ${timeText}` : epText;
     }
@@ -195,7 +195,7 @@ export const getCwSubtitle = (item) => {
     if (timeText) {
         return timeText;
     }
-    return item.mediaType === 'series' ? 'TV Series' : 'Movie';
+    return item?.mediaType === 'series' ? 'TV Series' : 'Movie';
 };
 
 const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
@@ -1059,7 +1059,7 @@ const DiscoverScreen = ({ navigation }) => {
                                 const item = selectedCwItem;
                                 setSelectedCwItem(null);
                                 const parts = item.id.split(':');
-                                const isSeriesVal = parts.length > 1;
+                                const isSeriesVal = item?.mediaType ? item.mediaType === 'series' : parts.length > 1;
                                 const metaId = parts[0];
                                 navigation.navigate('MovieDetails', {
                                     item: { id: metaId, name: item.title, poster: item.poster, background: item.background },

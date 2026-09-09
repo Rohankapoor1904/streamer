@@ -31,6 +31,19 @@ All AI agents working on this project MUST adhere strictly to these workflow rul
      - 📝 **Bulleted Summary of Changes** (bug fixes, provider updates, UI/performance improvements)
      - 📦 **APK Artifact Path & Target Details** (`app-universal-release.apk`)
 
+3. **Public GitHub Release Hub & APK Publishing Protocol**:
+   - **Public Release Repository**: [`Rohankapoor1904/streamer-releases`](https://github.com/Rohankapoor1904/streamer-releases)
+   - **Direct Latest Release Link**: [`streamer-releases/releases/latest`](https://github.com/Rohankapoor1904/streamer-releases/releases/latest)
+   - **Mandatory Post-Build APK Upload Rule**:
+     - After **every** production release build (`./build_release.ps1` or `cd android && ./gradlew assembleRelease`), the generated production APK artifacts in `android/app/build/outputs/apk/release/`:
+       1. `app-arm64-v8a-release.apk`
+       2. `app-armeabi-v7a-release.apk`
+       3. `app-universal-release.apk`
+     - **MUST** be uploaded and published directly to the public release repository:
+       1. Draft / publish a new GitHub Release for tag `v<version>` (e.g. `v1.0.0` or package version) on [`Rohankapoor1904/streamer-releases`](https://github.com/Rohankapoor1904/streamer-releases).
+       2. Upload all release APK architecture binaries (`app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`, `app-universal-release.apk`) as release assets.
+       3. Verify and synchronize the public repository `README.md` with direct download URLs, updated version badges, and release highlights.
+
 ---
 
 ## 🛠️ Technology Stack
@@ -1052,4 +1065,26 @@ npm run type-check  # Run compiler diagnostics check
     - `npx tsc --noEmit`: 0 errors.
     - `npm test -- --watchAll=false`: 30 passed, 30 total suites (314/314 tests passed).
     - Release APK build: `./build_release.ps1` BUILD SUCCESSFUL in 1m 54s.
+- 2026-09-09 (v1.2.27): Fixed Continue Watching movie cards displaying series episode numbers (e.g. S1 • E1):
+  * Root causes:
+    1. In `PlayerScreen.js`, `currentSeason` and `currentEpisode` were defaulted to 1 in local state and passed unconditionally to `ContinueWatching.saveContinuePosition` and `removeContinueItem`, even when playing movies (`isSeries === false`).
+    2. In `continueWatching.js`, `isSeries` was evaluated as `mediaType === 'series' || (season !== undefined && episode !== undefined)`. Because default 1/1 values were received, movies were treated as series and saved with `id: tt...:1:1`, `season: 1`, `episode: 1`, and `mediaType: 'series'`.
+    3. In `DiscoverScreen.js`, `getCwSubtitle` checked `Boolean(item.season && item.episode)` without checking `item.mediaType === 'movie'`, always formatting `S1 • E1` on movie cards.
+    4. In `SeeAllScreen.js` and `DiscoverScreen.js` menu modals, `isSeries` check relied on `item.id.split(':').length > 1` instead of `item.mediaType`, misclassifying corrupted movie entries as series.
+  * Fixes:
+    1. In `PlayerScreen.js`, guarded all 6 `saveContinuePosition` and 3 `removeContinueItem` calls with `season: isSeries ? currentSeason : undefined` and `episode: isSeries ? currentEpisode : undefined`.
+    2. In `continueWatching.js`, enforced `isSeries = mediaType === 'series' || (mediaType !== 'movie' && season !== undefined && episode !== undefined)`, sanitizing `parsedSeason`, `parsedEpisode`, and `uniqueId` to strip `:1:1` for movies; added automated storage migration in `load()` to sanitize existing legacy movie entries and strip `:1:1` from `id`.
+    3. In `DiscoverScreen.js`, updated `getCwSubtitle` to guarantee movie cards never display series episode numbers and require both `season` and `episode` to be defined/non-null before rendering `S.. • E..`.
+    4. In `SeeAllScreen.js` and `DiscoverScreen.js`, updated modal menus to check `item.mediaType` before treating items as series.
+  * Verification:
+    - TypeScript compiler diagnostics (`tsc --noEmit` exited 0 with zero errors).
+    - Unit tests in `__tests__/unit/continueWatching.test.js` and `__tests__/unit/discoverContinueWatching.test.js` passing.
+    - Full Jest test suite: 30 passed, 30 total suites (317/317 tests passed).
+    - Release APK build: `./build_release.ps1` BUILD SUCCESSFUL in 5m 57s (605 actionable tasks, 0 errors) with bundle size 3064.20 KB. Generated release APKs: `app-arm64-v8a-release.apk` (68.55MB), `app-armeabi-v7a-release.apk` (74.31MB), `app-universal-release.apk` (208.53MB), `app-x86-release.apk` (70.37MB), `app-x86_64-release.apk` (72.00MB).
+- 2026-09-09: Upgraded Node.js environment from v20.18.3 to v20.20.2 LTS to satisfy `chrome-devtools-mcp`'s engine requirement (`engines: { node: '^20.19.0 || ^22.12.0 || >=23' }`). Verified `npx -y chrome-devtools-mcp --version` (v1.9.0) and `figma` MCP server start with exit code 0.
+- 2026-09-09: Migrated `adm` from legacy 8.9 GB `node_modules` to centralized `pnpm` store (`D:\.pnpm-store\v11`). Added `.npmrc` with `shamefully-hoist=true`, patched Jest transform patterns for `.pnpm`, approved native build scripts, and executed `postinstall`. Verified via TypeScript check (`tsc --noEmit` exited 0) and full Jest suite (30/30 suites, 317/317 tests passing).
+- 2026-09-09 (PUBLIC RELEASE REPOSITORY & APK PUBLISHING PROTOCOL - VERIFIED):
+  * Formalized the mandatory post-release workflow requiring generated production APKs (`app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`, `app-universal-release.apk`) to be uploaded and published directly to GitHub public release hub [`streamer-releases`](https://github.com/Rohankapoor1904/streamer-releases).
+  * Added Section 3 under `Mandatory Versioning & Telegram Release Protocol` defining repository URLs, mandatory release asset upload instructions, and README download links synchronization.
+  * Verification: Validated public repository accessibility (`https://github.com/Rohankapoor1904/streamer-releases`), latest release endpoint (`v1.0.0`), and binary asset downloads returning HTTP 200/302 via curl.
 

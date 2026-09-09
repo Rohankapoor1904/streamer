@@ -179,7 +179,7 @@ const SeeAllScreen = ({ navigation, route }) => {
     function renderCwMenuModal() {
         if (!selectedItem) return null;
 
-        const isSeries = selectedItem.id.split(':').length > 1;
+        const isSeries = selectedItem?.mediaType ? selectedItem.mediaType === 'series' : selectedItem.id.split(':').length > 1;
 
         return (
             <Modal
@@ -220,7 +220,7 @@ const SeeAllScreen = ({ navigation, route }) => {
                                 const item = selectedItem;
                                 setSelectedItem(null);
                                 const parts = item.id.split(':');
-                                const isSeriesVal = parts.length > 1;
+                                const isSeriesVal = item?.mediaType ? item.mediaType === 'series' : parts.length > 1;
                                 const metaId = parts[0];
                                 navigation.navigate('MovieDetails', {
                                     item: { id: metaId, name: item.title, poster: item.poster, background: item.background },
@@ -229,7 +229,7 @@ const SeeAllScreen = ({ navigation, route }) => {
                             }}
                         >
                             <Ionicons name="information-circle-outline" size={20} color={theme.colors.text} style={{ marginRight: 12 }} />
-                            <Text style={[styles.menuOptionText, { color: theme.colors.text }]}>View Details / Episodes List</Text>
+                            <Text style={[styles.menuOptionText, { color: theme.colors.text }]}>{isSeries ? 'View Details / Episodes List' : 'View Details'}</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity

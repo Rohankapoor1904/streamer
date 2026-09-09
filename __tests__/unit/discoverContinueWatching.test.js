@@ -135,6 +135,26 @@ describe('DiscoverScreen Continue Watching Helpers', () => {
       expect(getCwSubtitle(item)).toBe('1h ago');
     });
 
+    it('never displays series episode numbers for movies even if season and episode are present', () => {
+      const movieWithAccidentalEp = {
+        title: 'Inception',
+        season: 1,
+        episode: 1,
+        position: 1800,
+        duration: 7200,
+        mediaType: 'movie',
+      };
+      expect(getCwSubtitle(movieWithAccidentalEp)).toBe('1h 30m left');
+
+      const movieWithNoProgress = {
+        title: 'Inception',
+        season: 1,
+        episode: 1,
+        mediaType: 'movie',
+      };
+      expect(getCwSubtitle(movieWithNoProgress)).toBe('Movie');
+    });
+
     it('falls back to mediaType descriptor if no progress or timestamp info is present', () => {
       expect(getCwSubtitle({ mediaType: 'movie' })).toBe('Movie');
       expect(getCwSubtitle({ mediaType: 'series' })).toBe('TV Series');

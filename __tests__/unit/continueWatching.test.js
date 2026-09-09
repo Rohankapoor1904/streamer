@@ -82,6 +82,50 @@ describe('ContinueWatching Service Unit Tests', () => {
       expect(list[0].position).toBe(1200);
       expect(list[0].url).toBe('http://stream2.example.com/movie.mp4');
     });
+
+    it('strips season and episode when mediaType is movie even if passed in save params', async () => {
+      await saveContinuePosition({
+        id: 'tt1375666',
+        url: 'http://stream.example.com/movie.mp4',
+        title: 'Inception',
+        position: 1000,
+        duration: 8000,
+        season: 1,
+        episode: 1,
+        mediaType: 'movie',
+      });
+
+      const list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].id).toBe('tt1375666');
+      expect(list[0].season).toBeUndefined();
+      expect(list[0].episode).toBeUndefined();
+      expect(list[0].mediaType).toBe('movie');
+    });
+
+    it('sanitizes legacy movie entries on load by removing episode/season and colons from id', async () => {
+      // Simulate legacy corrupted storage entry
+      const legacyItems = [
+        {
+          id: 'tt1375666:1:1',
+          url: 'http://stream.example.com/movie.mp4',
+          title: 'Inception',
+          position: 1000,
+          duration: 8000,
+          season: 1,
+          episode: 1,
+          mediaType: 'movie',
+        },
+      ];
+      await AsyncStorage.setItem('@adm_continue_watching_v1', JSON.stringify(legacyItems));
+
+      const list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].id).toBe('tt1375666');
+      expect(list[0].season).toBeUndefined();
+      expect(list[0].episode).toBeUndefined();
+      expect(list[0].mediaType).toBe('movie');
+    });
   });
 
   describe('saveContinuePosition & getSavedProgress for TV Series Episodes', () => {

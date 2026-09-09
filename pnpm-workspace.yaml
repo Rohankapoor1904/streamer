@@ -1,0 +1,7 @@
+allowBuilds:
+  bufferutil: true
+  ip-set: true
+  node-datachannel: true
+  nodejs-mobile-react-native: true
+  utf-8-validate: true
+  utp-native: true

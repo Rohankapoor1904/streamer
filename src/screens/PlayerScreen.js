@@ -1283,8 +1283,8 @@ export default function PlayerScreen() {
                         background: finalBackground || '',
                         position: Math.floor(pos),
                         duration: Math.floor(dur),
-                        season: currentSeason,
-                        episode: currentEpisode,
+                        season: isSeries ? currentSeason : undefined,
+                        episode: isSeries ? currentEpisode : undefined,
                         mediaType: isSeries ? 'series' : 'movie',
                     });
                 }
@@ -1362,8 +1362,8 @@ export default function PlayerScreen() {
                     background: finalBackground || '',
                     position: Math.floor(pos),
                     duration: Math.floor(dur),
-                    season: currentSeason,
-                    episode: currentEpisode,
+                    season: isSeries ? currentSeason : undefined,
+                    episode: isSeries ? currentEpisode : undefined,
                     mediaType: isSeries ? 'series' : 'movie',
                 });
             }
@@ -1909,8 +1909,8 @@ export default function PlayerScreen() {
                     background: finalBackground || '',
                     position: Math.floor(ct),
                     duration: Math.floor(dur),
-                    season: currentSeason,
-                    episode: currentEpisode,
+                    season: isSeries ? currentSeason : undefined,
+                    episode: isSeries ? currentEpisode : undefined,
                     mediaType: isSeries ? 'series' : 'movie',
                 });
             }, 0);
@@ -2055,7 +2055,7 @@ export default function PlayerScreen() {
                 const dur = vlcDurationRef.current;
                 if (routeId && pos > 5) {
                     if (dur > 0 && pos >= dur * 0.95) {
-                        void ContinueWatching.removeContinueItem(routeId, currentSeason, currentEpisode);
+                        void ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
                     } else {
                         void ContinueWatching.saveContinuePosition({
                             id: routeId,
@@ -2066,8 +2066,8 @@ export default function PlayerScreen() {
                             background: finalBackground || '',
                             position: Math.floor(pos),
                             duration: Math.floor(dur),
-                            season: currentSeason,
-                            episode: currentEpisode,
+                            season: isSeries ? currentSeason : undefined,
+                            episode: isSeries ? currentEpisode : undefined,
                             mediaType: isSeries ? 'series' : 'movie',
                         });
                     }
@@ -2334,7 +2334,7 @@ export default function PlayerScreen() {
         void (async () => {
             try {
                 if (exitDuration > 0 && exitPosition >= exitDuration * 0.95) {
-                    await ContinueWatching.removeContinueItem(routeId, currentSeason, currentEpisode);
+                    await ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
                 } else if (exitPosition > 5) {
                     await ContinueWatching.saveContinuePosition({
                         id: routeId,
@@ -2345,8 +2345,8 @@ export default function PlayerScreen() {
                         background: finalBackground || '',
                         position: Math.floor(exitPosition),
                         duration: Math.floor(exitDuration),
-                        season: currentSeason,
-                        episode: currentEpisode,
+                        season: isSeries ? currentSeason : undefined,
+                        episode: isSeries ? currentEpisode : undefined,
                         mediaType: isSeries ? 'series' : 'movie',
                     });
                 }
@@ -2402,7 +2402,7 @@ export default function PlayerScreen() {
         void (async () => {
             try {
                 if (exitDuration > 0 && exitPosition >= exitDuration * 0.95) {
-                    await ContinueWatching.removeContinueItem(routeId, currentSeason, currentEpisode);
+                    await ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
                 } else if (exitPosition > 5) {
                     await ContinueWatching.saveContinuePosition({
                         id: routeId,
@@ -2413,8 +2413,8 @@ export default function PlayerScreen() {
                         background: finalBackground || '',
                         position: Math.floor(exitPosition),
                         duration: Math.floor(exitDuration),
-                        season: currentSeason,
-                        episode: currentEpisode,
+                        season: isSeries ? currentSeason : undefined,
+                        episode: isSeries ? currentEpisode : undefined,
                         mediaType: isSeries ? 'series' : 'movie',
                     });
                 }

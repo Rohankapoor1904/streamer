@@ -1,6 +1,6 @@
 {
   "name": "adm",
-  "version": "1.2.26",
+  "version": "1.2.27",
   "main": "index.js",
   "scripts": {
     "start": "expo start --tunnel",
@@ -9,8 +9,8 @@
     "web": "expo start --web",
     "start:expo": "expo start --tunnel",
     "start:lan": "expo start --lan",
-    "setup:nodejs-assets": "npm install --prefix nodejs-assets/nodejs-project --no-workspaces",
-    "postinstall": "patch-package && node scripts/patch-vlc.js && npm run setup:nodejs-assets",
+    "setup:nodejs-assets": "pnpm --prefix nodejs-assets/nodejs-project install --ignore-scripts",
+    "postinstall": "patch-package && node scripts/patch-vlc.js && pnpm run setup:nodejs-assets",
     "start-streamer": "node torrent-streamer.js",
     "test": "jest",
     "test:watch": "jest --watch",
@@ -79,6 +79,7 @@
     "@babel/core": "^7.25.0",
     "@expo/ngrok": "^4.1.0",
     "@react-native-community/cli": "latest",
+    "@react-native/eslint-config": "^0.87.1",
     "@react-native/metro-config": "^0.84.1",
     "@testing-library/jest-native": "^5.4.3",
     "@testing-library/react-native": "^12.4.3",
