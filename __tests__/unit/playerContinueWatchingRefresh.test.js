@@ -54,6 +54,16 @@ describe('Player Continue Watching & Stream Refresh Safeguards', () => {
             expect(playerScreenSrc).toContain('Choose Another Stream');
             expect(playerScreenSrc).toContain('onPress={handleNavigateToStreamList}');
         });
+
+        test('guards against mid-play refresh when playback has already started', () => {
+            expect(playerScreenSrc).toContain('hasStartedPlayback = hasReceivedProgressRef.current || lastProgressTimeRef.current > 2 || progressTicksRef.current >= 4');
+            expect(playerScreenSrc).toContain('if (hasStartedPlayback) {');
+            expect(playerScreenSrc).toContain('isResolvingNextEpRef');
+        });
+
+        test('handles explicit zero start in hasLandedAtResumeTarget', () => {
+            expect(playerScreenSrc).toContain('isExplicitZeroStart = route.params?.startTime === 0 || startTime === 0');
+        });
     });
 
     describe('DiscoverScreen & SeeAllScreen Continue Watching forwarding', () => {

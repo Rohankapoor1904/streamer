@@ -1099,6 +1099,14 @@ const DiscoverScreen = ({ navigation }) => {
                                     season: item.season,
                                     episode: item.episode,
                                     mediaType: item.mediaType,
+                                    meta: item.meta || null,
+                                    targetProvider: item.targetProvider || null,
+                                    targetProviderName: item.targetProviderName || null,
+                                    targetAddonId: item.targetAddonId || null,
+                                    targetAddonName: item.targetAddonName || null,
+                                    targetPostLink: item.targetPostLink || null,
+                                    targetPostTitle: item.targetPostTitle || null,
+                                    headers: item.headers || null,
                                 });
                             }}
                         >
