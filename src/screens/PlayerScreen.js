@@ -906,6 +906,8 @@ export default function PlayerScreen() {
     const [unlockHintMounted, setUnlockHintMounted] = useState(false);
     const unlockHintAnim = useRef(new Animated.Value(0)).current;
     const unlockHideTimerRef = useRef(null);
+    // Animated opacity for the "Loading next episode" banner
+    const resolvingBannerAnim = useRef(new Animated.Value(0)).current;
     const [progressWidth, setProgressWidth] = useState(0);
     const [isExternalLoading, setIsExternalLoading] = useState(false);
     // True when the error was a gateway connection failure (not a codec/stream error).
@@ -1183,6 +1185,15 @@ export default function PlayerScreen() {
         const unmountTimer = setTimeout(() => setUnlockHintMounted(false), 260);
         return () => clearTimeout(unmountTimer);
     }, [showUnlockHint, unlockHintAnim]);
+
+    // Fade the "Loading next episode…" banner in when resolving starts, out when done.
+    useEffect(() => {
+        Animated.timing(resolvingBannerAnim, {
+            toValue: isResolvingNextEp ? 1 : 0,
+            duration: isResolvingNextEp ? 200 : 180,
+            useNativeDriver: true,
+        }).start();
+    }, [isResolvingNextEp, resolvingBannerAnim]);
 
     const unlockPlayer = useCallback(() => {
         setIsLocked(false);
@@ -4152,7 +4163,7 @@ export default function PlayerScreen() {
                     >
                         <Text style={styles.nextEpisodeOverlayText}>
                             {isResolvingNextEp
-                                ? 'Starting Next Ep...'
+                                ? 'Loading...'
                                 : `Next Ep (S${nextEpisodeObj?.season ?? currentSeason} E${nextEpisodeObj?.episodeNumber ?? nextEpisodeObj?.episode ?? (currentEpisode + 1)})`}
                         </Text>
                         {isResolvingNextEp ? (
@@ -4161,6 +4172,22 @@ export default function PlayerScreen() {
                             <Ionicons name="play-skip-forward-circle" size={20} color="#fff" />
                         )}
                     </TouchableOpacity>
+                )}
+
+                {/* ── Persistent "Loading next episode" banner ────────────────
+                     Always visible when isResolvingNextEp, regardless of
+                     isBuffering or isControlsVisible.  Fades in/out smoothly
+                     via resolvingBannerAnim so the user always has feedback. */}
+                {isResolvingNextEp && (
+                    <Animated.View
+                        style={[styles.resolvingNextEpBanner, { opacity: resolvingBannerAnim }]}
+                        pointerEvents="none"
+                    >
+                        <ActivityIndicator size="small" color="#A78BFA" style={{ marginRight: 10 }} />
+                        <Text style={styles.resolvingNextEpBannerText}>
+                            Loading next episode…
+                        </Text>
+                    </Animated.View>
                 )}
 
                 {/* Error card */}
@@ -5051,6 +5078,32 @@ const styles = StyleSheet.create({
         color: '#fff',
         fontSize: 14,
         fontWeight: '700',
+    },
+    // Persistent loading banner shown while playTargetEpisode() is running
+    resolvingNextEpBanner: {
+        position: 'absolute',
+        bottom: 36,
+        alignSelf: 'center',
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: 'rgba(10, 10, 20, 0.82)',
+        paddingHorizontal: 20,
+        paddingVertical: 10,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: 'rgba(167, 139, 250, 0.45)',
+        elevation: 12,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.5,
+        shadowRadius: 8,
+        zIndex: 200,
+    },
+    resolvingNextEpBannerText: {
+        color: '#E2D9F3',
+        fontSize: 14,
+        fontWeight: '600',
+        letterSpacing: 0.3,
     },
     skipIntroBtn: {
         position: 'absolute',
