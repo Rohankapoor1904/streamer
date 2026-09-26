@@ -103,8 +103,8 @@ android {
         applicationId 'com.rohan.admclone'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1225
-        versionName "1.2.25"
+        versionCode 1230
+        versionName "1.2.30"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
         
@@ -205,7 +205,13 @@ android {
                 'META-INF/com.android.tools/**',
                 'META-INF/proguard/**',
                 'META-INF/maven/**',
-                'DebugProbesKt.bin'
+                'DebugProbesKt.bin',
+                '**/*.md',
+                '**/*.markdown',
+                '**/*.map',
+                '**/*.d.ts',
+                '**/package-lock.json',
+                '**/yarn.lock'
             ]
         }
     }
@@ -214,22 +220,67 @@ android {
     }
 }
 
-// Wipe any files that the standalone dev gateway may have downloaded during
-// testing.  They must never be packed into the APK.
+// Wipe any download cache, desktop prebuilds, and non-Android files from nodejs-assets
+// before packaging so they are never bundled into the APK.
 task cleanNodejsDownloads {
-    description 'Remove torrent-gateway download cache from nodejs-assets before packaging'
+    description 'Remove torrent-gateway download cache, desktop binaries, and dead files from nodejs-assets before packaging'
     doFirst {
-        def downloadsDir = new File("${rootProject.projectDir}/../nodejs-assets/nodejs-project/downloads")
+        def nodejsProjectDir = new File("${rootProject.projectDir}/../nodejs-assets/nodejs-project")
+        def downloadsDir = new File(nodejsProjectDir, "downloads")
         if (downloadsDir.exists()) {
             def deleted = downloadsDir.deleteDir()
             downloadsDir.mkdirs() // keep the empty folder so Node.js mkdir never fails
             println "[cleanNodejsDownloads] cleared ${downloadsDir} (deleted=${deleted})"
         }
+        def recursiveAdmJunction = new File(nodejsProjectDir, "node_modules/adm")
+        if (recursiveAdmJunction.exists()) {
+            recursiveAdmJunction.delete()
+            println "[cleanNodejsDownloads] removed recursive adm link from nodejs-assets"
+        }
+        // Remove build-only dev dependencies and desktop prebuilds from nodejs-project
+        def junkDirs = [
+            'node_modules/@yarnpkg',
+            'node_modules/patch-package',
+            'node_modules/utp-native/prebuilds',
+            'node_modules/bufferutil/prebuilds',
+            'node_modules/utf-8-validate/prebuilds'
+        ]
+        junkDirs.each { relPath ->
+            def target = new File(nodejsProjectDir, relPath)
+            if (target.exists()) {
+                target.deleteDir()
+            }
+        }
+        // Remove unused browser-only bundles, lockfiles, maps, and markdown
+        def junkFiles = [
+            'node_modules/webtorrent/webtorrent.chromeapp.js',
+            'node_modules/webtorrent/webtorrent.min.js',
+            'node_modules/simple-peer/simplepeer.min.js',
+            'node_modules/simple-websocket/simplewebsocket.min.js',
+            'package-lock.json',
+            'node_modules/.package-lock.json'
+        ]
+        junkFiles.each { relPath ->
+            def target = new File(nodejsProjectDir, relPath)
+            if (target.exists()) {
+                target.delete()
+            }
+        }
+        // Delete documentation and sourcemap bloat from node_modules
+        def nodeModulesDir = new File(nodejsProjectDir, "node_modules")
+        if (nodeModulesDir.exists()) {
+            nodeModulesDir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+                def name = file.name.toLowerCase()
+                if (name.endsWith('.map') || name.endsWith('.d.ts') || name.endsWith('.md') || name.endsWith('.markdown')) {
+                    file.delete()
+                }
+            }
+        }
     }
 }
 
 tasks.configureEach { task ->
-    if (task.name == 'GenerateNodeProjectAssetsLists') {
+    if (task.name == 'GenerateNodeProjectAssetsLists' || task.name == 'CopyNodeProjectAssetsFolder') {
         task.dependsOn cleanNodejsDownloads
     }
 }

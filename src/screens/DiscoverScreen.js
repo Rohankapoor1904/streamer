@@ -19,7 +19,7 @@ import {
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Network from 'expo-network';
 import { fetchCatalog, fetchPopular, searchMetas } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';

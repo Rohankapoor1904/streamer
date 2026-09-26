@@ -54,9 +54,10 @@ import * as Brightness from 'expo-brightness';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Network from 'expo-network';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { Ionicons, MaterialIcons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useNavigation, useRoute } from '@react-navigation/native';
-import { checkBrightnessPermission, requestBrightnessPermission } from '../utils/permissions';
+import { getSystemVolume, setSystemVolume, addVolumeListener } from '../utils/systemVolume';
 import { LinearGradient } from 'expo-linear-gradient';
 import ContinueWatching from '../utils/continueWatching';
 import { fetchMetaDetail } from '../utils/cinemeta';
@@ -87,9 +88,11 @@ const SEEK_STEP_S = 10;
 const DOUBLE_TAP_DELAY_MS = 300;
 const INDICATOR_HIDE_MS = 1100;
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-// On TV the JS thread is slower so we throttle React state updates from VLC
-// progress events to at most once per TV_PROGRESS_THROTTLE_MS.
+// Progress event throttling: on TV the JS thread is slower so we throttle React state
+// updates from VLC to 500ms; on Mobile we throttle to 250ms (4x/sec) instead of every raw tick,
+// which prevents flooding the JS thread and starving VLC bridge event handling.
 const TV_PROGRESS_THROTTLE_MS = 500;
+const MOBILE_PROGRESS_THROTTLE_MS = 250;
 // Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
 // rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
 const TV_INTERACTION_DEBOUNCE_MS = 300;
@@ -122,27 +125,25 @@ const DEFAULT_VLC_USER_AGENT =
 // TV: skip the NDK mediacodec path - it is often blocklisted on Android TV
 // devices and causes VLC to stall silently in decoder init, never firing
 // onProgress. Use the JNI path + avcodec SW fallback which is universally
-// available on TV SoCs. Caching is also leaner because TVs have less RAM.
+// available on TV SoCs. Caching is set to 6000ms for stable streaming without
+// exhausting TV RAM. Default clock-jitter (5000ms) is preserved.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
-    '--network-caching=1500',
-    '--live-caching=1500',
-    '--file-caching=1000',
+    '--network-caching=6000',
+    '--live-caching=5000',
+    '--file-caching=3000',
     '--http-reconnect',
-    '--clock-jitter=0',
-    '--drop-late-frames',
-    '--skip-frames',
 ];
 
+// Mobile: High-speed connections (e.g. 200 Mbps) can easily pre-buffer a deep
+// cushion. Using 12000ms network caching prevents starvation during high-bitrate
+// scene spikes. Default clock-jitter (5000ms) avoids audio/video desync freezes.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_ndk,mediacodec_jni,all',
-    '--network-caching=3000',
-    '--live-caching=3000',
-    '--file-caching=2000',
+    '--network-caching=12000',
+    '--live-caching=8000',
+    '--file-caching=5000',
     '--http-reconnect',
-    '--clock-jitter=0',
-    '--drop-late-frames',
-    '--skip-frames',
 ];
 
 // react-native-vlc-media-player has no `headers` passthrough, so per-stream HTTP
@@ -321,11 +322,14 @@ const getGatewaySessionFromUrl = (rawUrl) => {
         if (!parsed) return null;
         // searchParams may be a URLSearchParams instance or our Map fallback
         let infoHash = null;
+        let fileIdx = null;
         if (parsed.searchParams) {
             if (typeof parsed.searchParams.get === 'function') {
                 infoHash = parsed.searchParams.get('infoHash');
+                fileIdx = parsed.searchParams.get('fileIdx');
             } else if (parsed.searchParams instanceof Map) {
                 infoHash = parsed.searchParams.get('infoHash');
+                fileIdx = parsed.searchParams.get('fileIdx');
             }
         }
         if (!infoHash) return null;
@@ -334,7 +338,7 @@ const getGatewaySessionFromUrl = (rawUrl) => {
         const origin = parsed.origin && parsed.origin !== 'null'
             ? parsed.origin
             : (parsed.protocol + '//' + parsed.hostname + (parsed.port ? (':' + parsed.port) : ''));
-        return { infoHash, origin: String(origin).replace(/\/$/, '') };
+        return { infoHash, fileIdx, origin: String(origin).replace(/\/$/, '') };
     } catch (_) {
         return null;
     }
@@ -346,10 +350,19 @@ const pauseGatewaySession = (rawUrl) => {
     fetch(session.origin + '/api/pause?infoHash=' + encodeURIComponent(session.infoHash)).catch(() => { });
 };
 
-const resumeGatewaySession = (rawUrl) => {
+const resumeGatewaySession = async (rawUrl) => {
     const session = getGatewaySessionFromUrl(rawUrl);
-    if (!session) return;
-    fetch(session.origin + '/api/resume?infoHash=' + encodeURIComponent(session.infoHash)).catch(() => { });
+    if (!session) return null;
+    try {
+        const fileParam = session.fileIdx !== null && session.fileIdx !== undefined
+            ? `&fileIdx=${encodeURIComponent(session.fileIdx)}`
+            : '';
+        const res = await fetch(`${session.origin}/api/resume?infoHash=${encodeURIComponent(session.infoHash)}${fileParam}`);
+        const data = await res.json();
+        return data;
+    } catch (_) {
+        return null;
+    }
 };
 
 const destroyGatewaySession = (rawUrl) => {
@@ -848,8 +861,6 @@ export default function PlayerScreen() {
 
     // Gesture / indicator state
     const [indicator, setIndicator] = useState(null);
-    const [brightnessPermissionGranted, setBrightnessPermissionGranted] = useState(false);
-    const [brightnessPermissionAsked, setBrightnessPermissionAsked] = useState(false);
 
     // Double-tap seek animations
     const doubleTapLeftAnim = useRef(new Animated.Value(0)).current;
@@ -874,6 +885,8 @@ export default function PlayerScreen() {
     const activeControlRef = useRef(null);
     const indicatorTimerRef = useRef(null);
     const inactivityTimerRef = useRef(null);
+    const resumeStallWatchdogRef = useRef(null);
+    const resumeWatchdogStartTimeRef = useRef(0);
     const controlHideTimerRef = useRef(null);
     // When true, onVlcProgress ignores stale VLC positions until VLC catches up
     // to seekTargetRef â€” prevents the "seek then snap back" visual glitch.
@@ -1234,8 +1247,11 @@ export default function PlayerScreen() {
         };
     }, [routeId, currentSeason, currentEpisode, safeUrl, title, mediaTitle]);
 
-    // Audio mode + brightness permission setup
+    // Audio mode + volume & brightness sync setup
     useEffect(() => {
+        let isCancelled = false;
+        let removeVolumeSub = null;
+
         (async () => {
             try {
                 await Audio.setAudioModeAsync({
@@ -1248,14 +1264,31 @@ export default function PlayerScreen() {
                     playThroughEarpieceAndroid: false,
                 });
             } catch (_) { }
-            
-            // Skip brightness setup on TV as it is not supported
+
+            // Sync with actual phone system volume on mount
+            try {
+                const sysVol = await getSystemVolume();
+                if (!isCancelled && typeof sysVol === 'number' && !isNaN(sysVol)) {
+                    currentVolumeRef.current = sysVol;
+                    setVolumeState(sysVol);
+                }
+            } catch (_) { }
+
+            // Listen for hardware volume button presses (+ / -) to keep in-player volume in sync
+            removeVolumeSub = addVolumeListener((sysVol) => {
+                if (isCancelled) return;
+                currentVolumeRef.current = sysVol;
+                setVolumeState(sysVol);
+                setIndicator({ type: 'volume', value: sysVol });
+                clearIndicatorLater();
+            });
+
+            // Sync with actual phone screen brightness on mount (skip on TV)
             if (!Platform.isTV) {
                 try {
-                    const perm = await checkBrightnessPermission();
-                    setBrightnessPermissionGranted(perm.granted);
-                    if (perm.granted) {
-                        currentBrightnessRef.current = await Brightness.getBrightnessAsync();
+                    const sysBright = await Brightness.getBrightnessAsync();
+                    if (!isCancelled && typeof sysBright === 'number' && sysBright >= 0) {
+                        currentBrightnessRef.current = sysBright;
                     }
                 } catch (_) {
                     currentBrightnessRef.current = 0.5;
@@ -1303,8 +1336,18 @@ export default function PlayerScreen() {
                     }
                 }, 10 * 60 * 1000);
 
+                // Restore phone's system brightness when app backgrounds
+                if (!Platform.isTV) {
+                    try { Brightness.restoreSystemBrightnessAsync().catch(() => {}); } catch (_) {}
+                }
+
                 cancelErrorDebounce();
             } else if (appStateRef.current !== 'active' && nextState === 'active') {
+                // Re-apply player brightness when returning to active
+                if (!Platform.isTV && typeof currentBrightnessRef.current === 'number') {
+                    try { Brightness.setBrightnessAsync(currentBrightnessRef.current).catch(() => {}); } catch (_) {}
+                }
+
                 // User returned to app: cancel background grace eviction timer
                 if (backgroundGraceTimerRef.current) {
                     clearTimeout(backgroundGraceTimerRef.current);
@@ -1313,7 +1356,7 @@ export default function PlayerScreen() {
 
                 // Resume gateway stream if local torrent
                 if (isLocalGatewayStreamUrl(safeUrl)) {
-                    resumeGatewaySession(safeUrl);
+                    resumeGatewaySession(safeUrl).catch(() => {});
                 }
 
                 // Refresh keep-awake
@@ -1323,6 +1366,11 @@ export default function PlayerScreen() {
         });
 
         return () => {
+            isCancelled = true;
+            if (removeVolumeSub) removeVolumeSub();
+            if (!Platform.isTV) {
+                try { Brightness.restoreSystemBrightnessAsync().catch(() => {}); } catch (_) {}
+            }
             appSub?.remove?.();
             if (backgroundGraceTimerRef.current) {
                 clearTimeout(backgroundGraceTimerRef.current);
@@ -1336,6 +1384,7 @@ export default function PlayerScreen() {
             cancelErrorDebounce();
             if (indicatorTimerRef.current) clearTimeout(indicatorTimerRef.current);
             if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
             if (controlHideTimerRef.current) clearTimeout(controlHideTimerRef.current);
             // FIX[6]: seekTimeoutRef was also never cleaned up
             if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
@@ -1381,10 +1430,12 @@ export default function PlayerScreen() {
             pauseGatewaySession(safeUrl);
             if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
             inactivityTimerRef.current = setTimeout(() => destroyGatewaySession(safeUrl), 10 * 60 * 1000);
-        } else if (inactivityTimerRef.current) {
-            resumeGatewaySession(safeUrl);
-            clearTimeout(inactivityTimerRef.current);
-            inactivityTimerRef.current = null;
+        } else if (isPlaying) {
+            if (inactivityTimerRef.current) {
+                clearTimeout(inactivityTimerRef.current);
+                inactivityTimerRef.current = null;
+            }
+            resumeGatewaySession(safeUrl).catch(() => {});
         }
         return () => {
             if (inactivityTimerRef.current) { clearTimeout(inactivityTimerRef.current); inactivityTimerRef.current = null; }
@@ -1857,6 +1908,10 @@ export default function PlayerScreen() {
             // Some VLC builds occasionally miss onBuffer(false). If time is
             // advancing, playback is active, so clear stale buffering UI.
             setIsBuffering(false);
+            if (resumeStallWatchdogRef.current) {
+                clearTimeout(resumeStallWatchdogRef.current);
+                resumeStallWatchdogRef.current = null;
+            }
             if (pausedSeekBufferTimeoutRef.current) {
                 clearTimeout(pausedSeekBufferTimeoutRef.current);
                 pausedSeekBufferTimeoutRef.current = null;
@@ -1876,17 +1931,17 @@ export default function PlayerScreen() {
         // continues without requiring a manual Retry tap.
         setErrorMsg((prev) => prev ? '' : prev);
 
-        // TV FIX: throttle React state updates to at most once per TV_PROGRESS_THROTTLE_MS.
-        // On TV the JS thread is slower and React reconcile + layout on every VLC progress
-        // tick (4â€“8Ã—/sec) causes the UI to become unresponsive during long playback sessions.
-        // Mobile always updates every tick for a smooth scrubber.
+        // Throttle React state updates: 500ms on TV, 250ms on Mobile.
+        // VLC emits progress events 4-8x per second. Throttling prevents massive
+        // JS thread re-render storms while keeping scrubber animation smooth.
         //
         // DRAG FIX: if the user is actively dragging the timeline, do NOT overwrite
-        // currentTime with VLC's reported position â€” this causes the scrubber dot to
+        // currentTime with VLC's reported position — this causes the scrubber dot to
         // snap back to the real playback position mid-drag.
         const nowMs = Date.now();
         if (!isDraggingTimelineRef.current) {
-            const shouldUpdate = !Platform.isTV || (nowMs - lastProgressUpdateMsRef.current >= TV_PROGRESS_THROTTLE_MS);
+            const throttleMs = Platform.isTV ? TV_PROGRESS_THROTTLE_MS : MOBILE_PROGRESS_THROTTLE_MS;
+            const shouldUpdate = nowMs - lastProgressUpdateMsRef.current >= throttleMs;
             if (shouldUpdate) {
                 lastProgressUpdateMsRef.current = nowMs;
                 setCurrentTime(ct);
@@ -1938,7 +1993,9 @@ export default function PlayerScreen() {
         // Once the overlay is dismissed, just relay the real buffering state
         // for mid-play rebuffer spinners (semi-transparent, not full overlay).
         if (overlayDismissedRef.current) {
-            setIsBuffering(buffering);
+            if (!resumeStallWatchdogRef.current) {
+                setIsBuffering(buffering);
+            }
             return;
         }
 
@@ -2008,6 +2065,10 @@ export default function PlayerScreen() {
     // seekBy() always compounds from 0 after a retry, not from the old position.
     const retryPlayback = useCallback(() => {
         cancelErrorDebounce();
+        if (resumeStallWatchdogRef.current) {
+            clearTimeout(resumeStallWatchdogRef.current);
+            resumeStallWatchdogRef.current = null;
+        }
         autoRetryCountRef.current = 0; // manual retry resets auto-retry budget
 
         // Proactively verify/restart gateway if it's down
@@ -2047,10 +2108,71 @@ export default function PlayerScreen() {
 
     // --- Playback controls -----------------------------------------------------
 
+    const handleResumeStall = useCallback((forceFullRemount = false) => {
+        console.log(`[PlayerScreen] Resume stall detected (forceRemount=${forceFullRemount}), recovering playback...`);
+        setIsBuffering(true);
+
+        if (isLocalGatewayStreamUrl(safeUrl)) {
+            resumeGatewaySession(safeUrl).catch(() => {});
+        }
+
+        const dur = vlcDurationRef.current;
+        const pos = seekPositionRef.current;
+
+        if (!forceFullRemount && dur > 0 && pos >= 0) {
+            // Step 1: Soft seek nudge forces libVLC to open a fresh HTTP Range request socket without remounting surface
+            seekSeqRef.current += 1;
+            const ratio = clamp(pos / dur + (seekSeqRef.current * 1e-8), 0, 1);
+            setVlcSeek(ratio);
+
+            // Give the soft seek nudge 3 seconds; if still stalled, perform Step 2: clean remount
+            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
+            resumeStallWatchdogRef.current = setTimeout(() => {
+                resumeStallWatchdogRef.current = null;
+                if (Date.now() - resumeWatchdogStartTimeRef.current > 2500) {
+                    handleResumeStall(true);
+                }
+            }, 3000);
+        } else {
+            // Step 2: Clean remount of VLC instance at exact current position
+            if (resumeStallWatchdogRef.current) {
+                clearTimeout(resumeStallWatchdogRef.current);
+                resumeStallWatchdogRef.current = null;
+            }
+            savedPositionRef.current = pos;
+            initialSeekDoneRef.current = false;
+            setIsGatewayError(false);
+            setErrorMsg('');
+            setIsBuffering(true);
+            setIsPlaying(true);
+            setRetryKey((k) => k + 1);
+        }
+    }, [safeUrl]);
+
+    const startResumeStallWatchdog = useCallback(() => {
+        if (resumeStallWatchdogRef.current) {
+            clearTimeout(resumeStallWatchdogRef.current);
+        }
+        resumeWatchdogStartTimeRef.current = Date.now();
+        const recordedProgressTime = lastProgressTimeRef.current;
+
+        resumeStallWatchdogRef.current = setTimeout(() => {
+            resumeStallWatchdogRef.current = null;
+            // If currentTime has not advanced since resuming, stream is stuck
+            if (lastProgressTimeRef.current <= recordedProgressTime + 0.05) {
+                handleResumeStall(false);
+            }
+        }, 2800);
+    }, [handleResumeStall]);
+
     const togglePlayPause = useCallback(() => {
         setIsPlaying((s) => {
             const next = !s;
             if (!next) {
+                if (resumeStallWatchdogRef.current) {
+                    clearTimeout(resumeStallWatchdogRef.current);
+                    resumeStallWatchdogRef.current = null;
+                }
                 const pos = seekPositionRef.current;
                 const dur = vlcDurationRef.current;
                 if (routeId && pos > 5) {
@@ -2072,11 +2194,14 @@ export default function PlayerScreen() {
                         });
                     }
                 }
+            } else {
+                setIsBuffering(true);
+                startResumeStallWatchdog();
             }
             return next;
         });
         setIsControlsVisible(true);
-    }, [routeId, safeUrl, title, poster, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries]);
+    }, [routeId, safeUrl, title, poster, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries, startResumeStallWatchdog]);
 
     const startBoost = useCallback(() => {
         if (boostTimerRef.current) return;
@@ -2310,6 +2435,10 @@ export default function PlayerScreen() {
 
         setIsPlaying(false);
         cancelErrorDebounce();
+        if (resumeStallWatchdogRef.current) {
+            clearTimeout(resumeStallWatchdogRef.current);
+            resumeStallWatchdogRef.current = null;
+        }
         destroyGatewaySession(safeUrl);
 
         // Animate exit to black, lock back to portrait, and go back
@@ -2527,28 +2656,19 @@ export default function PlayerScreen() {
             isDraggingRef.current = true;
             const newValue = clamp(dragStartValueRef.current + (-g.dy / 340), 0, 1);
             if (activeControlRef.current === 'brightness') {
-                if (!brightnessPermissionGranted && !brightnessPermissionAsked) {
-                    setBrightnessPermissionAsked(true);
-                    requestBrightnessPermission().then((r) => {
-                        setBrightnessPermissionGranted(r.granted);
-                        if (!r.granted) { setIndicator({ type: 'brightness-denied', value: 0 }); clearIndicatorLater(); }
-                    }).catch(() => { setIndicator({ type: 'brightness-denied', value: 0 }); clearIndicatorLater(); });
-                } else if (brightnessPermissionGranted) {
-                    currentBrightnessRef.current = newValue;
-                    Brightness.setBrightnessAsync(newValue).catch(() => {});
-                    setIndicator({ type: 'brightness', value: newValue });
-                } else {
-                    setIndicator({ type: 'brightness-denied', value: 0 });
-                }
+                currentBrightnessRef.current = newValue;
+                Brightness.setBrightnessAsync(newValue).catch(() => {});
+                setIndicator({ type: 'brightness', value: newValue });
             } else {
                 currentVolumeRef.current = newValue;
                 setVolumeState(newValue);
+                setSystemVolume(newValue, false).catch(() => {});
                 setIndicator({ type: 'volume', value: newValue });
             }
         },
         onPanResponderRelease: () => { if (isDraggingRef.current) clearIndicatorLater(); },
         onPanResponderTerminate: () => { clearIndicatorLater(); },
-    }), [brightnessPermissionGranted, brightnessPermissionAsked, clearIndicatorLater]);
+    }), [clearIndicatorLater]);
 
     // --- Timeline touch handlers (raw responder, no PanResponder) ---------------
     // Using the raw responder system (not PanResponder) avoids the nested-
@@ -2863,8 +2983,8 @@ export default function PlayerScreen() {
                         }}
                         style={styles.video}
                         paused={!isPlaying}
-                        volume={Math.round(clamp(volume, 0, 1) * 200)}
-                        muted={muted || isMutedSeeking}
+                        volume={100}
+                        muted={muted || isMutedSeeking || volume <= 0.001}
                         seek={vlcSeek}
                         rate={SPEED_OPTIONS[speedIndex]}
                         textTrack={selectedTextTrack}

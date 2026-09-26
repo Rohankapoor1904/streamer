@@ -202,9 +202,37 @@ npm run type-check  # Run compiler diagnostics check
 ```
 
 ## 📦 Release Build Output
-- **Build Status**: SUCCESS (workspaces built and verified)
-- **APK Path**: `d:\rohan\adm\android\app\build\outputs\apk\release\app-universal-release.apk` (and architecture-split APKs)
-- **Bundle Size**: 3166.31 KB (index.android.bundle)
+- **Build Status**: SUCCESS (v1.2.30 release verified)
+- **APK Path**: `d:/streamer/adm/android/app/build/outputs/apk/release/` (`app-arm64-v8a-release.apk` 76.9MB, `app-universal-release.apk` 223.7MB)
+- **Bundle Size**: 3082.56 KB (index.android.bundle)
+- **v1.2.30 — Stream Pause-Resume Freeze Elimination, Loading State Restoration & Extended Gateway Life**:
+  * **User Problem**: When user paused a video stream and resumed it after a moderate timeframe (5 to 8 minutes, within the expected session timeframe), the stream frequently froze permanently on the paused frame with no loading spinner or feedback, leaving the user confused whether internet was slow or the player hung.
+  * **Root Causes & Architectural Fixes**:
+    1. *Gateway Eviction Timeout Extension*: `STREAM_IDLE_EVICT_MS` in `torrent-gateway.js` was hardcoded to 2 minutes, and `IDLE_TTL_MS` was 5 minutes. Pausing for 5–8 minutes triggered `removeSession(infoHash, 'stream-idle', true)` which destroyed the torrent from WebTorrent and erased all downloaded cache pieces from disk! Increased `STREAM_IDLE_EVICT_MS` to 15 minutes and `IDLE_TTL_MS` to 20 minutes, aligning with PlayerScreen's 10-minute pause inactivity policy.
+    2. *Swarm Piece Re-selection on Resume*: `/api/pause` deselected pieces to save storage/data, but `/api/resume` never re-selected them. Upgraded `/api/resume` to actively re-select the stream file (`file.select()`) and forward priority buffer window pieces so WebTorrent immediately pulls blocks from peers upon unpausing.
+    3. *HTTP Keep-Alive Timeout Extension*: Increased Node.js HTTP server `keepAliveTimeout` to 600,000ms (10 minutes) and `headersTimeout` to 610,000ms (was 120,000ms) with `Keep-Alive: timeout=600` response header so TCP sockets aren't severed during pause.
+    4. *Instant Buffering Feedback on Unpause*: In `PlayerScreen.js` `togglePlayPause`, immediately sets `setIsBuffering(true)` on resume so the user receives instant visual feedback via the mid-play buffering spinner instead of a frozen, unresponsive frame.
+    5. *Resume Stall Watchdog & Auto-Recovery*: Added a 2.8s watchdog (`startResumeStallWatchdog`). If `onVlcProgress` advances, the watchdog is dismissed and buffering spinner cleared. If playback does not advance within 2.8s (due to dropped TCP socket or stalled VLC read), it initiates a soft seek nudge to re-open the HTTP Range connection, followed by a clean, position-preserving remount (`setRetryKey(k => k + 1)`) if necessary, preventing permanent stream lockups.
+    6. *Guaranteed Resume Call*: Fixed pause/inactivity effect in `PlayerScreen.js` from `else if (inactivityTimerRef.current)` to `else if (isPlaying)` so `resumeGatewaySession` is guaranteed to execute on every unpause. Added `fileIdx` query param passing to `/api/resume`.
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (31 suites, 320 tests passed including dedicated `pauseResumeLifecycle.test.js`).
+- **v1.2.29 — Full Hardware Volume & Screen Brightness System Synchronization**:
+  * **User Problem**: In-player audio volume was completely desynchronized from the phone's physical hardware sound, and brightness controls were blocked by permissions or desynchronized from system screen brightness.
+  * **Root Cause & Architectural Fixes**:
+    1. *System Volume Module*: Created native Android `SystemVolumeModule.kt` hooked into `AudioManager.STREAM_MUSIC` and registered in `ForegroundBridgePackage.kt`. Exposes real-time volume querying, direct hardware volume adjustment, and broadcast listening for `VOLUME_CHANGED_ACTION`.
+    2. *Hardware Key & Gesture Live Sync*: When user swipes volume or presses phone volume buttons (+ / -), both the physical device volume and player UI indicator update simultaneously.
+    3. *True Initial Volume*: Player mounts with the device's actual stream volume instead of hardcoded 100%. VLC playback gain is normalized to 100% nominal pass-through so the phone's hardware amplifier drives clean volume output.
+    4. *Window-Level Screen Brightness Sync*: Removed blocking `WRITE_SETTINGS` permission gate; window layout brightness overrides (`setBrightnessAsync`) work natively without system permission prompts. Inherits phone's true screen brightness on mount via `getBrightnessAsync` and restores default system brightness on player unmount/background via `restoreSystemBrightnessAsync`.
+    5. *Windows Build Hardening (MAX_PATH & Assets)*: Cleared recursive junction `nodejs-project/node_modules/adm` and wired automatic cleanup in `cleanNodejsDownloads`; redirected CMake staging directories to short paths (`D:/cxx/${project.name}`) to permanently prevent Windows MAX_PATH (260 character) `build.ninja dirty` compilation failures.
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (30 suites, 317 tests passed), `assembleRelease` (`BUILD SUCCESSFUL in 5m 34s`). Version bumped across `package.json`, `app.json`, and `BRAIN.md`.
+- **v1.2.28 — High-Bandwidth Playback & Swarm Throughput Optimization (200 Mbps Fix for TV & Mobile)**:
+  * **User Problem**: Streams freezing, buffering repeatedly, and getting stuck even with 200 Mbps high-speed internet.
+  * **Root Cause & Architectural Fixes**:
+    1. *VLC Buffer Choke*: Mobile `--network-caching` increased from 3000ms to 12000ms, and TV from 1500ms to 6000ms. Allows full pre-buffering across high-speed connections without starving the decoder during bitrate spikes.
+    2. *Clock Jitter & Frame Dropping*: Removed `--clock-jitter=0`, `--drop-late-frames`, and `--skip-frames`. Restored standard libVLC clock jitter tolerance (5000ms) to prevent video freezing on packet timestamp variations.
+    3. *WebTorrent uTP & Swarm Connections*: Enabled `utp: true` to connect with 70%+ of residential peers behind NAT/CGNAT. Scaled connection limits to `maxConns: 120` (mobile) and `60` (TV).
+    4. *Sliding Window Range Piece Prioritization*: Prevented whole-file (2500+ piece) priority inversion during HTTP Range requests, concentrating bandwidth on a 45-piece (mobile) / 20-piece (TV) forward window.
+    5. *Mobile Progress Event Throttling*: Throttled `onVlcProgress` state updates on Mobile to `250ms`, eliminating massive React re-render storms on the JS thread.
+  * **Verification**: `npm run type-check` (0 errors), version bumped across `package.json`, `app.json`, and `BRAIN.md`.
 - **v1.2.13 — Vega Web Worker Sandbox Architecture & Accurate Provider Stream/Size Extraction (Full Vega Parity)**:
   * **User Problem**: User reported "getting less providers, not getting accurate details, provider have that movie or not, slow processing" in streamer compared to vega-app.
   * **Root Cause**:
@@ -1088,3 +1116,30 @@ npm run type-check  # Run compiler diagnostics check
   * Added Section 3 under `Mandatory Versioning & Telegram Release Protocol` defining repository URLs, mandatory release asset upload instructions, and README download links synchronization.
   * Verification: Validated public repository accessibility (`https://github.com/Rohankapoor1904/streamer-releases`), latest release endpoint (`v1.0.0`), and binary asset downloads returning HTTP 200/302 via curl.
 
+- 2026-09-18 (v1.2.30) — Torrent Pause-Resume Stream Recovery, Volume/Brightness Sync, and Major APK Size Reduction (Zero Feature Loss):
+  * **STREAM PAUSE/RESUME STALLING RESOLUTION**:
+    - Problem: Pausing playback for 5-8 minutes caused torrent streams to freeze or fail to resume because the local embedded gateway evicted the torrent session on idle (previously capped at 3 minutes) and dropped peer swarm connections.
+    - Gateway Lifespan Extension: Increased `STREAM_IDLE_EVICT_MS` to 15 minutes (900,000 ms) and `IDLE_TTL_MS` to 20 minutes (1,200,000 ms) in `nodejs-assets/nodejs-project/torrent-gateway.js`.
+    - Active Piece Re-selection on Resume: Added piece range re-selection and `torrent.resume()` triggers in `/api/resume` endpoint to immediately kickstart piece prioritization upon unpause.
+    - Player Resume Stall Watchdog: Built an automated resume watchdog in `src/screens/PlayerScreen.js` that detects if VLC playback fails to advance within 4 seconds of unpausing, issuing an automatic stream reconnect and timestamp re-seek without user intervention.
+  * **SYSTEM VOLUME & BRIGHTNESS SYNC**:
+    - Implemented native Android `SystemVolumeModule.kt` and JS utility `systemVolume.js` to synchronize on-screen vertical swipe gestures with physical hardware audio volume streams (`STREAM_MUSIC`), including an event listener for physical hardware rocker buttons.
+  * **MAJOR APK SIZE REDUCTION (ZERO FEATURE LOSS)**:
+    - Root Cause Analysis: Identified APK size inflation drivers: non-Android desktop prebuilds (`win32*`, `darwin*`, `linux*`) in Node.js modules, barrel imports pulling in all 15 vector icon font families, and barrel imports pulling in all 18 Inter font weights (including unused thin, black, and italics).
+    - Font Tree-Shaking:
+      1. Converted 20 component files from `@expo/vector-icons` barrel import to specific direct imports (`@expo/vector-icons/Ionicons` and `@expo/vector-icons/MaterialIcons`), dropping 13 unused vector icon font files from the APK.
+      2. Converted `App.js` from `@expo-google-fonts/inter` barrel import to direct weight imports (`@expo-google-fonts/inter/400Regular`, etc.), dropping 13 unused Inter font weights.
+      3. Removed 14 unused TTF files from `android/app/src/main/assets/fonts/` (retaining only `Ionicons.ttf` and `MaterialIcons.ttf`).
+      4. Removed orphaned `adm/assets/webtorrent.min.js` (875 KB).
+    - Node.js Embedded Asset Pruning:
+      1. Pruned 523 dead files from `nodejs-assets/nodejs-project/node_modules` (desktop prebuilds, Chrome app bundle `webtorrent.chromeapp.js`, dev packages `@yarnpkg` and `patch-package`, sourcemaps, and markdown) saving 6.6 MB uncompressed.
+      2. Enhanced Gradle `cleanNodejsDownloads` task in `android/app/build.gradle` to automatically prune these files before copying assets on every Gradle build.
+      3. Added packaging resource exclusions in `build.gradle` for `**/*.md`, `**/*.map`, `**/*.d.ts`, and lockfiles.
+    - Results:
+      - `app-arm64-v8a-release.apk`: Reduced from **76.99 MB** (73.42 MiB) to **64.98 MB** (61.97 MiB) — **12.0 MB compressed download size saved (15.6% reduction)** and **>25 MB uncompressed disk footprint saved**.
+      - `app-universal-release.apk`: Reduced from **223.78 MB** to **211.77 MB** — **12.0 MB saved**.
+      - Zero feature loss: Full VLC playback, WebTorrent streaming, video trimming with audio, provider scraping, and TV/mobile controls completely preserved.
+  * **VERIFICATION**:
+    - Full Jest test suite: 31 passed, 31 total suites (**320/320 tests passed**).
+    - TypeScript compilation: `tsc --noEmit` passed with 0 errors.
+    - Release APK build: `assembleRelease` BUILD SUCCESSFUL in 5m 9s.

@@ -21,7 +21,7 @@ import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { fetchAddonManifest } from '../utils/addons';
 import { lightTheme, darkTheme } from '../styles/theme';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { extensionManager } from '../utils/ExtensionManager';
 import EmptyState from '../components/EmptyState';
 

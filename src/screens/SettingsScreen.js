@@ -5,7 +5,7 @@ import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import ErrorLogsModal from '../components/ErrorLogsModal';
 import { clearContinueList } from '../utils/continueWatching';
 import * as FileSystem from 'expo-file-system/legacy';

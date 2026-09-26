@@ -8,7 +8,12 @@ import ErrorBoundary from './src/components/ErrorBoundary';
 import WafWebViewDialog from './src/components/WafWebViewDialog';
 import ProviderSandboxHost from './src/components/ProviderSandboxHost';
 import { markGatewayReady, startGatewayHealthPolling, verifyAndRestartPolling, stopGatewayHealthPolling } from './src/utils/GatewayReady';
-import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold } from '@expo-google-fonts/inter';
+import { useFonts } from 'expo-font';
+import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
+import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
+import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
+import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
+import { Inter_800ExtraBold } from '@expo-google-fonts/inter/800ExtraBold';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const EMBEDDED_GATEWAY_HOST = '127.0.0.1:3045';
@@ -22,8 +27,6 @@ export default function App() {
     Ionicons: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/Ionicons.ttf'),
     material: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialIcons.ttf'),
     MaterialIcons: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialIcons.ttf'),
-    'material-community': require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
-    MaterialCommunityIcons: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
     'Inter-Regular': Inter_400Regular,
     'Inter-Medium': Inter_500Medium,
     'Inter-SemiBold': Inter_600SemiBold,

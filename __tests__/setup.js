@@ -92,7 +92,10 @@ jest.mock('expo-linear-gradient', () => ({
 
 jest.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
+  MaterialIcons: 'MaterialIcons',
 }));
+jest.mock('@expo/vector-icons/Ionicons', () => 'Ionicons');
+jest.mock('@expo/vector-icons/MaterialIcons', () => 'MaterialIcons');
 
 jest.mock('expo-av', () => ({
   Audio: {

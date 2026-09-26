@@ -43,6 +43,25 @@ allprojects {
       }
     }
   }
+
+  // Keep C++/CMake build directories short to prevent hitting Windows MAX_PATH (260 char) limit
+  afterEvaluate { project ->
+    if (project.plugins.hasPlugin("com.android.library") || project.plugins.hasPlugin("com.android.application")) {
+      def androidExt = project.extensions.findByName("android")
+      if (androidExt != null) {
+        try {
+          def cmake = androidExt.externalNativeBuild?.cmake
+          if (cmake != null && cmake.path != null) {
+            def shortCxxDir = new File("D:/cxx/${project.name}")
+            cmake.buildStagingDirectory = shortCxxDir
+            println "[cxx-short-path] ${project.name}: redirected buildStagingDirectory to ${shortCxxDir}"
+          }
+        } catch (Exception e) {
+          // ignore if cmake is not configured
+        }
+      }
+    }
+  }
 }
 
 ext {

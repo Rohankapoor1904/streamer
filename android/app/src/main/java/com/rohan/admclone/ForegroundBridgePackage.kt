@@ -11,7 +11,8 @@ class ForegroundBridgePackage : ReactPackage {
       ForegroundBridgeModule(reactContext),
       VideoTrimmerModule(reactContext),
       AppStorageModule(reactContext),
-      FFmpegTrimmerModule(reactContext)
+      FFmpegTrimmerModule(reactContext),
+      SystemVolumeModule(reactContext)
     )
   }
 

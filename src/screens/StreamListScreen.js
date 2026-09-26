@@ -15,7 +15,7 @@ import {
 import { FlashList } from '@shopify/flash-list';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon, isStreamCapableAddon } from '../utils/addons';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';

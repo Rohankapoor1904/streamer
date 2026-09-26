@@ -4,7 +4,7 @@ import { isGatewayReady, waitForGatewayReady, markGatewayReady, startGatewayHeal
 import AnimatedCard from './AnimatedCard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 

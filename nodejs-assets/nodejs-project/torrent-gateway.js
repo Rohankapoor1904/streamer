@@ -22,13 +22,13 @@ const DEFAULT_TRACKERS = [
 ];
 
 const READY_TIMEOUT_MS = Number(process.env.TORRENT_READY_TIMEOUT_MS || 180000);
-// Keep sessions alive at most 5 minutes after last access so torrent pieces
-// in the cache directory are freed promptly instead of sitting for 30 minutes.
-const IDLE_TTL_MS = Number(process.env.INACTIVE_TORRENT_TTL_MS || 5 * 60 * 1000);
+// Keep sessions alive at most 20 minutes after last access so torrent pieces
+// in the cache directory stay preserved during user pauses instead of wiping out.
+const IDLE_TTL_MS = Number(process.env.INACTIVE_TORRENT_TTL_MS || 20 * 60 * 1000);
 const REAPER_INTERVAL_MS = Number(process.env.REAPER_INTERVAL_MS || 60 * 1000);
-// When ALL streams for a session end, evict it after this grace period so
-// the user can seek/reconnect without re-downloading metadata.
-const STREAM_IDLE_EVICT_MS = Number(process.env.STREAM_IDLE_EVICT_MS || 2 * 60 * 1000);
+// When ALL streams for a session end or pause, allow 15 minutes of grace period
+// before eviction so resuming after 5-10 minutes is completely smooth.
+const STREAM_IDLE_EVICT_MS = Number(process.env.STREAM_IDLE_EVICT_MS || 15 * 60 * 1000);
 
 let client = null;
 let server = null;
@@ -312,11 +312,11 @@ const getOrCreateSession = async (infoHash, trackers) => {
   if (!client) {
     log('[Gateway] Client was null during session creation, re-initializing client');
       client = new WebTorrent({
-        // Optimize memory footprint to prevent process heap exhaustion.
-        maxConns: IS_TV_DEVICE ? 25 : 55,
+        // Scale connections for mobile vs TV while preventing OOM.
+        maxConns: IS_TV_DEVICE ? 60 : 120,
         dht: true,
         tracker: true,
-        utp: false,
+        utp: true,
         lsd: false,
       });
     client.on('error', (error) => {
@@ -333,10 +333,10 @@ const getOrCreateSession = async (infoHash, trackers) => {
         path: DOWNLOADS_DIR,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
         strategy: 'sequential',
-        maxConns: IS_TV_DEVICE ? 20 : 45,
-        maxWebConns: IS_TV_DEVICE ? 2 : 6,
+        maxConns: IS_TV_DEVICE ? 45 : 100,
+        maxWebConns: IS_TV_DEVICE ? 4 : 12,
         destroyStoreOnDestroy: true,
-        storeCacheSlots: 8
+        storeCacheSlots: IS_TV_DEVICE ? 16 : 32,
       });
       torrent.on('error', (err) => {
         log(`[Gateway] torrent ${infoHash} error: ${(err && err.message) || err}`);
@@ -432,6 +432,9 @@ const streamFile = async (req, res, session, fileIdx) => {
   touchSession(session);
   session.totalRequests += 1;
   session.activeStreams += 1;
+  session.lastFile = file;
+  session.lastFileIdx = fileIdx;
+  session.isPaused = false;
 
   // Cancel any pending eviction timer: a new stream has started for this session
   if (session._evictTimer) {
@@ -445,7 +448,7 @@ const streamFile = async (req, res, session, fileIdx) => {
     'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
     'X-Accel-Buffering': 'no',
     'Connection': 'keep-alive',
-    'Keep-Alive': 'timeout=120',
+    'Keep-Alive': 'timeout=600',
   });
 
   const total = Number(file.length || 0);
@@ -482,7 +485,11 @@ const streamFile = async (req, res, session, fileIdx) => {
   try { session.torrent.critical(firstPiece, firstPiece + numCritical); } catch (_) { }
   if (pieceLength && range) {
     const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
-    try { session.torrent.select(firstPiece, rangeEndPiece, true); } catch (_) { }
+    // Prioritize a forward sliding window (up to 45 pieces ~90MB) rather than the
+    // entire file. This prevents scattering downloads across 2000+ pieces and ensures
+    // consecutive playback buffer pieces arrive in immediate sequence.
+    const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 20 : 45));
+    try { session.torrent.select(firstPiece, forwardWindow, true); } catch (_) { }
   }
 
   // Send HTTP response headers IMMEDIATELY so the media player (VLC, etc.) does
@@ -903,6 +910,8 @@ const requestHandler = async (req, res) => {
     if (infoHash) {
       const session = sessions.get(infoHash);
       if (session && session.torrent) {
+        session.isPaused = true;
+        touchSession(session);
         try {
           if (session.torrent.files && Array.isArray(session.torrent.files)) {
             session.torrent.files.forEach((f) => {
@@ -927,10 +936,43 @@ const requestHandler = async (req, res) => {
     if (infoHash) {
       const session = sessions.get(infoHash);
       if (session) {
+        session.isPaused = false;
         touchSession(session);
-        log(`[Gateway] resumed session for ${infoHash}`);
+        if (session._evictTimer) {
+          clearTimeout(session._evictTimer);
+          session._evictTimer = null;
+        }
+
+        // Re-select stream file and forward priority pieces so WebTorrent resumes pulling blocks from peers
+        try {
+          if (session.torrent && session.torrent.ready) {
+            const reqFileIdx = urlObj.searchParams.get('fileIdx') || session.lastFileIdx;
+            const file = chooseStreamFile(session.torrent, reqFileIdx) || session.lastFile;
+            if (file) {
+              if (typeof file.select === 'function') file.select();
+              const pieceLength = session.torrent.pieceLength;
+              if (pieceLength && file.length > 0) {
+                const startPiece = Math.floor(file.offset / pieceLength);
+                const endPiece = Math.ceil((file.offset + file.length) / pieceLength) - 1;
+                // Forward buffer window (up to 50 pieces ~100MB on mobile, 25 pieces on TV)
+                const forwardWindow = Math.min(endPiece, startPiece + (IS_TV_DEVICE ? 25 : 50));
+                if (startPiece <= forwardWindow) {
+                  session.torrent.select(startPiece, forwardWindow, true);
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        log(`[Gateway] resumed session for ${infoHash} (pieces re-selected)`);
+        sendJson(res, 200, { ok: true, resumed: true, sessionActive: true });
+      } else {
+        // Session was not in memory (e.g. past 20m inactivity). If trackers are provided, re-warm in background.
+        const trackers = parseTrackers(urlObj);
+        if (trackers && trackers.length > 0) {
+          getOrCreateSession(infoHash, trackers).catch(() => {});
+        }
+        sendJson(res, 200, { ok: true, resumed: true, sessionActive: false });
       }
-      sendJson(res, 200, { ok: true, resumed: true, sessionActive: Boolean(session) });
     } else {
       sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
     }
@@ -978,11 +1020,11 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
       });
 
       client = new WebTorrent({
-        // Optimize memory footprint to prevent process heap exhaustion.
-        maxConns: IS_TV_DEVICE ? 25 : 55,
+        // Scale connections for mobile vs TV while preventing OOM.
+        maxConns: IS_TV_DEVICE ? 60 : 120,
         dht: true,
         tracker: true,
-        utp: false,
+        utp: true,
         lsd: false,
       });
 
@@ -997,8 +1039,8 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
       });
     });
 
-    server.keepAliveTimeout = 120000;
-    server.headersTimeout = 120000;
+    server.keepAliveTimeout = 600000;
+    server.headersTimeout = 610000;
     server.requestTimeout = 0;
 
     // Make sure serverHost allows connections from localhost/device network natively
