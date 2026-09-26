@@ -30,6 +30,11 @@ import EmptyState from '../components/EmptyState';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const COLUMN_WIDTH = (SCREEN_WIDTH - 48) / 3;
 
+// Enable LayoutAnimation on Android
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
 const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
   const [imgError, setImgError] = useState(false);
   const rawUri = item.poster || item.background || null;
@@ -131,11 +136,6 @@ export default function LibraryScreen() {
   const [likedFilter, setLikedFilter] = useState('all'); // 'all', 'movie', 'series'
   const [downloadFilter, setDownloadFilter] = useState('all'); // 'all', 'video', 'clip'
   const [isSearchFocused, setIsSearchFocused] = useState(false);
-
-  // Enable LayoutAnimation on Android
-  if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-    UIManager.setLayoutAnimationEnabledExperimental(true);
-  }
 
   const switchSegment = useCallback((seg) => {
     if (seg === activeSegment) return;
@@ -732,10 +732,16 @@ const styles = StyleSheet.create({
     marginHorizontal: 4,
     position: 'relative',
     borderWidth: 1,
-    elevation: 4,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.18,
-    shadowRadius: 5,
+    ...Platform.select({
+      ios: {
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.18,
+        shadowRadius: 5,
+      },
+      android: {
+        elevation: 0,
+      },
+    }),
   },
   poster: { flex: 1, backgroundColor: '#07090E' },
   posterSkeleton: {},
@@ -796,10 +802,16 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 16,
     marginBottom: 12,
-    elevation: 4,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 8,
+    ...Platform.select({
+      ios: {
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.12,
+        shadowRadius: 8,
+      },
+      android: {
+        elevation: 0,
+      },
+    }),
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },
   iconWrap: {

@@ -38,6 +38,8 @@ describe('ContinueWatching Service Unit Tests', () => {
         title: 'Inception',
         position: 1850,
         duration: 8880,
+        targetProvider: 'vegamovies',
+        headers: { Referer: 'https://hubcloud.com' },
       });
 
       const list = await getContinueList();
@@ -46,6 +48,8 @@ describe('ContinueWatching Service Unit Tests', () => {
       expect(list[0].title).toBe('Inception');
       expect(list[0].position).toBe(1850);
       expect(list[0].duration).toBe(8880);
+      expect(list[0].targetProvider).toBe('vegamovies');
+      expect(list[0].headers).toEqual({ Referer: 'https://hubcloud.com' });
 
       const matchedById = await getSavedProgress({ id: 'tt1375666' });
       expect(matchedById).toBeTruthy();
@@ -104,7 +108,6 @@ describe('ContinueWatching Service Unit Tests', () => {
     });
 
     it('sanitizes legacy movie entries on load by removing episode/season and colons from id', async () => {
-      // Simulate legacy corrupted storage entry
       const legacyItems = [
         {
           id: 'tt1375666:1:1',
@@ -129,7 +132,7 @@ describe('ContinueWatching Service Unit Tests', () => {
   });
 
   describe('saveContinuePosition & getSavedProgress for TV Series Episodes', () => {
-    it('saves distinct positions for different episodes of the same series without overwriting', async () => {
+    it('shows ONLY ONE tile per series where user left off when multiple episodes are watched', async () => {
       // User watches S1E1
       await saveContinuePosition({
         id: 'tt0903747',
@@ -141,6 +144,7 @@ describe('ContinueWatching Service Unit Tests', () => {
         mediaType: 'series',
         position: 600,
         duration: 3400,
+        targetProvider: 'vegamovies',
       });
 
       // User watches S1E2
@@ -148,28 +152,104 @@ describe('ContinueWatching Service Unit Tests', () => {
         id: 'tt0903747',
         url: 'http://stream.example.com/s1e2.mp4',
         title: 'Breaking Bad',
-        mediaTitle: 'Breaking Bad - Cat\'s in the Bag...',
+        mediaTitle: "Breaking Bad - Cat's in the Bag...",
         season: 1,
         episode: 2,
         mediaType: 'series',
         position: 1540,
         duration: 2880,
+        targetProvider: 'vegamovies',
+      });
+
+      // User watches S1E3
+      await saveContinuePosition({
+        id: 'tt0903747',
+        url: 'http://stream.example.com/s1e3.mp4',
+        title: 'Breaking Bad',
+        mediaTitle: "Breaking Bad - ...And the Bag's in the River",
+        season: 1,
+        episode: 3,
+        mediaType: 'series',
+        position: 720,
+        duration: 2900,
+        targetProvider: 'vegamovies',
       });
 
       const list = await getContinueList();
-      expect(list.length).toBe(2);
+      // MUST only have 1 single tile for the series!
+      expect(list.length).toBe(1);
+      expect(list[0].id).toBe('tt0903747:1:3');
+      expect(list[0].season).toBe(1);
+      expect(list[0].episode).toBe(3);
+      expect(list[0].position).toBe(720);
+      expect(list[0].targetProvider).toBe('vegamovies');
 
-      // Verify S1E2 is saved with its own progress
+      // Verify progress for each episode is preserved and retrievable
+      const ep3 = await getSavedProgress({ id: 'tt0903747', season: 1, episode: 3 });
+      expect(ep3).toBeTruthy();
+      expect(ep3.position).toBe(720);
+
       const ep2 = await getSavedProgress({ id: 'tt0903747', season: 1, episode: 2 });
       expect(ep2).toBeTruthy();
-      expect(ep2.id).toBe('tt0903747:1:2');
       expect(ep2.position).toBe(1540);
 
-      // Verify S1E1 progress was preserved and not overwritten
       const ep1 = await getSavedProgress({ id: 'tt0903747', season: 1, episode: 1 });
       expect(ep1).toBeTruthy();
-      expect(ep1.id).toBe('tt0903747:1:1');
       expect(ep1.position).toBe(600);
+
+      // Verify unwatched next episode (S1E4) strictly returns null and does NOT inherit another episode's progress
+      const ep4 = await getSavedProgress({ id: 'tt0903747', season: 1, episode: 4 });
+      expect(ep4).toBeNull();
+
+      const ep4ByTitle = await getSavedProgress({ title: 'Breaking Bad', season: 1, episode: 4 });
+      expect(ep4ByTitle).toBeNull();
+
+      const ep4ByUrl = await getSavedProgress({ url: 'http://stream.example.com/s1e1.mp4', season: 1, episode: 4 });
+      expect(ep4ByUrl).toBeNull();
+    });
+
+    it('collapses legacy multiple-episode tiles for the same series into a single tile on load', async () => {
+      const legacyItems = [
+        {
+          id: 'tt0903747:1:3',
+          seriesId: 'tt0903747',
+          title: 'Breaking Bad',
+          mediaTitle: 'Breaking Bad',
+          season: 1,
+          episode: 3,
+          position: 1000,
+          duration: 3000,
+          updatedAt: 3000,
+        },
+        {
+          id: 'tt0903747:1:2',
+          seriesId: 'tt0903747',
+          title: 'Breaking Bad',
+          mediaTitle: 'Breaking Bad',
+          season: 1,
+          episode: 2,
+          position: 1500,
+          duration: 3000,
+          updatedAt: 2000,
+        },
+        {
+          id: 'tt0903747:1:1',
+          seriesId: 'tt0903747',
+          title: 'Breaking Bad',
+          mediaTitle: 'Breaking Bad',
+          season: 1,
+          episode: 1,
+          position: 2500,
+          duration: 3000,
+          updatedAt: 1000,
+        },
+      ];
+      await AsyncStorage.setItem('@adm_continue_watching_v1', JSON.stringify(legacyItems));
+
+      const list = await getContinueList();
+      expect(list.length).toBe(1);
+      expect(list[0].episode).toBe(3);
+      expect(list[0].position).toBe(1000);
     });
 
     it('updates existing episode progress when replayed without creating duplicate cards', async () => {

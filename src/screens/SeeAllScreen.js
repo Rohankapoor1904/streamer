@@ -4,6 +4,7 @@ import {
     DeviceEventEmitter,
     Dimensions,
     Modal,
+    Platform,
     StyleSheet,
     Text,
     TouchableOpacity,
@@ -54,6 +55,14 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                         season: item.season,
                         episode: item.episode,
                         mediaType: item.mediaType,
+                        meta: item.meta || null,
+                        targetProvider: item.targetProvider || null,
+                        targetProviderName: item.targetProviderName || null,
+                        targetAddonId: item.targetAddonId || null,
+                        targetAddonName: item.targetAddonName || null,
+                        targetPostLink: item.targetPostLink || null,
+                        targetPostTitle: item.targetPostTitle || null,
+                        headers: item.headers || null,
                     });
                 }}
             >
@@ -164,7 +173,7 @@ const SeeAllScreen = ({ navigation, route }) => {
                 <FlashList
                     key="see-all-grid-list"
                     data={items}
-                    keyExtractor={(item, index) => `${item.id}-${index}`}
+                    keyExtractor={(item) => item.id || item.title}
                     renderItem={renderItem}
                     numColumns={3}
                     estimatedItemSize={210}
@@ -251,6 +260,14 @@ const SeeAllScreen = ({ navigation, route }) => {
                                     season: item.season,
                                     episode: item.episode,
                                     mediaType: item.mediaType,
+                                    meta: item.meta || null,
+                                    targetProvider: item.targetProvider || null,
+                                    targetProviderName: item.targetProviderName || null,
+                                    targetAddonId: item.targetAddonId || null,
+                                    targetAddonName: item.targetAddonName || null,
+                                    targetPostLink: item.targetPostLink || null,
+                                    targetPostTitle: item.targetPostTitle || null,
+                                    headers: item.headers || null,
                                 });
                             }}
                         >
@@ -304,10 +321,16 @@ const styles = StyleSheet.create({
         borderRadius: 16,
         overflow: 'hidden',
         borderWidth: 1,
-        elevation: 6,
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.15,
-        shadowRadius: 8,
+        ...Platform.select({
+            ios: {
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.15,
+                shadowRadius: 8,
+            },
+            android: {
+                elevation: 0,
+            },
+        }),
     },
     posterWrap: {
         width: '100%',

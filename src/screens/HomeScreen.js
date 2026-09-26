@@ -55,6 +55,11 @@ const getEta = (item) => {
   return `${hours}h ${mins}m`;
 };
 
+// Enable LayoutAnimation on Android
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
 export default function HomeScreen() {
   const {
     downloads,
@@ -72,11 +77,6 @@ export default function HomeScreen() {
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
-
-  // Enable LayoutAnimation on Android
-  if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-    UIManager.setLayoutAnimationEnabledExperimental(true);
-  }
 
   const switchSegment = useCallback((seg) => {
     if (seg === activeSegment) return;
@@ -804,10 +804,16 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 16,
     marginBottom: 14,
-    elevation: 4,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
+    ...Platform.select({
+      ios: {
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.12,
+        shadowRadius: 10,
+      },
+      android: {
+        elevation: 0,
+      },
+    }),
     overflow: 'hidden',
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 10 },

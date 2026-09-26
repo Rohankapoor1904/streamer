@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
@@ -1977,36 +1977,62 @@ export const DownloadProvider = ({ children }) => {
     return newDownload;
   };
 
+  const contextValue = useMemo(() => ({
+    downloads,
+    addDownload,
+    addClipDownload,
+    saveFileToMediaLibrary,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
+    clearCompleted,
+    settings,
+    updateSettings,
+    addons,
+    addAddon,
+    removeAddon,
+    refreshAddons,
+    likedItems,
+    toggleLikeItem,
+    isPlayerActive,
+    setIsPlayerActive,
+    providers,
+    installProvider,
+    uninstallProvider,
+    toggleProvider,
+    enableAllProviders,
+    syncProviders,
+    isContextReady,
+  }), [
+    downloads,
+    addDownload,
+    addClipDownload,
+    saveFileToMediaLibrary,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
+    clearCompleted,
+    settings,
+    updateSettings,
+    addons,
+    addAddon,
+    removeAddon,
+    refreshAddons,
+    likedItems,
+    toggleLikeItem,
+    isPlayerActive,
+    setIsPlayerActive,
+    providers,
+    installProvider,
+    uninstallProvider,
+    toggleProvider,
+    enableAllProviders,
+    syncProviders,
+    isContextReady,
+  ]);
+
   return (
-    <DownloadContext.Provider
-      value={{
-        downloads,
-        addDownload,
-        addClipDownload,
-        saveFileToMediaLibrary,
-        pauseDownload,
-        resumeDownload,
-        cancelDownload,
-        clearCompleted,
-        settings,
-        updateSettings,
-        addons,
-        addAddon,
-        removeAddon,
-        refreshAddons,
-        likedItems,
-        toggleLikeItem,
-        isPlayerActive,
-        setIsPlayerActive,
-        providers,
-        installProvider,
-        uninstallProvider,
-        toggleProvider,
-        enableAllProviders,
-        syncProviders,
-        isContextReady,
-      }}
-    >
+    <DownloadContext.Provider value={contextValue}>
       {children}
     </DownloadContext.Provider>
   );

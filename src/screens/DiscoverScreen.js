@@ -32,7 +32,7 @@ import EmptyState from '../components/EmptyState';
 import { FlashList } from '@shopify/flash-list';
 import { extensionManager } from '../utils/ExtensionManager';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const HERO_HEIGHT = 320;
 const ITEMS_PER_PAGE = 50; // Stremio returns 50 items per page
 
@@ -238,6 +238,14 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                         season: item.season,
                         episode: item.episode,
                         mediaType: item.mediaType,
+                        meta: item.meta || null,
+                        targetProvider: item.targetProvider || null,
+                        targetProviderName: item.targetProviderName || null,
+                        targetAddonId: item.targetAddonId || null,
+                        targetAddonName: item.targetAddonName || null,
+                        targetPostLink: item.targetPostLink || null,
+                        targetPostTitle: item.targetPostTitle || null,
+                        headers: item.headers || null,
                     });
                 }}
             >
@@ -520,31 +528,31 @@ const DiscoverScreen = ({ navigation }) => {
 
     const featuredItem = useMemo(() => catalogData[0] || null, [catalogData]);
 
-    // Keep track of featuredItem and sync the selected URI once to prevent dynamic toggling/flicker
-    const [featuredItemId, setFeaturedItemId] = useState(null);
-    const [heroUri, setHeroUri] = useState(null);
-    const [heroImgError, setHeroImgError] = useState(false);
-    const [heroLogoError, setHeroLogoError] = useState(false);
-
-    if (!featuredItem && featuredItemId !== null) {
-        setFeaturedItemId(null);
-        setHeroUri(null);
-        setHeroImgError(false);
-        setHeroLogoError(false);
-    } else if (featuredItem && (featuredItem.id || featuredItem.name || 'featured') !== featuredItemId) {
-        setFeaturedItemId(featuredItem.id || featuredItem.name || 'featured');
+    const heroUri = useMemo(() => {
+        if (!featuredItem) return null;
         const rawBgUri = isCellular
             ? (featuredItem.poster || featuredItem.background)
             : (featuredItem.background || featuredItem.poster);
-        const secured = rawBgUri && /^http:\/\//i.test(rawBgUri) ? rawBgUri.replace(/^http:\/\//i, 'https://') : rawBgUri;
-        setHeroUri(secured);
-        setHeroImgError(false);
-        setHeroLogoError(false);
-    }
+        return rawBgUri && /^http:\/\//i.test(rawBgUri) ? rawBgUri.replace(/^http:\/\//i, 'https://') : rawBgUri;
+    }, [featuredItem, isCellular]);
 
-    const handleItemPress = (item, type) => {
+    const [heroImgError, setHeroImgError] = useState(false);
+    const [heroLogoError, setHeroLogoError] = useState(false);
+
+    // Reset error flags whenever the featured item changes
+    const currentFeaturedId = featuredItem ? (featuredItem.id || featuredItem.name || 'featured') : null;
+    const prevFeaturedIdRef = useRef(currentFeaturedId);
+    useEffect(() => {
+        if (prevFeaturedIdRef.current !== currentFeaturedId) {
+            prevFeaturedIdRef.current = currentFeaturedId;
+            setHeroImgError(false);
+            setHeroLogoError(false);
+        }
+    }, [currentFeaturedId]);
+
+    const handleItemPress = useCallback((item, type) => {
         navigation.navigate('MovieDetails', { item, type: item.type || type || 'movie' });
-    };
+    }, [navigation]);
 
     const renderHeroBanner = () => {
         if (!featuredItem || query.trim() || (activeGenre !== 'Default' && activeGenre !== 'Popular')) return null;
@@ -692,12 +700,12 @@ const DiscoverScreen = ({ navigation }) => {
 
     const renderGridItem = useCallback(({ item }) => (
         <AnimatedCard
-            style={{ flex: 1, marginHorizontal: 5, marginBottom: 12 }}
+            style={styles.gridCardWrapper}
             onPress={() => handleItemPress(item, activeTab)}
         >
             <GridItem item={item} theme={theme} />
         </AnimatedCard>
-    ), [theme, activeTab]);
+    ), [theme, activeTab, handleItemPress]);
 
     const renderHorizontalItem = (type) => ({ item }) => (
         <TouchableOpacity
@@ -936,10 +944,11 @@ const DiscoverScreen = ({ navigation }) => {
                     <FlashList
                         key="discover-grid-list"
                         data={sortedCatalogData}
-                        keyExtractor={(item, index) => `${item.id}-${index}`}
+                        keyExtractor={(item) => item.id || item.imdb_id || item.name}
                         renderItem={renderGridItem}
                         numColumns={3}
                         estimatedItemSize={210}
+                        drawDistance={Math.round(SCREEN_HEIGHT * 0.8)}
                         contentContainerStyle={styles.listContainer}
                         onEndReached={handleLoadMore}
                         onEndReachedThreshold={0.5}
@@ -1435,10 +1444,21 @@ const styles = StyleSheet.create({
         borderRadius: 15,
         overflow: 'hidden',
         borderWidth: 1,
-        elevation: 5,
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.15,
-        shadowRadius: 8,
+        ...Platform.select({
+            ios: {
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.15,
+                shadowRadius: 8,
+            },
+            android: {
+                elevation: 0,
+            },
+        }),
+    },
+    gridCardWrapper: {
+        flex: 1,
+        marginHorizontal: 5,
+        marginBottom: 12,
     },
     poster: {
         width: '100%',

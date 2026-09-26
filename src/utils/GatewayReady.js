@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Gateway readiness tracker â€” dual-mode detection:
  *
  *  1. Event-driven: App.js calls markGatewayReady() when the 'gatewayReady'
@@ -23,6 +23,8 @@ const _waiters = [];
 let _pollTimer = null;
 let _gatewayHost = '127.0.0.1';
 let _gatewayPort = 3045;
+let _pollAttempts = 0;
+const MAX_POLL_ATTEMPTS = 25; // ~20 seconds of polling window, prevents indefinite background battery/heat drain
 
 /** Called from both the channel event handler and the health poller. */
 export const markGatewayReady = (host, port) => {
@@ -30,34 +32,43 @@ export const markGatewayReady = (host, port) => {
   if (port) _gatewayPort = port;
   if (_ready) return;
   _ready = true;
+  _pollAttempts = 0;
   if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
   const cbs = _waiters.splice(0);
   cbs.forEach((cb) => cb(true));
 };
 
-/** Synchronous check â€” true once either detection path has fired. */
+/** Synchronous check — true once either detection path has fired. */
 export const isGatewayReady = () => _ready;
 
 /**
- * Start background health polling.  Call this from App.js immediately after
+ * Start background health polling. Call this from App.js immediately after
  * node.start() so the gateway is detected as soon as it accepts connections,
  * independently of whether the Node.js channel event fires.
  *
- * The interval auto-stops once the gateway is confirmed ready.
+ * The interval auto-stops once the gateway is confirmed ready or after
+ * MAX_POLL_ATTEMPTS to protect the device from thermal throttling and battery drain.
  */
 export const startGatewayHealthPolling = (host = '127.0.0.1', port = 3045, intervalMs = 800) => {
   _gatewayHost = host;
   _gatewayPort = port;
   if (_ready || _pollTimer) return;
+  _pollAttempts = 0;
   _pollTimer = setInterval(async () => {
     if (_ready) { clearInterval(_pollTimer); _pollTimer = null; return; }
+    _pollAttempts += 1;
+    if (_pollAttempts > MAX_POLL_ATTEMPTS) {
+      clearInterval(_pollTimer);
+      _pollTimer = null;
+      return;
+    }
     try {
       const ctrl = new AbortController();
       const tmo = setTimeout(() => ctrl.abort(), 1000);
       const resp = await fetch(`http://${host}:${port}/api/health`, { signal: ctrl.signal });
       clearTimeout(tmo);
-      if (resp.ok) markGatewayReady();
-    } catch (_) { /* gateway not up yet â€” keep polling */ }
+      if (resp && resp.ok) markGatewayReady(host, port);
+    } catch (_) { /* gateway not up yet — keep polling */ }
   }, intervalMs);
 };
 
@@ -75,18 +86,19 @@ export const stopGatewayHealthPolling = () => {
 export const restartGatewayHealthPolling = (host = '127.0.0.1', port = 3045) => {
   if (_ready) return;
   if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+  _pollAttempts = 0;
   startGatewayHealthPolling(host, port);
 };
 
 /**
  * Called on AppState 'active' resume. Verifies the gateway is still alive.
  * If the Node process was killed by the OS while the app was backgrounded,
- * _ready would still be true from the previous session â€” this resets it so
+ * _ready would still be true from the previous session — this resets it so
  * the next waitForGatewayReady() correctly waits for re-boot.
  */
 export const verifyAndRestartPolling = async () => {
   if (!_ready) {
-    // Not marked ready yet â€” just make sure polling is running.
+    // Not marked ready yet — just make sure polling is running.
     startGatewayHealthPolling(_gatewayHost, _gatewayPort);
     return;
   }
@@ -96,10 +108,11 @@ export const verifyAndRestartPolling = async () => {
     const resp = await fetch(`http://${_gatewayHost}:${_gatewayPort}/api/health`, { signal: ctrl.signal });
     clearTimeout(tmo);
     if (!resp.ok) throw new Error('non-ok');
-    // Gateway still alive â€” nothing to do.
+    // Gateway still alive — nothing to do.
   } catch (_) {
     // Gateway is gone. Reset state so handlePlay will wait for re-boot.
     _ready = false;
+    _pollAttempts = 0;
     if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
     try {
       const node = require('nodejs-mobile-react-native');
@@ -115,13 +128,16 @@ export const verifyAndRestartPolling = async () => {
 
 /**
  * Returns a Promise that resolves to:
- *   true  â€” gateway became ready within timeoutMs
- *   false â€” timed out (gateway did not start in time)
+ *   true  — gateway became ready within timeoutMs
+ *   false — timed out (gateway did not start in time)
  *
  * Resolves immediately when already ready.
  */
 export const waitForGatewayReady = (timeoutMs = 25000) => {
   if (_ready) return Promise.resolve(true);
+  if (!_pollTimer) {
+    restartGatewayHealthPolling(_gatewayHost, _gatewayPort);
+  }
   return new Promise((resolve) => {
     let settled = false;
     const handle = setTimeout(() => {
@@ -143,5 +159,6 @@ export const waitForGatewayReady = (timeoutMs = 25000) => {
 
 export const resetGatewayReady = () => {
   _ready = false;
+  _pollAttempts = 0;
   if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
 };

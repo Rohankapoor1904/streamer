@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useState } from 'react';
+import React, { useRef, useCallback, useState, memo } from 'react';
 import { Animated, TouchableOpacity, Platform } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 
@@ -8,6 +8,7 @@ const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
  * AnimatedCard
  * High-performance UI card with immediate full visibility (zero blank card bugs),
  * tactile touch-down spring scaling, and TV focus state handling.
+ * Memoized to prevent re-render cascades during fast list flings.
  */
 const AnimatedCard = ({
   children,

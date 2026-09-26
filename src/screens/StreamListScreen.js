@@ -463,7 +463,7 @@ const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) =
 });
 
 const StreamListScreen = ({ route, navigation }) => {
-  const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon } = route.params || {};
+  const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon, targetAddonId, targetAddonName } = route.params || {};
   const { settings, addons, addDownload } = useDownloads();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
@@ -640,24 +640,27 @@ const StreamListScreen = ({ route, navigation }) => {
           console.warn('[StreamListScreen] targetProvider stream error:', err?.message);
           return [];
         });
-      } else if (targetAddon) {
-        priorityStreamPromise = fetchStreamsFromAddon(
-          targetAddon,
-          streamType,
-          id,
-          season,
-          episode,
-          signal
-        ).then(fetched => {
-          if (Array.isArray(fetched) && fetched.length > 0) {
-            queueStreams(fetched, signal);
-            setActiveAddonTab(targetAddon.name || 'Addon');
-          }
-          return fetched;
-        }).catch(err => {
-          console.warn('[StreamListScreen] targetAddon stream error:', err?.message);
-          return [];
-        });
+      } else if (targetAddon || targetAddonId) {
+        const foundAddon = targetAddon || (addons || []).find(a => (targetAddonId && a.id === targetAddonId) || (targetAddonName && a.name === targetAddonName));
+        if (foundAddon) {
+          priorityStreamPromise = fetchStreamsFromAddon(
+            foundAddon,
+            streamType,
+            id,
+            season,
+            episode,
+            signal
+          ).then(fetched => {
+            if (Array.isArray(fetched) && fetched.length > 0) {
+              queueStreams(fetched, signal);
+              setActiveAddonTab(foundAddon.name || 'Addon');
+            }
+            return fetched;
+          }).catch(err => {
+            console.warn('[StreamListScreen] targetAddon stream error:', err?.message);
+            return [];
+          });
+        }
       }
 
       // PHASE 1B: Site scraper fast discovery (getSearchPosts only, on-demand without auto-extracting streams)
@@ -838,6 +841,11 @@ const StreamListScreen = ({ route, navigation }) => {
           meta: meta,
           availableStreams: sortStreams(streams),
           targetProvider: stream.addonId?.replace('provider.', '') || targetProvider || null,
+          targetProviderName: stream.addonName || targetProviderName || null,
+          targetAddonId: stream.addonId || null,
+          targetAddonName: stream.addonName || null,
+          targetPostLink: targetPostLink || null,
+          targetPostTitle: targetPostTitle || null,
         });
       } else if (stream.url) {
         const playableUrl = await resolvePlayableUrl(stream.url);
@@ -859,6 +867,11 @@ const StreamListScreen = ({ route, navigation }) => {
           headers: stream.headers || null,
           availableStreams: sortStreams(streams),
           targetProvider: stream.addonId?.replace('provider.', '') || targetProvider || null,
+          targetProviderName: stream.addonName || targetProviderName || null,
+          targetAddonId: stream.addonId || null,
+          targetAddonName: stream.addonName || null,
+          targetPostLink: targetPostLink || null,
+          targetPostTitle: targetPostTitle || null,
         });
       } else {
         Alert.alert('Stream Not Playable', 'The addon cannot provide a playable link for this stream.');
