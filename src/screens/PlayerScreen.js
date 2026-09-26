@@ -3252,23 +3252,25 @@ export default function PlayerScreen() {
                 }
             } catch (_) {}
 
-            // Clear previous episode position and resume targets so next episode begins at 0s
+            // Clear pure refs immediately — these do NOT touch React state or VLC,
+            // so there is no risk of the current episode jumping to position 0 before
+            // the overlay is raised. The setState / setVlcSeek calls that DO affect
+            // VLC are deferred to right after a stream is found (below), where
+            // resetInitialLoadState() has already covered the screen.
             if (route.params) {
                 route.params.startTime = 0;
             }
             savedPositionRef.current = 0;
             savedDurationRef.current = 0;
-            setSavedPosition(0);
-            setSavedDuration(0);
-            setCurrentTime(0);
-            setDuration(0);
             vlcDurationRef.current = 0;
             lastProgressTimeRef.current = 0;
             seekPositionRef.current = 0;
             seekTargetRef.current = 0;
             isSeekingRef.current = false;
-            initialSeekDoneRef.current = true;
-            setVlcSeek(undefined);
+            // NOTE: Do NOT call setVlcSeek(undefined) here — it would make VLC
+            // seek the active episode back to position 0 while the overlay is
+            // still dismissed, causing the "same episode plays from beginning"
+            // visual glitch reported by the user.
 
             // 2. Check if current torrent contains this episode (multi-file torrent)
             if (torrentFiles && torrentFiles.length > 1 && (isLocalGatewayStreamUrl(safeUrl) || GATEWAY_URL_PATTERN.test(safeUrl))) {
