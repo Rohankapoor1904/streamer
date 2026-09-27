@@ -6,10 +6,12 @@
  *   - Revalidates in background if TTL expired
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 const BASE_URL = 'https://v3-cinemeta.strem.io';
 const CACHE_TTL_MS = 30 * 60 * 1000;       // 30 minutes fresh TTL
 const CACHE_STALE_MS = 4 * 60 * 60 * 1000; // 4 hours stale-while-revalidate window
-// 15 s per attempt â€” gives slow cellular connections enough headroom.
+// 15 s per attempt — gives slow cellular connections enough headroom.
 const FETCH_TIMEOUT_MS = 15000;
 
 export const sanitizeImageUrl = (url) => {
@@ -110,30 +112,50 @@ const fetchWithRetry = async (url, timeoutMs = FETCH_TIMEOUT_MS) => {
  * - If no cache at all, performs a blocking network request.
  */
 const swrFetch = async (key, fetcher) => {
-  const entry = getCached(key);
+  let entry = getCached(key);
   const now = Date.now();
+
+  // If missing from in-memory cache, attempt fast lookup from persistent storage
+  if (!entry) {
+    try {
+      const stored = await AsyncStorage.getItem(`@cinemeta_${key}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && parsed.data) {
+          setCache(key, parsed.data);
+          entry = { data: parsed.data, ts: parsed.ts || now };
+        }
+      }
+    } catch (_) {}
+  }
 
   if (entry) {
     const age = now - entry.ts;
     if (age > CACHE_TTL_MS && age <= CACHE_STALE_MS && !revalidating.has(key)) {
-      // Stale but usable â€” revalidate in the background
+      // Stale but usable — revalidate in the background
       revalidating.add(key);
       fetcher().then((data) => {
-        if (data !== null && data !== undefined) setCache(key, data);
+        if (data !== null && data !== undefined) {
+          setCache(key, data);
+          AsyncStorage.setItem(`@cinemeta_${key}`, JSON.stringify({ data, ts: Date.now() })).catch(() => {});
+        }
         revalidating.delete(key);
       }).catch(() => revalidating.delete(key));
     }
     if (age <= CACHE_STALE_MS) {
-      // Data is fresh or stale-but-usable â€” return immediately
+      // Data is fresh or stale-but-usable — return immediately
       return entry.data;
     }
-    // Cache too old (> 4h) â€” fall through to fresh fetch
+    // Cache too old (> 4h) — fall through to fresh fetch
   }
 
   // No valid cache: blocking fetch
   try {
     const data = await fetcher();
-    if (data !== null && data !== undefined) setCache(key, data);
+    if (data !== null && data !== undefined) {
+      setCache(key, data);
+      AsyncStorage.setItem(`@cinemeta_${key}`, JSON.stringify({ data, ts: Date.now() })).catch(() => {});
+    }
     return data;
   } catch (error) {
     // If we have any stale data at all, return it rather than nothing

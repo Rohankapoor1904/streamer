@@ -3245,14 +3245,20 @@ export default function PlayerScreen() {
 
     const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle) => {
         if (isClosingRef.current || isResolvingNextEpRef.current) return;
+        const targetS = Number(targetSeason ?? 1);
+        const targetE = Number(targetEpisode ?? 1);
+
+        // Immediately mount the full-screen cinematic loading overlay and pause audio/video
+        resetInitialLoadState();
         isResolvingNextEpRef.current = true;
         setIsResolvingNextEp(true);
+        setIsPlaying(false);
+        setIsBuffering(true);
+        setCurrentSeason(targetS);
+        setCurrentEpisode(targetE);
 
         try {
-            const targetS = Number(targetSeason ?? 1);
-            const targetE = Number(targetEpisode ?? 1);
-
-            // 1. Save continue watching progress for current episode
+            // 1. Save continue watching progress for previous episode
             const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
             const exitDuration = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
             try {
@@ -3263,13 +3269,10 @@ export default function PlayerScreen() {
                 }
             } catch (_) {}
 
-            // Clear pure refs immediately — these do NOT touch React state or VLC,
-            // so there is no risk of the current episode jumping to position 0 before
-            // the overlay is raised. The setState / setVlcSeek calls that DO affect
-            // VLC are deferred to right after a stream is found (below), where
-            // resetInitialLoadState() has already covered the screen.
+            // Reset playback positions and route params for target episode
             if (route.params) {
                 route.params.startTime = 0;
+                route.params.title = targetTitle || `Episode ${targetE}`;
             }
             savedPositionRef.current = 0;
             savedDurationRef.current = 0;
@@ -3278,10 +3281,11 @@ export default function PlayerScreen() {
             seekPositionRef.current = 0;
             seekTargetRef.current = 0;
             isSeekingRef.current = false;
-            // NOTE: Do NOT call setVlcSeek(undefined) here — it would make VLC
-            // seek the active episode back to position 0 while the overlay is
-            // still dismissed, causing the "same episode plays from beginning"
-            // visual glitch reported by the user.
+            setSavedPosition(0);
+            setSavedDuration(0);
+            setCurrentTime(0);
+            setDuration(0);
+            initialSeekDoneRef.current = true;
 
             // 2. Check if current torrent contains this episode (multi-file torrent)
             if (torrentFiles && torrentFiles.length > 1 && (isLocalGatewayStreamUrl(safeUrl) || GATEWAY_URL_PATTERN.test(safeUrl))) {
@@ -3977,7 +3981,12 @@ export default function PlayerScreen() {
                         pointerEvents="auto"
                     >
                         {/* Full-screen Background Banner with layered cinematic scrim */}
-                        {finalBackground ? (
+                        {!finalBackground ? (
+                            <LinearGradient
+                                style={StyleSheet.absoluteFillObject}
+                                colors={['#0A0A14', '#151329', '#080710']}
+                            />
+                        ) : (
                             <>
                                 <Image
                                     source={{ uri: finalBackground }}
@@ -4000,7 +4009,7 @@ export default function PlayerScreen() {
                                     locations={[0, 0.32, 0.55, 1]}
                                 />
                             </>
-                        ) : null}
+                        )}
 
                         {/* Dedicated Top-Left Back Button for Loading Screen */}
                         <TouchableOpacity
@@ -4027,6 +4036,15 @@ export default function PlayerScreen() {
                                 opacity: stremioPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1.0] })
                             }
                         ]}>
+                            {/* Series Season & Episode Pill */}
+                            {isSeries && (
+                                <View style={styles.loadingEpBadge}>
+                                    <Text style={styles.loadingEpBadgeText}>
+                                        {`SEASON ${currentSeason || 1} • EPISODE ${currentEpisode || 1}`}
+                                    </Text>
+                                </View>
+                            )}
+
                             {/* Movie/Series Fancy Title Logo or Text Progress Fallback */}
                             {logoUrl && !logoError ? (
                                 <View style={{ position: 'relative', width: Math.min(300, containerWidth * 0.8), height: 80, alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
@@ -4112,6 +4130,31 @@ export default function PlayerScreen() {
                                     </Animated.View>
                                 </View>
                             )}
+
+                            {/* Loading Spinner, Progress Bar & Live Status text */}
+                            <View style={styles.loadingFeedbackBox}>
+                                <ActivityIndicator size="small" color="#A78BFA" style={{ marginBottom: 12 }} />
+                                <View style={styles.loadingProgressBarTrack}>
+                                    <Animated.View style={[
+                                        styles.loadingProgressBarFill,
+                                        {
+                                            width: progressAnim.interpolate({
+                                                inputRange: [0, 1],
+                                                outputRange: ['0%', '100%']
+                                            })
+                                        }
+                                    ]} />
+                                </View>
+                                <Text style={styles.loadingStatusText}>
+                                    {isResolvingNextEp
+                                        ? 'Loading next episode…'
+                                        : (torrentStats?.numPeers !== undefined && torrentStats.numPeers >= 0)
+                                            ? `Connecting to peers (${torrentStats.numPeers})…`
+                                            : loadProgress > 0
+                                                ? `Buffering ${loadProgress}%…`
+                                                : 'Connecting to stream…'}
+                                </Text>
+                            </View>
 
                         </Animated.View>
                     </Animated.View>
@@ -5104,6 +5147,49 @@ const styles = StyleSheet.create({
         fontSize: 14,
         fontWeight: '600',
         letterSpacing: 0.3,
+    },
+    loadingEpBadge: {
+        backgroundColor: 'rgba(167, 139, 250, 0.15)',
+        borderWidth: 1,
+        borderColor: 'rgba(167, 139, 250, 0.4)',
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        borderRadius: 999,
+        marginBottom: 14,
+    },
+    loadingEpBadgeText: {
+        color: '#A78BFA',
+        fontSize: 12,
+        fontWeight: '800',
+        letterSpacing: 1.2,
+    },
+    loadingFeedbackBox: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginTop: 18,
+    },
+    loadingProgressBarTrack: {
+        width: 220,
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: 'rgba(255, 255, 255, 0.12)',
+        overflow: 'hidden',
+    },
+    loadingProgressBarFill: {
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: '#A78BFA',
+        shadowColor: '#A78BFA',
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.8,
+        shadowRadius: 6,
+    },
+    loadingStatusText: {
+        color: 'rgba(255, 255, 255, 0.75)',
+        fontSize: 13,
+        fontWeight: '600',
+        letterSpacing: 0.3,
+        marginTop: 10,
     },
     skipIntroBtn: {
         position: 'absolute',

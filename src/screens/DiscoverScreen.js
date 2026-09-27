@@ -153,6 +153,98 @@ const GridItem = memo(({ item, theme }) => {
     );
 });
 
+const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab }) => {
+    const pulseAnim = useRef(new Animated.Value(0.35)).current;
+    useEffect(() => {
+        const loop = Animated.loop(
+            Animated.sequence([
+                Animated.timing(pulseAnim, { toValue: 0.75, duration: 750, useNativeDriver: true }),
+                Animated.timing(pulseAnim, { toValue: 0.35, duration: 750, useNativeDriver: true }),
+            ])
+        );
+        loop.start();
+        return () => loop.stop();
+    }, [pulseAnim]);
+
+    const showHeroSkeleton = activeGenre === 'Default' || activeGenre === 'Popular';
+    const skeletonCards = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+    return (
+        <ScrollView contentContainerStyle={styles.listContainer} showsVerticalScrollIndicator={false}>
+            {showHeroSkeleton && (
+                <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
+                    <Animated.View style={[
+                        styles.heroImage,
+                        styles.heroImageSkeleton,
+                        {
+                            opacity: pulseAnim,
+                            backgroundColor: theme.colors.skeletonBase || 'rgba(255,255,255,0.06)',
+                        }
+                    ]} />
+                    <LinearGradient
+                        colors={['transparent', 'rgba(7,9,14,0.6)', 'rgba(7,9,14,0.95)']}
+                        style={styles.heroGradient}
+                    />
+                    <View style={styles.heroContent}>
+                        <Animated.View style={{
+                            width: 140,
+                            height: 20,
+                            borderRadius: 6,
+                            backgroundColor: 'rgba(255,255,255,0.1)',
+                            marginBottom: 8,
+                            opacity: pulseAnim
+                        }} />
+                        <Animated.View style={{
+                            width: '80%',
+                            height: 14,
+                            borderRadius: 4,
+                            backgroundColor: 'rgba(255,255,255,0.06)',
+                            opacity: pulseAnim
+                        }} />
+                    </View>
+                </View>
+            )}
+
+            <View style={styles.catalogSectionHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                    <Ionicons
+                        name={activeTab === 'movie' ? 'flame' : 'tv'}
+                        size={19}
+                        color={theme.colors.primary}
+                    />
+                    <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                        {activeGenre === 'Default' || activeGenre === 'Popular'
+                            ? (activeTab === 'movie' ? 'Popular Movies' : 'Popular Series')
+                            : `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`}
+                    </Text>
+                </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+                {skeletonCards.map((n) => (
+                    <View key={n} style={styles.gridCardWrapper}>
+                        <View style={[
+                            styles.card,
+                            {
+                                backgroundColor: theme.colors.cardBackground,
+                                borderColor: theme.colors.borderLight || theme.colors.glassBorder,
+                            }
+                        ]}>
+                            <Animated.View style={[
+                                styles.poster,
+                                {
+                                    backgroundColor: theme.colors.skeletonBase || 'rgba(255,255,255,0.06)',
+                                    opacity: pulseAnim
+                                }
+                            ]} />
+                        </View>
+                    </View>
+                ))}
+            </View>
+        </ScrollView>
+    );
+});
+
 export const formatCwDuration = (seconds) => {
     if (!seconds || seconds <= 0) return '';
     const totalSecs = Math.floor(seconds);
@@ -941,9 +1033,12 @@ const DiscoverScreen = ({ navigation }) => {
                         />
                     )
                 ) : (
-                    <FlashList
-                        key="discover-grid-list"
-                        data={sortedCatalogData}
+                    sortedCatalogData.length === 0 && isFetching ? (
+                        <DiscoverSkeleton theme={theme} activeGenre={activeGenre} activeTab={activeTab} />
+                    ) : (
+                        <FlashList
+                            key="discover-grid-list"
+                            data={sortedCatalogData}
                         keyExtractor={(item) => item.id || item.imdb_id || item.name}
                         renderItem={renderGridItem}
                         numColumns={3}
@@ -1028,6 +1123,7 @@ const DiscoverScreen = ({ navigation }) => {
                             </>
                         }
                     />
+                    )
                 )}
             </KeyboardAvoidingView>
 

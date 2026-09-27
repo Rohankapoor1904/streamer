@@ -110,7 +110,7 @@ const openYouTubeLink = async (url, fallbackVideoId) => {
 const MovieDetailsScreen = ({ route, navigation }) => {
   const { item, type } = route.params || {};
   const [meta, setMeta] = useState(item || {});
-  const [isTransitionFinished, setIsTransitionFinished] = useState(false);
+  const [isTransitionFinished, setIsTransitionFinished] = useState(true);
   const [streams, setStreams] = useState([]);       // addon/torrent streams (have URLs already)
   const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
   const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider
@@ -179,10 +179,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   }, [meta?.name, item?.name, navigation]);
 
   useEffect(() => {
-    const task = InteractionManager.runAfterInteractions(() => {
-      setIsTransitionFinished(true);
-    });
-    return () => task.cancel();
+    setIsTransitionFinished(true);
   }, []);
 
   const trailerId = getTrailerId(meta);
@@ -190,10 +187,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   useEffect(() => {
     setHeroImgError(false);
     setLogoImgError(false);
-    const task = InteractionManager.runAfterInteractions(() => {
-      void loadFullMeta(mediaType);
-    });
-    return () => task.cancel();
+    void loadFullMeta(mediaType);
   }, [type, item?.id, mediaType]);
 
   const loadFullMeta = async (t) => {
