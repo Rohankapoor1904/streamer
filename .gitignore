@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 nodejs-assets/nodejs-project/node_modules/
+nodejs-assets/nodejs-project/pnpm-lock.yaml
 .pnp
 .pnp.js
 
