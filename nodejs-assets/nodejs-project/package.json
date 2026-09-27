@@ -7,8 +7,10 @@
     "postinstall": "patch-package"
   },
   "dependencies": {
-    "patch-package": "^8.0.1",
     "pump": "^3.0.3",
     "webtorrent": "1.9.7"
+  },
+  "devDependencies": {
+    "patch-package": "^8.0.1"
   }
 }

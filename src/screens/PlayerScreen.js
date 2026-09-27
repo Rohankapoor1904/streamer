@@ -836,6 +836,7 @@ export default function PlayerScreen() {
             activateKeepAwakeAsync('streamer-player').catch(() => {});
         }
     }, []);
+    const [titleLayoutWidth, setTitleLayoutWidth] = useState(0);
     const [loadProgress, setLoadProgress] = useState(0);
     const [torrentStats, setTorrentStats] = useState(null);
     const [errorMsg, setErrorMsg] = useState('');
@@ -3755,7 +3756,7 @@ export default function PlayerScreen() {
                                 <View style={styles.titleWrap}>
                                     <Text style={styles.title} numberOfLines={1}>{displayTitle}</Text>
                                     <Text style={styles.titleMeta} numberOfLines={1}>
-                                        {activeQualityLabel + ' | ' + SPEED_OPTIONS[speedIndex] + 'x | ' + currentAudioLabel}
+                                        {(isSeries ? `S${currentSeason || 1} E${currentEpisode || 1} | ` : '') + activeQualityLabel + ' | ' + SPEED_OPTIONS[speedIndex] + 'x | ' + currentAudioLabel}
                                     </Text>
                                 </View>
                             </View>
@@ -4036,126 +4037,58 @@ export default function PlayerScreen() {
                                 opacity: stremioPulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1.0] })
                             }
                         ]}>
-                            {/* Series Season & Episode Pill */}
-                            {isSeries && (
-                                <View style={styles.loadingEpBadge}>
-                                    <Text style={styles.loadingEpBadgeText}>
-                                        {`SEASON ${currentSeason || 1} • EPISODE ${currentEpisode || 1}`}
-                                    </Text>
-                                </View>
-                            )}
-
-                            {/* Movie/Series Fancy Title Logo or Text Progress Fallback */}
-                            {logoUrl && !logoError ? (
-                                <View style={{ position: 'relative', width: Math.min(300, containerWidth * 0.8), height: 80, alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
-                                    {/* Muted background logo */}
-                                    <Image
-                                        source={{ uri: logoUrl }}
-                                        style={{ width: '100%', height: '100%', opacity: 0.22, tintColor: 'rgba(255,255,255,0.7)' }}
-                                        contentFit="contain"
-                                        cachePolicy="disk"
-                                        onError={() => setLogoError(true)}
-                                    />
-                                    {/* Filled progress logo: masked with translateX clipping */}
-                                    <Animated.View style={{
-                                        position: 'absolute',
-                                        left: 0,
-                                        top: 0,
-                                        width: Math.min(300, containerWidth * 0.8),
-                                        height: 80,
-                                        overflow: 'hidden',
-                                        transform: [{
-                                            translateX: progressAnim.interpolate({
-                                                inputRange: [0, 1],
-                                                outputRange: [-Math.min(300, containerWidth * 0.8), 0],
-                                            })
-                                        }]
-                                    }}>
-                                    <Animated.View style={{
-                                        width: Math.min(300, containerWidth * 0.8),
-                                        height: 80,
-                                        shadowColor: accentColor,
-                                        shadowOffset: { width: 0, height: 0 },
-                                        shadowOpacity: 0.55,
-                                        shadowRadius: 18,
-                                        transform: [{
-                                            translateX: progressAnim.interpolate({
-                                                inputRange: [0, 1],
-                                                outputRange: [Math.min(300, containerWidth * 0.8), 0],
-                                            })
-                                        }]
-                                    }}>
-                                            <Image
-                                                source={{ uri: logoUrl }}
-                                                style={{ width: '100%', height: '100%', tintColor: accentColor }}
-                                                contentFit="contain"
-                                                cachePolicy="disk"
-                                            />
-                                        </Animated.View>
-                                    </Animated.View>
-                                </View>
-                            ) : (
-                                <View style={[styles.stremioTextProgressContainer, { width: containerWidth }]}>
-                                    {/* Muted background text */}
-                                    <Text style={styles.stremioLoadTitleBase} numberOfLines={1}>
-                                        {displayTitle}
-                                    </Text>
-                                    {/* Filled foreground text */}
-                                    <Animated.View style={[
-                                        styles.stremioLoadTitleFillContainer,
-                                        {
-                                            width: containerWidth,
-                                            transform: [{
-                                                translateX: progressAnim.interpolate({
-                                                    inputRange: [0, 1],
-                                                    outputRange: [-containerWidth, 0],
-                                                })
-                                            }]
-                                        }
-                                    ]}>
-                                        <Animated.Text style={[
-                                            styles.stremioLoadTitleFill,
-                                            {
-                                                width: containerWidth,
-                                                transform: [{
-                                                    translateX: progressAnim.interpolate({
-                                                        inputRange: [0, 1],
-                                                        outputRange: [containerWidth, 0],
-                                                    })
-                                                }]
-                                            }
-                                        ]} numberOfLines={1}>
-                                            {displayTitle}
-                                        </Animated.Text>
-                                    </Animated.View>
-                                </View>
-                            )}
-
-                            {/* Loading Spinner, Progress Bar & Live Status text */}
-                            <View style={styles.loadingFeedbackBox}>
-                                <ActivityIndicator size="small" color="#A78BFA" style={{ marginBottom: 12 }} />
-                                <View style={styles.loadingProgressBarTrack}>
-                                    <Animated.View style={[
-                                        styles.loadingProgressBarFill,
-                                        {
-                                            width: progressAnim.interpolate({
-                                                inputRange: [0, 1],
-                                                outputRange: ['0%', '100%']
-                                            })
-                                        }
-                                    ]} />
-                                </View>
-                                <Text style={styles.loadingStatusText}>
-                                    {isResolvingNextEp
-                                        ? 'Loading next episode…'
-                                        : (torrentStats?.numPeers !== undefined && torrentStats.numPeers >= 0)
-                                            ? `Connecting to peers (${torrentStats.numPeers})…`
-                                            : loadProgress > 0
-                                                ? `Buffering ${loadProgress}%…`
-                                                : 'Connecting to stream…'}
+                            {/* Single Title Fill Animation: smoothly reveals as stream buffers & connects */}
+                            <View
+                                style={styles.stremioTextProgressContainer}
+                                onLayout={(e) => {
+                                    const w = Math.ceil(e.nativeEvent.layout.width);
+                                    if (w > 0 && Math.abs(w - titleLayoutWidth) > 1) {
+                                        setTitleLayoutWidth(w);
+                                    }
+                                }}
+                            >
+                                {/* Muted background base text */}
+                                <Text style={styles.stremioLoadTitleBase} numberOfLines={1}>
+                                    {displayTitle}
                                 </Text>
-                            </View>
 
+                                {/* Filled illuminated foreground text */}
+                                {(() => {
+                                    const activeW = titleLayoutWidth > 0 ? titleLayoutWidth : Math.min(380, containerWidth * 0.75);
+                                    return (
+                                        <Animated.View
+                                            style={[
+                                                styles.stremioLoadTitleFillContainer,
+                                                {
+                                                    width: activeW,
+                                                    transform: [{
+                                                        translateX: progressAnim.interpolate({
+                                                            inputRange: [0, 1],
+                                                            outputRange: [-activeW, 0],
+                                                        })
+                                                    }]
+                                                }
+                                            ]}
+                                        >
+                                            <Animated.View
+                                                style={{
+                                                    width: activeW,
+                                                    transform: [{
+                                                        translateX: progressAnim.interpolate({
+                                                            inputRange: [0, 1],
+                                                            outputRange: [activeW, 0],
+                                                        })
+                                                    }]
+                                                }}
+                                            >
+                                                <Text style={styles.stremioLoadTitleFill} numberOfLines={1}>
+                                                    {displayTitle}
+                                                </Text>
+                                            </Animated.View>
+                                        </Animated.View>
+                                    );
+                                })()}
+                            </View>
                         </Animated.View>
                     </Animated.View>
                 )}
@@ -4987,38 +4920,39 @@ const styles = StyleSheet.create({
     },
     stremioTextProgressContainer: {
         position: 'relative',
-        height: 60,
+        alignSelf: 'center',
         alignItems: 'center',
         justifyContent: 'center',
-        marginBottom: 8,
+        maxWidth: '85%',
+        paddingVertical: 12,
     },
     stremioLoadTitleBase: {
-        color: 'rgba(255, 255, 255, 0.45)', // Lighter color as base
+        color: 'rgba(255, 255, 255, 0.25)', // Muted base text
         fontSize: 34,
         fontWeight: '900',
         textTransform: 'uppercase',
         letterSpacing: 2,
         textAlign: 'center',
-        width: '100%',
     },
     stremioLoadTitleFillContainer: {
         position: 'absolute',
         top: 0,
         left: 0,
-        height: '100%',
+        bottom: 0,
         overflow: 'hidden',
         alignItems: 'flex-start',
+        justifyContent: 'center',
     },
     stremioLoadTitleFill: {
-        color: '#A78BFA', // Filled with darker primary theme color
+        color: '#FFFFFF', // High-contrast crisp white fill
         fontSize: 34,
         fontWeight: '900',
         textTransform: 'uppercase',
         letterSpacing: 2,
         textAlign: 'center',
-        textShadowColor: 'rgba(32, 185, 255, 0.5)',
+        textShadowColor: 'rgba(167, 139, 250, 0.9)', // Glowing violet aura
         textShadowOffset: { width: 0, height: 0 },
-        textShadowRadius: 8,
+        textShadowRadius: 18,
     },
     errorCard: { width: '88%', borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 16, paddingVertical: 18, alignItems: 'center' },
     errorTitle: { color: '#fff', fontSize: 18, fontWeight: '800', marginTop: 8 },
