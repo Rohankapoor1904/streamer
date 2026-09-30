@@ -3755,9 +3755,25 @@ export default function PlayerScreen() {
                                 </TouchableOpacity>
                                 <View style={styles.titleWrap}>
                                     <Text style={styles.title} numberOfLines={1}>{displayTitle}</Text>
-                                    <Text style={styles.titleMeta} numberOfLines={1}>
-                                        {(isSeries ? `S${currentSeason || 1} E${currentEpisode || 1} | ` : '') + activeQualityLabel + ' | ' + SPEED_OPTIONS[speedIndex] + 'x | ' + currentAudioLabel}
-                                    </Text>
+                                    <View style={styles.metaChipRow} pointerEvents="none">
+                                        {isSeries ? (
+                                            <View style={styles.metaChip}>
+                                                <Text style={styles.metaChipText}>{`S${currentSeason || 1} E${currentEpisode || 1}`}</Text>
+                                            </View>
+                                        ) : null}
+                                        <View style={styles.metaChip}>
+                                            <Ionicons name={qualityIconName} size={10} color="#A9DFFF" />
+                                            <Text style={styles.metaChipText}>{activeQualityLabel}</Text>
+                                        </View>
+                                        <View style={styles.metaChip}>
+                                            <Ionicons name="speedometer-outline" size={10} color="#A9DFFF" />
+                                            <Text style={styles.metaChipText}>{`${SPEED_OPTIONS[speedIndex]}x`}</Text>
+                                        </View>
+                                        <View style={styles.metaChip}>
+                                            <Ionicons name="volume-medium-outline" size={10} color="#A9DFFF" />
+                                            <Text style={styles.metaChipText} numberOfLines={1}>{formatAudioShortcode(currentAudioLabel)}</Text>
+                                        </View>
+                                    </View>
                                 </View>
                             </View>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -4258,33 +4274,21 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setQualityMenuOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Select Quality</Text>
+                        <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
                             Select a video streaming quality. Higher options require more network bandwidth.
                         </Text>
-                        <ScrollView style={{ maxHeight: 220, marginTop: 12 }} keyboardShouldPersistTaps="handled">
-                            {QUALITY_OPTIONS.map((q, idx) => {
-                                const isActive = idx === qualityIndex;
-                                return (
-                                    <TouchableOpacity
-                                        key={q}
-                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
-                                        onPress={() => { setQualityIndex(idx); setQualityMenuOpen(false); }}
-                                    >
-                                        <Ionicons
-                                            name="stats-chart-outline"
-                                            size={18}
-                                            color={isActive ? '#A78BFA' : '#fff'}
-                                        />
-                                        <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]}>
-                                            {q}
-                                        </Text>
-                                        {isActive && (
-                                            <Ionicons name="checkmark-circle" size={18} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
-                                        )}
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
+                        <View style={styles.chipGrid}>
+                            {QUALITY_OPTIONS.map((q, idx) => (
+                                <ChipButton
+                                    key={q}
+                                    icon="stats-chart-outline"
+                                    label={q}
+                                    accent={idx === qualityIndex}
+                                    onPress={() => { setQualityIndex(idx); setQualityMenuOpen(false); }}
+                                />
+                            ))}
+                        </View>
                     </Pressable>
                 </Pressable>
             </Modal>
@@ -4294,33 +4298,21 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setSettingsOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Playback Speed</Text>
+                        <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
                             Adjust the playback speed of the video.
                         </Text>
-                        <ScrollView style={{ maxHeight: 220, marginTop: 12 }} keyboardShouldPersistTaps="handled">
-                            {SPEED_OPTIONS.map((speed, idx) => {
-                                const isActive = idx === speedIndex;
-                                return (
-                                    <TouchableOpacity
-                                        key={String(speed)}
-                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
-                                        onPress={() => { setSpeedIndex(idx); setSettingsOpen(false); }}
-                                    >
-                                        <Ionicons
-                                            name="speedometer-outline"
-                                            size={18}
-                                            color={isActive ? '#A78BFA' : '#fff'}
-                                        />
-                                        <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]}>
-                                            {speed + 'x'}
-                                        </Text>
-                                        {isActive && (
-                                            <Ionicons name="checkmark-circle" size={18} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
-                                        )}
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
+                        <View style={styles.chipGrid}>
+                            {SPEED_OPTIONS.map((speed, idx) => (
+                                <ChipButton
+                                    key={String(speed)}
+                                    icon="speedometer-outline"
+                                    label={`${speed}x`}
+                                    accent={idx === speedIndex}
+                                    onPress={() => { setSpeedIndex(idx); setSettingsOpen(false); }}
+                                />
+                            ))}
+                        </View>
                     </Pressable>
                 </Pressable>
             </Modal>
@@ -4330,6 +4322,7 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setAudioMenuOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Audio Tracks</Text>
+                        <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
                             {availableAudioTracks.length > 0
                                 ? 'Select an embedded audio track from the video stream.'
@@ -4416,6 +4409,7 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setFilesModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Torrent Files ({torrentFiles.length})</Text>
+                        <View style={styles.modalHeaderBar} />
                         <ScrollView style={{ maxHeight: 220, marginTop: 10 }} keyboardShouldPersistTaps="handled">
                             {torrentFiles.map((file, idx) => {
                                 const isActive = idx === currentFileIdx;
@@ -4457,6 +4451,7 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setSubtitleMenuOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Subtitles</Text>
+                        <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
                             Pick an external SRT/VTT file or pick an embedded track.
                         </Text>
@@ -4541,6 +4536,7 @@ export default function PlayerScreen() {
                 <Pressable style={styles.modalBackdrop} onPress={() => setStreamsModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Available Streams & Servers ({streamsList.length})</Text>
+                        <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
                             Switch between streaming sources, qualities (4K/1080p/720p), or provider servers.
                         </Text>
@@ -4729,7 +4725,7 @@ const styles = StyleSheet.create({
     videoWrapFill: { transform: [{ scaleX: 1.6 }, { scaleY: 1.15 }] },
     video: { width: '100%', height: '100%' },
     lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },
-    lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 12, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(32,185,255,0.35)' },
+    lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 12, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(167,139,250,0.4)' },
     lockBadgeText: { color: '#A78BFA', fontSize: 13, fontWeight: '700' },
     doubleTapRipple: { position: 'absolute', top: '35%', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.38)', borderRadius: 72, width: 100, height: 100, gap: 4 },
     doubleTapLeft: { left: 24 },
@@ -4800,13 +4796,25 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         paddingHorizontal: 12,
         borderRadius: 999,
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        backgroundColor: 'rgba(10, 12, 20, 0.5)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.05)',
+        borderColor: 'rgba(255, 255, 255, 0.12)',
     },
     titleWrap: { flex: 1, minWidth: 0 },
-    title: { color: '#fff', fontSize: 16, fontWeight: '700' },
-    titleMeta: { color: '#A9DFFF', fontSize: 11, fontWeight: '600', marginTop: 2 },
+    title: { color: '#fff', fontSize: 16, fontWeight: '700', letterSpacing: 0.2 },
+    metaChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 5, flexWrap: 'wrap' },
+    metaChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
+        backgroundColor: 'rgba(10, 12, 20, 0.55)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+    },
+    metaChipText: { color: '#A9DFFF', fontSize: 10.5, fontWeight: '700', letterSpacing: 0.4 },
     centerControls: { position: 'absolute', top: '41%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
     centerBtnPrimary: {
         width: 76,
@@ -4814,9 +4822,14 @@ const styles = StyleSheet.create({
         borderRadius: 38,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(0, 0, 0, 0.5)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.15)',
+        backgroundColor: 'rgba(16, 18, 28, 0.55)',
+        borderWidth: 1.5,
+        borderColor: 'rgba(167, 139, 250, 0.55)',
+        shadowColor: '#A78BFA',
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.45,
+        shadowRadius: 16,
+        elevation: 8,
     },
     centerBtnSecondary: {
         width: 56,
@@ -4824,9 +4837,9 @@ const styles = StyleSheet.create({
         borderRadius: 28,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(0, 0, 0, 0.40)',
+        backgroundColor: 'rgba(16, 18, 28, 0.45)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.10)',
+        borderColor: 'rgba(255, 255, 255, 0.14)',
         marginHorizontal: 24,
     },
     bottomDock: {
@@ -4861,7 +4874,7 @@ const styles = StyleSheet.create({
         bottom: 36,
         left: '50%',
         transform: [{ translateX: -28 }],
-        backgroundColor: 'rgba(32, 185, 255, 0.92)',
+        backgroundColor: 'rgba(139, 92, 246, 0.95)',
         borderRadius: 8,
         paddingHorizontal: 8,
         paddingVertical: 4,
@@ -4886,14 +4899,14 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingVertical: 6,
-        paddingHorizontal: 12,
+        paddingVertical: 7,
+        paddingHorizontal: 13,
         borderRadius: 999,
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        backgroundColor: 'rgba(10, 12, 20, 0.5)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.1)',
+        borderColor: 'rgba(255, 255, 255, 0.12)',
     },
-    menuButtonText: { color: '#fff', fontSize: 12.5, fontWeight: '500' },
+    menuButtonText: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 12.5, fontWeight: '600' },
     stremioLoaderContainer: {
         ...StyleSheet.absoluteFillObject,
         alignItems: 'center',
@@ -4959,7 +4972,7 @@ const styles = StyleSheet.create({
     errorText: { color: '#FFD6D6', textAlign: 'center', marginTop: 10, fontSize: 12, lineHeight: 18 },
     retryButton: { marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, backgroundColor: '#A78BFA', paddingHorizontal: 14, paddingVertical: 8 },
     retryLabel: { color: '#001019', fontSize: 12, fontWeight: '800' },
-    indicatorContainer: { position: 'absolute', top: '10%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999 },
+    indicatorContainer: { position: 'absolute', top: '10%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999, backgroundColor: 'rgba(10, 12, 20, 0.55)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)' },
     indicatorBar: { width: 90, height: 6, marginLeft: 10, borderRadius: 3, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.22)' },
     indicatorFill: { height: '100%', backgroundColor: '#A78BFA' },
     indicatorText: { color: '#fff', fontSize: 12, marginLeft: 8, fontWeight: '600' },
@@ -4969,19 +4982,21 @@ const styles = StyleSheet.create({
         maxWidth: 580,
         maxHeight: '85%',
         flexShrink: 1,
-        borderRadius: 24,
-        backgroundColor: 'rgba(18, 18, 18, 0.94)',
+        borderRadius: 22,
+        backgroundColor: 'rgba(14, 15, 22, 0.96)',
         paddingHorizontal: 20,
-        paddingVertical: 16,
+        paddingVertical: 18,
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.1)',
+        borderColor: 'rgba(167, 139, 250, 0.18)',
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 12 },
         shadowOpacity: 0.6,
         shadowRadius: 24,
         elevation: 10,
     },
-    modalTitle: { color: '#fff', fontSize: 20, fontWeight: '800', marginBottom: 10 },
+    modalTitle: { color: '#fff', fontSize: 19, fontWeight: '800', marginBottom: 4, letterSpacing: 0.2 },
+    modalHeaderBar: { width: 44, height: 3, borderRadius: 2, backgroundColor: '#A78BFA', marginBottom: 12 },
+    chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, marginBottom: 6 },
     externalSubRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
     externalSubBtn: {
         flex: 1,
@@ -5003,8 +5018,18 @@ const styles = StyleSheet.create({
     optionTitle: { color: '#fff', fontSize: 14, fontWeight: '700' },
     optionSubtitle: { color: '#9DB6CC', fontSize: 11, marginTop: 2 },
     optionActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    chipButton: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 8 },
-    chipButtonAccent: { backgroundColor: '#A78BFA' },
+    chipButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        borderRadius: 999,
+        paddingHorizontal: 13,
+        paddingVertical: 9,
+        backgroundColor: 'rgba(255, 255, 255, 0.06)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+    },
+    chipButtonAccent: { backgroundColor: '#A78BFA', borderColor: '#A78BFA' },
     chipLabel: { color: '#fff', fontSize: 12, fontWeight: '700' },
     chipLabelAccent: { color: '#001019' },
     closeSettingsBtn: { alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, backgroundColor: '#A78BFA' },
@@ -5021,14 +5046,14 @@ const styles = StyleSheet.create({
         borderColor: 'rgba(255, 255, 255, 0.04)',
     },
     trackButtonActive: {
-        backgroundColor: 'rgba(32, 185, 255, 0.2)',
+        backgroundColor: 'rgba(167, 139, 250, 0.14)',
         borderWidth: 1,
         borderColor: '#A78BFA',
     },
     trackButtonText: { color: '#fff', fontSize: 15, fontWeight: '600', marginLeft: 12 },
     trackButtonTextActive: { color: '#A78BFA', fontWeight: '800' },
     fileSizeText: { color: '#9DB6CC', fontSize: 12, marginTop: 2 },
-    fileSizeTextActive: { color: 'rgba(32, 185, 255, 0.8)' },
+    fileSizeTextActive: { color: '#A78BFA' },
     modalDescription: { color: '#9DB6CC', fontSize: 13, lineHeight: 18, marginBottom: 12 },
     noTracksText: { color: '#9DB6CC', fontSize: 13, textAlign: 'center', marginVertical: 24, fontWeight: '500' },
     nextEpisodeOverlayBtn: {
@@ -5131,15 +5156,19 @@ const styles = StyleSheet.create({
         left: 24,
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: 'rgba(18, 18, 24, 0.88)',
-        borderColor: 'rgba(167, 139, 250, 0.5)',
+        backgroundColor: 'rgba(10, 12, 20, 0.72)',
+        borderColor: 'rgba(167, 139, 250, 0.55)',
         borderWidth: 1,
-        borderRadius: 24,
-        paddingVertical: 8,
-        paddingHorizontal: 16,
+        borderRadius: 999,
+        paddingVertical: 9,
+        paddingHorizontal: 18,
         gap: 8,
         zIndex: 55,
         elevation: 8,
+        shadowColor: '#A78BFA',
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.35,
+        shadowRadius: 12,
     },
     skipIntroText: {
         color: '#FFFFFF',
