@@ -300,8 +300,9 @@ export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
 export const fetchStreamsFromAddon = async (addon, type, id, season, episode, signal) => {
     // Hoist queryId and cacheKey before the try block so the outer catch can
     // safely call inflightRequests.delete(cacheKey) without a ReferenceError.
+    const baseId = id ? String(id).split(':')[0] : id;
     const queryId = type === 'series' && season && episode
-        ? `${id}:${season}:${episode}`
+        ? `${baseId}:${season}:${episode}`
         : id;
     const cacheKey = `${addon.id}:${type}:${queryId}`;
     try {

@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   Linking,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Switch,
   StatusBar,
@@ -36,7 +37,7 @@ const AddonLogo = memo(({ uri, isCommunity, theme }) => {
         source={{ uri: secureUri }}
         style={{ width: 32, height: 32, borderRadius: 9 }}
         contentFit="cover"
-        cachePolicy="disk"
+        cachePolicy="memory-disk"
         transition={150}
         onError={() => setImgError(true)}
       />
@@ -289,6 +290,7 @@ export default function AddonsScreen() {
 
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
         style={styles.keyboardWrap}
       >
         {/* Header & Title */}
@@ -472,6 +474,7 @@ export default function AddonsScreen() {
                   onPress={async () => {
                     const val = newProviderSourceUrl.trim();
                     if (!val) return;
+                    Keyboard.dismiss();
                     let target = { author: 'custom', url: val };
                     if (val === 'vega-org') {
                       target = {
@@ -1041,6 +1044,7 @@ export default function AddonsScreen() {
               disabled={isInstallingCustom}
               onPress={async () => {
                 if (!newAddonUrl.trim() || isInstallingCustom) return;
+                Keyboard.dismiss();
                 setIsInstallingCustom(true);
                 try {
                   const result = await addAddon(newAddonUrl.trim());

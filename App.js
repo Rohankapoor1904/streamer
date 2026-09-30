@@ -22,17 +22,17 @@ const EMBEDDED_GATEWAY_HOST = '127.0.0.1:3045';
 let _nodeStarted = false;
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
-    ionicons: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/Ionicons.ttf'),
-    Ionicons: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/Ionicons.ttf'),
-    material: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialIcons.ttf'),
-    MaterialIcons: require('./node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialIcons.ttf'),
+  const [fontsLoaded, fontError] = useFonts({
     'Inter-Regular': Inter_400Regular,
     'Inter-Medium': Inter_500Medium,
     'Inter-SemiBold': Inter_600SemiBold,
     'Inter-Bold': Inter_700Bold,
     'Inter-ExtraBold': Inter_800ExtraBold,
   });
+
+  if (fontError) {
+    console.warn('[App] Font loading error, using system fonts fallback:', fontError);
+  }
 
   const readySubRef = useRef(null);
   const errSubRef = useRef(null);
@@ -240,7 +240,7 @@ export default function App() {
     }
   };
 
-  if (!fontsLoaded) {
+  if (!fontsLoaded && !fontError) {
     return null;
   }
 

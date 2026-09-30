@@ -84,7 +84,7 @@ try {
 }
 
 // --- Constants -----------------------------------------------------------------
-const CONTROL_HIDE_MS = 4200;
+const CONTROL_HIDE_MS = 3500;
 const SEEK_STEP_S = 10;
 const DOUBLE_TAP_DELAY_MS = 300;
 const INDICATOR_HIDE_MS = 1100;
@@ -503,12 +503,13 @@ const OptionRow = React.memo(({ title, subtitle, children }) => (
 // is slower; without memoization the ScrollView inside re-measured and re-laid
 // out every ~250ms which was one of the main causes of player unresponsiveness.
 const BottomMenuRow = React.memo(({
-    torrentFilesCount, selectedTextTrack, availableTextTracks, qualityIndex, speedIndex,
-    contentFit, muted, isExternalLoading, currentFileIdx,
+    torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
+    contentFit = 'contain', muted = false, isExternalLoading = false,
     streamsCount = 0, onStreamsOpen, isSeries = false, onEpisodesOpen,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
     onCycleContentFit, onToggleMute, onExternalPlay, onTrimOpen,
-    audioLabel, activeQualityLabel, qualityIconName, activeVideoHeight,
+    audioLabel, activeQualityLabel, qualityIconName = 'help-circle-outline', activeVideoHeight = 0,
+    accentColor = '#8B5CF6',
 }) => {
     const subtitleLabel = selectedTextTrack === -1
         ? 'Subtitles'
@@ -518,70 +519,172 @@ const BottomMenuRow = React.memo(({
             return name ? `Sub: ${name}` : `Sub: Track ${selectedTextTrack}`;
         })();
 
+    const isQualityCustom = QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0;
+    const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
+
     return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.bottomMenuRow}>
+        <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.bottomMenuRow}
+        >
+            {/* Streams Switcher (if > 1) */}
             {streamsCount > 1 && (
                 <TouchableOpacity
-                    style={[styles.menuButton, { borderColor: '#A78BFA', borderWidth: 1 }]}
+                    style={[styles.menuButton, styles.menuButtonActive]}
                     onPress={onStreamsOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel={`Streams (${streamsCount})`}
                 >
-                    <Ionicons name="server-outline" size={16} color="#A78BFA" />
-                    <Text style={[styles.menuButtonText, { color: '#A78BFA' }]}>
+                    <Ionicons name="server-outline" size={16} color={accentColor} />
+                    <Text style={[styles.menuButtonText, { color: accentColor }]}>
                         {`Streams (${streamsCount})`}
                     </Text>
                 </TouchableOpacity>
             )}
+
+            {/* Torrent Files (if > 1) */}
             {torrentFilesCount > 1 && (
                 <TouchableOpacity
-                    style={[styles.menuButton, { borderColor: '#A78BFA', borderWidth: 1 }]}
+                    style={[styles.menuButton, styles.menuButtonActive]}
                     onPress={onFilesOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel={`Files (${torrentFilesCount})`}
                 >
-                    <Ionicons name="list-outline" size={16} color="#A78BFA" />
-                    <Text style={[styles.menuButtonText, { color: '#A78BFA' }]}>
+                    <Ionicons name="list-outline" size={16} color={accentColor} />
+                    <Text style={[styles.menuButtonText, { color: accentColor }]}>
                         {`Files (${torrentFilesCount})`}
                     </Text>
                 </TouchableOpacity>
             )}
-            <TouchableOpacity style={styles.menuButton} onPress={onSubtitleOpen}>
-                <Ionicons name="chatbubble-ellipses-outline" size={16} color={selectedTextTrack !== -1 ? '#A78BFA' : '#fff'} />
-                <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: '#A78BFA' }]}>
+
+            {/* Subtitles selector */}
+            <TouchableOpacity
+                style={[styles.menuButton, selectedTextTrack !== -1 && styles.menuButtonActive]}
+                onPress={onSubtitleOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Subtitles"
+            >
+                <Ionicons
+                    name="chatbubble-ellipses-outline"
+                    size={16}
+                    color={selectedTextTrack !== -1 ? accentColor : '#fff'}
+                />
+                <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]}>
                     {subtitleLabel}
                 </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.menuButton} onPress={onAudioOpen}>
+
+            {/* Audio track selector */}
+            <TouchableOpacity
+                style={styles.menuButton}
+                onPress={onAudioOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Audio Track"
+            >
                 <Ionicons name="musical-notes-outline" size={16} color="#fff" />
                 <Text style={styles.menuButtonText}>{audioLabel}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.menuButton} onPress={onQualityOpen}>
-                <Ionicons name={qualityIconName} size={16} color={QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0 ? '#A78BFA' : '#fff'} />
-                <Text style={[styles.menuButtonText, QUALITY_OPTIONS[qualityIndex] !== 'Auto' && { color: '#A78BFA' }]}>
+
+            {/* Episodes (for series) */}
+            {isSeries && (
+                <TouchableOpacity
+                    style={styles.menuButton}
+                    onPress={onEpisodesOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel="Series Episodes"
+                >
+                    <Ionicons name="albums-outline" size={16} color="#fff" />
+                    <Text style={styles.menuButtonText}>Episodes</Text>
+                </TouchableOpacity>
+            )}
+
+            {/* Quality selector */}
+            <TouchableOpacity
+                style={[styles.menuButton, isQualityCustom && styles.menuButtonActive]}
+                onPress={onQualityOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Quality"
+            >
+                <Ionicons
+                    name={qualityIconName}
+                    size={16}
+                    color={isQualityCustom ? accentColor : '#fff'}
+                />
+                <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]}>
                     {activeQualityLabel}
                 </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.menuButton} onPress={onSpeedOpen}>
-                <Ionicons name="speedometer-outline" size={16} color="#fff" />
-                <Text style={[styles.menuButtonText, SPEED_OPTIONS[speedIndex] !== 1 && { color: '#A78BFA' }]}>
-                    {SPEED_OPTIONS[speedIndex] + 'x'}
+
+            {/* Playback Speed */}
+            <TouchableOpacity
+                style={[styles.menuButton, isSpeedCustom && styles.menuButtonActive]}
+                onPress={onSpeedOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Playback Speed"
+            >
+                <Ionicons
+                    name="speedometer-outline"
+                    size={16}
+                    color={isSpeedCustom ? accentColor : '#fff'}
+                />
+                <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]}>
+                    {`${SPEED_OPTIONS[speedIndex]}x`}
                 </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.menuButton} onPress={onCycleContentFit}>
+
+            {/* Aspect Ratio / Content Fit */}
+            <TouchableOpacity
+                style={styles.menuButton}
+                onPress={onCycleContentFit}
+                activeOpacity={0.7}
+                accessibilityLabel="Aspect Ratio"
+            >
                 <Ionicons name="expand-outline" size={16} color="#fff" />
                 <Text style={styles.menuButtonText}>{CONTENT_FIT_LABELS[contentFit]}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.menuButton} onPress={onToggleMute}>
-                <Ionicons name={muted ? 'volume-mute-outline' : 'volume-high-outline'} size={16} color={muted ? '#ff6b6b' : '#fff'} />
-                <Text style={[styles.menuButtonText, muted && { color: '#ff6b6b' }]}>
+
+            {/* Mute / Unmute */}
+            <TouchableOpacity
+                style={[styles.menuButton, muted && { backgroundColor: 'rgba(239, 68, 68, 0.2)', borderColor: 'rgba(239, 68, 68, 0.5)' }]}
+                onPress={onToggleMute}
+                activeOpacity={0.7}
+                accessibilityLabel={muted ? "Unmute" : "Mute"}
+            >
+                <Ionicons
+                    name={muted ? "volume-mute-outline" : "volume-high-outline"}
+                    size={16}
+                    color={muted ? "#ef4444" : "#fff"}
+                />
+                <Text style={[styles.menuButtonText, muted && { color: "#ef4444" }]}>
                     {muted ? 'Unmute' : 'Mute'}
                 </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.menuButton, { borderColor: '#E50914', borderWidth: 1 }]} onPress={onTrimOpen}>
-                <Ionicons name="cut" size={16} color="#E50914" />
-                <Text style={[styles.menuButtonText, { color: '#E50914', fontWeight: '800' }]}>Trim Clip</Text>
+
+            {/* Trim Clip */}
+            <TouchableOpacity
+                style={styles.menuButton}
+                onPress={onTrimOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Trim Clip"
+            >
+                <Ionicons name="cut-outline" size={16} color="#f43f5e" />
+                <Text style={[styles.menuButtonText, { color: '#f43f5e' }]}>Trim Clip</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.menuButton} onPress={onExternalPlay} disabled={isExternalLoading}>
-                {isExternalLoading
-                    ? <ActivityIndicator size="small" color="#A9DFFF" />
-                    : <Ionicons name="open-outline" size={16} color="#A9DFFF" />}
+
+            {/* External Player */}
+            <TouchableOpacity
+                style={styles.menuButton}
+                onPress={onExternalPlay}
+                disabled={isExternalLoading}
+                activeOpacity={0.7}
+                accessibilityLabel="External Player"
+            >
+                {isExternalLoading ? (
+                    <ActivityIndicator size="small" color="#A9DFFF" />
+                ) : (
+                    <Ionicons name="open-outline" size={16} color="#A9DFFF" />
+                )}
                 <Text style={[styles.menuButtonText, { color: '#A9DFFF' }]}>External</Text>
             </TouchableOpacity>
         </ScrollView>
@@ -630,6 +733,7 @@ export default function PlayerScreen() {
     }, [url]);
 
     const [streamsModalOpen, setStreamsModalOpen] = useState(false);
+    const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const [episodesModalOpen, setEpisodesModalOpen] = useState(false);
     const [trimModalOpen, setTrimModalOpen] = useState(false);
     // TRIM FIX: plain state is stale inside the AppState listener closure
@@ -1037,6 +1141,8 @@ export default function PlayerScreen() {
     const currentBrightnessRef = useRef(0.5);
     const isDraggingRef = useRef(false);
     const dragStartValueRef = useRef(0);
+    const scrubStartPosRef = useRef(0);
+    const scrubDeltaRef = useRef(0);
     const activeControlRef = useRef(null);
     const indicatorTimerRef = useRef(null);
     const inactivityTimerRef = useRef(null);
@@ -1065,6 +1171,9 @@ export default function PlayerScreen() {
     // FIX[2]: track whether stream already started for adaptive error debounce
     const hasReceivedProgressRef = useRef(false);
     const progressTicksRef = useRef(0);
+    // Track first decoded frame rendered to eliminate double-wait blank screen glitch
+    const isFirstFrameRenderedRef = useRef(false);
+    const [isFirstFrameRendered, setIsFirstFrameRendered] = useState(false);
     // Once the initial overlay has been dismissed, prevent onVlcBuffer from
     // ever restoring isBuffering=true (which re-shows the overlay when audio
     // is already playing). Set permanently on first overlay dismiss.
@@ -1094,6 +1203,8 @@ export default function PlayerScreen() {
     const resetInitialLoadState = useCallback(() => {
         hasReceivedProgressRef.current = false;
         progressTicksRef.current = 0;
+        isFirstFrameRenderedRef.current = false;
+        setIsFirstFrameRendered(false);
         overlayDismissedRef.current = false;
         isResolvingNextEpRef.current = false;
         setIsResolvingNextEp(false);
@@ -1140,7 +1251,7 @@ export default function PlayerScreen() {
 
     // Incremented on retry to force VLC remount
     const [retryKey, setRetryKey] = useState(0);
-    const [isReadyToPlay, setIsReadyToPlay] = useState(false);
+    const [isReadyToPlay, setIsReadyToPlay] = useState(true);
 
     const progressRatio = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
 
@@ -1314,7 +1425,7 @@ export default function PlayerScreen() {
         }, debounceMs);
     }, [safeUrl, cancelErrorDebounce]);
 
-    // Lock to landscape after a short delay and defer player loading until transition complete
+    // Lock to landscape asynchronously; player pipeline warms up immediately on mount
     useEffect(() => {
         let active = true;
         setIsPlayerActive(true);
@@ -1333,7 +1444,7 @@ export default function PlayerScreen() {
             });
         };
 
-        const timer = setTimeout(lockLandscape, 60);
+        const timer = setTimeout(lockLandscape, 40);
 
         return () => {
             active = false;
@@ -1583,6 +1694,7 @@ export default function PlayerScreen() {
 
         return () => {
             isCancelled = true;
+            setIsPlaying(false);
             if (removeVolumeSub) removeVolumeSub();
             if (!Platform.isTV) {
                 try { Brightness.restoreSystemBrightnessAsync().catch(() => {}); } catch (_) {}
@@ -1723,9 +1835,9 @@ export default function PlayerScreen() {
         if (controlHideTimerRef.current) clearTimeout(controlHideTimerRef.current);
         // Do NOT auto-hide while buffering â€” the loading spinner lives inside
         // the controls overlay; hiding controls would hide the spinner too.
-        if (!isControlsVisible || !isPlaying || settingsOpen || audioMenuOpen || qualityMenuOpen || subtitleMenuOpen || filesModalOpen || isBuffering) return undefined;
+        if (!isControlsVisible || !isPlaying || settingsOpen || moreMenuOpen || audioMenuOpen || qualityMenuOpen || subtitleMenuOpen || filesModalOpen || isBuffering) return undefined;
         controlHideTimerRef.current = setTimeout(() => setIsControlsVisible(false), CONTROL_HIDE_MS);
-    }, [isControlsVisible, isPlaying, settingsOpen, audioMenuOpen, qualityMenuOpen, subtitleMenuOpen, filesModalOpen, isBuffering, lastInteraction]);
+    }, [isControlsVisible, isPlaying, settingsOpen, moreMenuOpen, audioMenuOpen, qualityMenuOpen, subtitleMenuOpen, filesModalOpen, isBuffering, lastInteraction]);
 
     // Reset subtitles and audio when stream changes
     useEffect(() => {
@@ -1848,11 +1960,11 @@ export default function PlayerScreen() {
         return () => pulse.stop();
     }, [isBuffering, showInitialLoad, stremioPulseAnim]);
 
-    // Animate controls overlay opacity natively
+    // Animate controls overlay opacity natively (smooth 300ms transition)
     useEffect(() => {
         Animated.timing(controlsOpacity, {
             toValue: isControlsVisible && !isLocked ? 1 : 0,
-            duration: 250,
+            duration: 300,
             useNativeDriver: true,
         }).start();
     }, [isControlsVisible, isLocked, controlsOpacity]);
@@ -1911,8 +2023,8 @@ export default function PlayerScreen() {
             : (Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
                 ? effectiveStartTime
                 : (savedPositionRef.current || savedPosition || 0));
-        // No resume seek needed at all — allow immediate dismissal.
-        if (targetPos <= 10) return true;
+        // No resume seek needed at all — allow dismissal once first frame is painted or progress ticks advance
+        if (targetPos <= 10) return isFirstFrameRenderedRef.current || progressTicksRef.current >= 3;
         // Resume seek is required but has NOT been issued to VLC yet — keep the
         // overlay covering until the seek has actually been sent. Without this
         // guard, !initialSeekDoneRef.current was truthy on mount and the old
@@ -1921,7 +2033,7 @@ export default function PlayerScreen() {
         if (!initialSeekDoneRef.current) return false;
         const livePos = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0);
         // Tolerate a small keyframe gap below the exact seek target.
-        if (livePos >= targetPos - 5) return true;
+        if (livePos >= targetPos - 5 && (isFirstFrameRenderedRef.current || progressTicksRef.current >= 2)) return true;
         // Safety: if playback has been actively advancing for several ticks
         // (livePos > 2) the resume target gate must not stay stuck forever
         // when a direct stream couldn't honour the exact seek position.
@@ -1983,6 +2095,15 @@ export default function PlayerScreen() {
             setShowInitialLoad(false);
         }, 1100);
     }, [progressAnim, overlayOpacity]);
+
+    const onVlcPlaying = useCallback(() => {
+        isFirstFrameRenderedRef.current = true;
+        setIsFirstFrameRendered(true);
+        cancelErrorDebounce();
+        if (hasLandedAtResumeTarget()) {
+            dismissInitialOverlay();
+        }
+    }, [cancelErrorDebounce, hasLandedAtResumeTarget, dismissInitialOverlay]);
 
     const onVlcLoad = useCallback((meta) => {
         // FIX[7]: a fast errorâ†’load sequence (e.g. VLC re-probing) must cancel
@@ -2092,6 +2213,8 @@ export default function PlayerScreen() {
         // mark hasReceivedProgressRef = true immediately so error handlers know playback is active!
         if (ct > 0 || progressTicksRef.current >= 2) {
             hasReceivedProgressRef.current = true;
+            isFirstFrameRenderedRef.current = true;
+            setIsFirstFrameRendered(true);
             if (isResolvingNextEpRef.current) {
                 isResolvingNextEpRef.current = false;
                 setIsResolvingNextEp(false);
@@ -2239,14 +2362,11 @@ export default function PlayerScreen() {
             return;
         }
 
-        // Buffer full (rate >= 100): VLC's decoder is about to start (or has
-        // already started) outputting audio/video frames. Dismiss the overlay
-        // NOW — waiting for onProgress creates a gap where audio plays but the
-        // loading screen is still visible. On resumed sessions though, the
-        // buffer fills at position 0 first; wait until VLC has landed on the
-        // resume seek target so the jump to the saved position stays hidden.
+        // Buffer full (rate >= 100): VLC's decoder is ready or starting output.
+        // Synchronize dismissal strictly with first rendered frame & resume target landing
+        // to prevent premature dismissal revealing blank black surface with 00:00 timeline.
         if (!buffering) {
-            if (hasLandedAtResumeTarget()) {
+            if (isFirstFrameRenderedRef.current && hasLandedAtResumeTarget()) {
                 dismissInitialOverlay();
             }
             return;
@@ -2309,12 +2429,14 @@ export default function PlayerScreen() {
         const addonId = route.params?.targetAddonId;
         const addonName = route.params?.targetAddonName;
         const targetMeta = meta || route.params?.meta || {};
-        const mediaId = targetMeta?.id || id;
+        const rawMediaId = targetMeta?.id || id;
+        const mediaId = rawMediaId ? String(rawMediaId).split(':')[0] : id;
         const streamType = isSeries ? 'series' : 'movie';
         const targetS = isSeries ? currentSeason : null;
         const targetE = isSeries ? currentEpisode : null;
+        const effectiveAddons = (Array.isArray(addons) && addons.length > 0) ? addons : getInbuiltAddons();
 
-        if (!provider && !addonId && !addonName && (!addons || addons.length === 0)) {
+        if (!provider && !addonId && !addonName && (!effectiveAddons || effectiveAddons.length === 0)) {
             return false;
         }
 
@@ -2369,10 +2491,10 @@ export default function PlayerScreen() {
             }
 
             // 3. Try all addons
-            if (freshStreams.length === 0 && Array.isArray(addons) && addons.length > 0) {
+            if (freshStreams.length === 0 && Array.isArray(effectiveAddons) && effectiveAddons.length > 0) {
                 try {
                     const allStreams = await searchAllAddons(
-                        addons,
+                        effectiveAddons,
                         streamType,
                         mediaId,
                         targetS,
@@ -2485,7 +2607,7 @@ export default function PlayerScreen() {
 
         // If the stream never started playing (e.g. expired direct link from Continue Watching),
         // automatically attempt to refresh the stream link from provider/addons!
-        if (!hasStartedPlayback && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0))) {
+        if (!hasStartedPlayback && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
             cancelErrorDebounce();
             refreshCurrentStream().then((refreshed) => {
                 if (!refreshed) {
@@ -3017,15 +3139,27 @@ export default function PlayerScreen() {
         indicatorTimerRef.current = setTimeout(() => setIndicator(null), INDICATOR_HIDE_MS);
     }, []);
 
-    // Gesture PanResponder
+    // Gesture PanResponder (Vertical Brightness/Volume + Horizontal Precision Scrubbing + Right-Edge Episode Swipe)
     const panResponder = useMemo(() => PanResponder.create({
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 14 && Math.abs(g.dx) < 20,
+        onMoveShouldSetPanResponder: (_, g) => (Math.abs(g.dy) > 12 && Math.abs(g.dx) < 25) || (Math.abs(g.dx) > 22 && Math.abs(g.dy) < 20),
         onPanResponderGrant: (evt) => {
             isDraggingRef.current = false;
-            const threshold = Dimensions.get('window').width / 2;
+            const screenWidth = Dimensions.get('window').width;
+            const threshold = screenWidth / 2;
+            const pageX = evt.nativeEvent.pageX;
+
+            // Check if user initiated swipe from the right edge to open episodes
+            if (pageX > screenWidth - 55 && hasEpisodes) {
+                activeControlRef.current = 'edge-swipe';
+                return;
+            }
+
+            scrubStartPosRef.current = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
+            scrubDeltaRef.current = 0;
+
             // Skip brightness controls on Android TV and fall back to volume adjusting on the left side too
-            if (evt.nativeEvent.pageX < threshold && !Platform.isTV) {
+            if (pageX < threshold && !Platform.isTV) {
                 activeControlRef.current = 'brightness';
                 dragStartValueRef.current = currentBrightnessRef.current;
             } else {
@@ -3034,6 +3168,37 @@ export default function PlayerScreen() {
             }
         },
         onPanResponderMove: (_, g) => {
+            if (activeControlRef.current === 'edge-swipe') {
+                if (g.dx < -40) {
+                    activeControlRef.current = null;
+                    onEpisodesOpenCb();
+                }
+                return;
+            }
+
+            // Decide if gesture is horizontal scrubbing or vertical volume/brightness
+            if (!isDraggingRef.current) {
+                if (Math.abs(g.dx) > 22 && Math.abs(g.dx) > Math.abs(g.dy) * 1.3) {
+                    activeControlRef.current = 'seek';
+                }
+            }
+
+            if (activeControlRef.current === 'seek') {
+                isDraggingRef.current = true;
+                const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+                const scale = dur > 3600 ? 0.35 : 0.25;
+                const deltaSec = g.dx * scale;
+                scrubDeltaRef.current = deltaSec;
+                const targetSec = clamp(scrubStartPosRef.current + deltaSec, 0, dur > 0 ? dur : 999999);
+                setIndicator({
+                    type: 'seek',
+                    delta: deltaSec,
+                    targetTime: targetSec,
+                });
+                return;
+            }
+
+            // Vertical gestures for brightness and volume
             if (Math.abs(g.dy) <= 8) return;
             isDraggingRef.current = true;
             const newValue = clamp(dragStartValueRef.current + (-g.dy / 340), 0, 1);
@@ -3048,9 +3213,20 @@ export default function PlayerScreen() {
                 setIndicator({ type: 'volume', value: newValue });
             }
         },
-        onPanResponderRelease: () => { if (isDraggingRef.current) clearIndicatorLater(); },
-        onPanResponderTerminate: () => { clearIndicatorLater(); },
-    }), [clearIndicatorLater]);
+        onPanResponderRelease: () => {
+            if (isDraggingRef.current) {
+                if (activeControlRef.current === 'seek' && Math.abs(scrubDeltaRef.current) > 1) {
+                    seekBy(scrubDeltaRef.current);
+                }
+                clearIndicatorLater();
+            }
+            activeControlRef.current = null;
+        },
+        onPanResponderTerminate: () => {
+            clearIndicatorLater();
+            activeControlRef.current = null;
+        },
+    }), [clearIndicatorLater, hasEpisodes, currentTime, duration, onEpisodesOpenCb, seekBy]);
 
     // --- Timeline touch handlers (raw responder, no PanResponder) ---------------
     // Using the raw responder system (not PanResponder) avoids the nested-
@@ -3205,6 +3381,7 @@ export default function PlayerScreen() {
     const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
     const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setStreamsModalOpen(true); }, []);
     const onEpisodesOpenCb = useCallback(() => { setIsControlsVisible(false); setEpisodesModalOpen(true); }, []);
+    const onMoreOpenCb     = useCallback(() => { setIsControlsVisible(false); setMoreMenuOpen(true); }, []);
     const onTrimOpenCb     = useCallback(() => {
         // Quick HLS guard - HLS cannot be trimmed via MediaExtractor, would be blank.
         const lowerUrl = (safeUrl || '').toLowerCase();
@@ -3609,6 +3786,15 @@ export default function PlayerScreen() {
                 contentFit === 'cover' && styles.videoWrapCover,
                 contentFit === 'fill' && styles.videoWrapFill,
             ]} pointerEvents="none">
+                {/* Poster backdrop behind surface to eliminate any momentary black-screen flashes */}
+                {Boolean(finalBackground || poster) && (
+                    <Image
+                        source={{ uri: finalBackground || poster }}
+                        style={StyleSheet.absoluteFillObject}
+                        contentFit="cover"
+                        cachePolicy="memory-disk"
+                    />
+                )}
                 {isReadyToPlay && (
                     <VlcPlayer
                         key={audioUrl + '::' + retryKey}
@@ -3629,6 +3815,7 @@ export default function PlayerScreen() {
                         subtitleUri={externalSubtitleUri || undefined}
                         autoplay
                         resizeMode={contentFit === 'fill' ? 'fill' : contentFit}
+                        onPlaying={onVlcPlaying}
                         onLoad={onVlcLoad}
                         onProgress={onVlcProgress}
                         onBuffering={onVlcBuffer}
@@ -3681,10 +3868,24 @@ export default function PlayerScreen() {
                     <Text style={styles.doubleTapLabel}>+10s</Text>
                 </Animated.View>
 
-                {/* Brightness/volume indicator */}
+                {/* Brightness/volume/seek indicator HUD */}
                 {indicator && (
                     <View style={styles.indicatorContainer} pointerEvents="none">
-                        {indicator.type === 'brightness-denied' ? (
+                        {indicator.type === 'seek' ? (
+                            <View style={styles.seekHudInner}>
+                                <Ionicons
+                                    name={indicator.delta >= 0 ? "play-forward" : "play-back"}
+                                    size={24}
+                                    color="#fff"
+                                />
+                                <View style={{ alignItems: 'center', marginLeft: 10 }}>
+                                    <Text style={styles.seekHudTime}>{formatTime(indicator.targetTime)}</Text>
+                                    <Text style={styles.seekHudDelta}>
+                                        {indicator.delta >= 0 ? `+${Math.round(indicator.delta)}s` : `${Math.round(indicator.delta)}s`}
+                                    </Text>
+                                </View>
+                            </View>
+                        ) : indicator.type === 'brightness-denied' ? (
                             <>
                                 <Ionicons name="lock-closed" size={24} color="#ff6b6b" />
                                 <Text style={styles.indicatorText}>Brightness permission required</Text>
@@ -3732,12 +3933,9 @@ export default function PlayerScreen() {
                         }
                     ]}
                 >
-                        {/* Scrim */}
-                        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(0,0,0,0.25)' }]} pointerEvents="none" />
-
                         {/* Top bar (Immersive full-bleed gradient) */}
                         <LinearGradient
-                            colors={['rgba(0,0,0,0.85)', 'rgba(0,0,0,0.3)', 'transparent']}
+                            colors={['rgba(0,0,0,0.85)', 'rgba(0,0,0,0.4)', 'rgba(0,0,0,0.1)', 'transparent']}
                             pointerEvents="box-none"
                             style={[styles.topBar, {
                                 paddingTop: Math.max(16, insets.top),
@@ -3750,37 +3948,47 @@ export default function PlayerScreen() {
                                     style={styles.headerBtn}
                                     onPress={handleClose}
                                     hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                    accessibilityLabel="Go back"
                                 >
-                                    <Ionicons name="chevron-back" size={28} color="#fff" />
+                                    <Ionicons name="chevron-back" size={26} color="#fff" />
                                 </TouchableOpacity>
                                 <View style={styles.titleWrap}>
                                     <Text style={styles.title} numberOfLines={1}>{displayTitle}</Text>
                                     <View style={styles.metaChipRow} pointerEvents="none">
                                         {isSeries ? (
-                                            <View style={styles.metaChip}>
-                                                <Text style={styles.metaChipText}>{`S${currentSeason || 1} E${currentEpisode || 1}`}</Text>
+                                            <View style={styles.metaChipClean}>
+                                                <Text style={styles.metaChipTextClean}>{`S${currentSeason || 1} • E${currentEpisode || 1}`}</Text>
+                                                {activeQualityLabel && activeQualityLabel !== 'Auto' && (
+                                                    <>
+                                                        <Text style={styles.metaChipDot}>•</Text>
+                                                        <Text style={styles.metaChipTextClean}>{activeQualityLabel}</Text>
+                                                    </>
+                                                )}
                                             </View>
-                                        ) : null}
-                                        <View style={styles.metaChip}>
-                                            <Ionicons name={qualityIconName} size={10} color="#A9DFFF" />
-                                            <Text style={styles.metaChipText}>{activeQualityLabel}</Text>
-                                        </View>
-                                        <View style={styles.metaChip}>
-                                            <Ionicons name="speedometer-outline" size={10} color="#A9DFFF" />
-                                            <Text style={styles.metaChipText}>{`${SPEED_OPTIONS[speedIndex]}x`}</Text>
-                                        </View>
-                                        <View style={styles.metaChip}>
-                                            <Ionicons name="volume-medium-outline" size={10} color="#A9DFFF" />
-                                            <Text style={styles.metaChipText} numberOfLines={1}>{formatAudioShortcode(currentAudioLabel)}</Text>
-                                        </View>
+                                        ) : (
+                                            <View style={styles.metaChipClean}>
+                                                <Text style={styles.metaChipTextClean}>{activeQualityLabel || 'HD'}</Text>
+                                            </View>
+                                        )}
                                     </View>
                                 </View>
                             </View>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                {hasEpisodes && (
+                                    <TouchableOpacity
+                                        style={styles.headerBtn}
+                                        onPress={onEpisodesOpenCb}
+                                        hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                        accessibilityLabel="Episodes List"
+                                    >
+                                        <Ionicons name="albums-outline" size={20} color="#fff" />
+                                    </TouchableOpacity>
+                                )}
                                 <TouchableOpacity
                                     style={styles.headerBtn}
                                     onPress={() => { setIsLocked(true); setIsControlsVisible(false); }}
                                     hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                    accessibilityLabel="Lock screen"
                                 >
                                     <Ionicons name="lock-open-outline" size={20} color="#fff" />
                                 </TouchableOpacity>
@@ -3789,6 +3997,7 @@ export default function PlayerScreen() {
                                         style={styles.headerBtn}
                                         onPress={() => ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE)}
                                         hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                        accessibilityLabel="Orientation"
                                     >
                                         <Ionicons name="sync-outline" size={20} color="#fff" />
                                     </TouchableOpacity>
@@ -3796,22 +4005,21 @@ export default function PlayerScreen() {
                             </View>
                         </LinearGradient>
 
-                        {/* Center play/pause button â€” hidden while buffering so
-                            the loading spinner is unobstructed */}
+                        {/* Center play/pause & 10s seek controls */}
                         {!isBuffering && (
                             <View style={styles.centerControls} pointerEvents="box-none">
-                                {prevEpisodeObj && (
-                                    <TouchableOpacity
-                                        style={styles.centerBtnSecondary}
-                                        onPress={handlePlayPrevEpisode}
-                                        disabled={isResolvingNextEp}
-                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                        activeOpacity={0.7}
-                                    >
-                                        <Ionicons name="play-skip-back" size={28} color="#fff" style={{ marginRight: 2 }} />
-                                    </TouchableOpacity>
-                                )}
+                                {/* Rewind 10s */}
+                                <TouchableOpacity
+                                    style={styles.centerBtnSecondary}
+                                    onPress={() => seekBy(-SEEK_STEP_S)}
+                                    hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                    activeOpacity={0.7}
+                                    accessibilityLabel="Rewind 10 seconds"
+                                >
+                                    <MaterialIcons name="replay-10" size={32} color="#fff" />
+                                </TouchableOpacity>
 
+                                {/* Hero Play / Pause */}
                                 <TouchableOpacity
                                     style={styles.centerBtnPrimary}
                                     onPress={togglePlayPause}
@@ -3819,32 +4027,33 @@ export default function PlayerScreen() {
                                     onPressOut={endBoost}
                                     delayLongPress={450}
                                     hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                    activeOpacity={0.7}
+                                    activeOpacity={0.75}
+                                    accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
                                 >
-                                    <Ionicons name={isPlaying ? 'pause' : 'play'} size={58} color="#fff" style={isPlaying ? undefined : { marginLeft: 6 }} />
+                                    <Ionicons
+                                        name={isPlaying ? 'pause' : 'play'}
+                                        size={44}
+                                        color="#fff"
+                                        style={isPlaying ? undefined : { marginLeft: 3 }}
+                                    />
                                 </TouchableOpacity>
 
-                                {nextEpisodeObj && (
-                                    <TouchableOpacity
-                                        style={styles.centerBtnSecondary}
-                                        onPress={handlePlayNextEpisode}
-                                        disabled={isResolvingNextEp}
-                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                        activeOpacity={0.7}
-                                    >
-                                        {isResolvingNextEp ? (
-                                            <ActivityIndicator size="small" color="#fff" />
-                                        ) : (
-                                            <Ionicons name="play-skip-forward" size={28} color="#fff" style={{ marginLeft: 2 }} />
-                                        )}
-                                    </TouchableOpacity>
-                                )}
+                                {/* Forward 10s */}
+                                <TouchableOpacity
+                                    style={styles.centerBtnSecondary}
+                                    onPress={() => seekBy(SEEK_STEP_S)}
+                                    hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                    activeOpacity={0.7}
+                                    accessibilityLabel="Fast forward 10 seconds"
+                                >
+                                    <MaterialIcons name="forward-10" size={32} color="#fff" />
+                                </TouchableOpacity>
                             </View>
                         )}
 
-                        {/* Bottom dock (Immersive full-bleed gradient) */}
+                        {/* Bottom dock (Cinematic full-bleed gradient) */}
                         <LinearGradient
-                            colors={['transparent', 'rgba(0,0,0,0.4)', 'rgba(0,0,0,0.85)']}
+                            colors={['transparent', 'rgba(0,0,0,0.3)', 'rgba(0,0,0,0.7)', 'rgba(0,0,0,0.92)']}
                             pointerEvents="box-none"
                             style={[styles.bottomDock, {
                                 paddingBottom: Math.max(16, insets.bottom),
@@ -3872,23 +4081,20 @@ export default function PlayerScreen() {
                                     </Text>
                                 </TouchableOpacity>
                                 <View style={styles.trackCenter}>
-                                    {/* Large 44px touch area â€” handles both tap-to-seek and
-                                        drag-to-scrub via a dedicated raw responder that refuses
-                                        termination so the parent brightness/volume gesture
-                                        cannot steal a horizontal scrub. */}
+                                    {/* Large touch area — handles both tap-to-seek and drag-to-scrub */}
                                     <View
                                         focusable={Platform.isTV}
                                         ref={(r) => {
-                                            progressBarRef.current = r;
-                                            if (r) {
-                                                const handle = findNodeHandle(r);
-                                                if (handle) {
-                                                    r.setNativeProps({
-                                                        nextFocusLeft: handle,
-                                                        nextFocusRight: handle,
-                                                    });
-                                                }
-                                            }
+                                             progressBarRef.current = r;
+                                             if (r) {
+                                                 const handle = findNodeHandle(r);
+                                                 if (handle) {
+                                                     r.setNativeProps({
+                                                         nextFocusLeft: handle,
+                                                         nextFocusRight: handle,
+                                                     });
+                                                 }
+                                             }
                                         }}
                                         hasTVPreferredFocus={Platform.isTV && isControlsVisible}
                                         onFocus={() => setIsProgressBarFocused(true)}
@@ -3898,8 +4104,6 @@ export default function PlayerScreen() {
                                             progressWidthRef.current = e.nativeEvent.layout.width;
                                             setProgressWidth(e.nativeEvent.layout.width);
                                         }}
-                                        // Raw responder system â€” no nested PanResponder conflict.
-                                        // Capture phase claim ensures we beat the parent PanResponder.
                                         onStartShouldSetResponder={() => true}
                                         onStartShouldSetResponderCapture={() => true}
                                         onMoveShouldSetResponder={() => true}
@@ -3910,9 +4114,6 @@ export default function PlayerScreen() {
                                         onResponderRelease={onTimelineResponderRelease}
                                         onResponderTerminate={onTimelineResponderRelease}
                                     >
-                                        {/* pointerEvents="none" on the track means all touches
-                                            fall through to progressHitArea, keeping locationX
-                                            always relative to the hit area (never to a child). */}
                                         <View
                                             style={[
                                                 styles.progressTrack,
@@ -3921,10 +4122,14 @@ export default function PlayerScreen() {
                                             ]}
                                             pointerEvents="none"
                                         >
-                                            <View style={[styles.progressFill, { width: (progressRatio * 100) + '%' }]} />
+                                            {/* Buffer progress bar */}
+                                            {loadProgress > 0 && (
+                                                <View style={[styles.progressBuffer, { width: `${Math.min(100, Math.max(0, loadProgress))}%` }]} />
+                                            )}
+                                            {/* Played progress fill */}
+                                            <View style={[styles.progressFill, { width: (progressRatio * 100) + '%', backgroundColor: accentColor }]} />
                                         </View>
-                                        {/* Dot rendered as sibling of the track so Android
-                                            never clips it inside the track bounds. */}
+                                        {/* Dot rendered as sibling of the track */}
                                         <View
                                             style={[
                                                 styles.progressDot,
@@ -3933,19 +4138,21 @@ export default function PlayerScreen() {
                                                 {
                                                     left: progressWidth > 0
                                                         ? clamp(
-                                                            progressWidth * progressRatio - (isDraggingTimeline ? 14 : isProgressBarFocused ? 12 : 8),
+                                                            progressWidth * progressRatio - (isDraggingTimeline ? 9 : isProgressBarFocused ? 8 : 6),
                                                             0,
-                                                            progressWidth - (isDraggingTimeline ? 28 : isProgressBarFocused ? 24 : 16)
+                                                            progressWidth - (isDraggingTimeline ? 18 : isProgressBarFocused ? 16 : 12)
                                                         )
                                                         : 0,
                                                 }
                                             ]}
                                             pointerEvents="none"
                                         >
-                                            {/* Floating time bubble above the scrubber dot â€” visible during drag */}
+                                            {/* Floating time bubble above the scrubber dot — visible during drag */}
                                             {isDraggingTimeline && (
                                                 <View style={styles.scrubTimeBubble} pointerEvents="none">
-                                                    <Text style={styles.scrubTimeBubbleText}>{formatTime(dragPreviewTime)}</Text>
+                                                    <Text style={styles.scrubTimeBubbleText}>
+                                                        {`${formatTime(dragPreviewTime)} / ${formatTime(duration)}`}
+                                                    </Text>
                                                 </View>
                                             )}
                                         </View>
@@ -3956,9 +4163,8 @@ export default function PlayerScreen() {
                                 </Text>
                             </View>
 
-
                             <BottomMenuRow
-                                torrentFilesCount={torrentFiles.length}
+                                torrentFilesCount={torrentFiles?.length || 0}
                                 selectedTextTrack={selectedTextTrack}
                                 availableTextTracks={availableTextTracks}
                                 qualityIndex={qualityIndex}
@@ -3966,10 +4172,9 @@ export default function PlayerScreen() {
                                 contentFit={contentFit}
                                 muted={muted}
                                 isExternalLoading={isExternalLoading}
-                                currentFileIdx={currentFileIdx}
-                                streamsCount={streamsList.length}
-                                onStreamsOpen={onStreamsOpenCb}
+                                streamsCount={streamsList?.length || 0}
                                 isSeries={mediaType === 'series' && Array.isArray(meta?.videos) && meta.videos.length > 0}
+                                onStreamsOpen={onStreamsOpenCb}
                                 onEpisodesOpen={onEpisodesOpenCb}
                                 onFilesOpen={onFilesOpenCb}
                                 onSubtitleOpen={onSubtitleOpenCb}
@@ -3978,12 +4183,13 @@ export default function PlayerScreen() {
                                 onSpeedOpen={onSpeedOpenCb}
                                 onCycleContentFit={cycleContentFit}
                                 onToggleMute={onToggleMuteCb}
-                                onExternalPlay={handleExternalPlay}
                                 onTrimOpen={onTrimOpenCb}
+                                onExternalPlay={handleExternalPlay}
                                 audioLabel={audioLabel}
                                 activeQualityLabel={activeQualityLabel}
                                 qualityIconName={qualityIconName}
                                 activeVideoHeight={activeVideoHeight}
+                                accentColor={accentColor}
                             />
                         </LinearGradient>
                 </Animated.View>
@@ -4009,7 +4215,7 @@ export default function PlayerScreen() {
                                     source={{ uri: finalBackground }}
                                     style={StyleSheet.absoluteFillObject}
                                     contentFit="cover"
-                                    cachePolicy="disk"
+                                    cachePolicy="memory-disk"
                                 />
                                 <View style={[
                                     StyleSheet.absoluteFillObject,
@@ -4130,20 +4336,6 @@ export default function PlayerScreen() {
                     </TouchableOpacity>
                 )}
 
-                {/* Right-Side Episode Sidebar Toggle Handle (Vega Parity) */}
-                {hasEpisodes && !isLocked && !episodesModalOpen && (
-                    <TouchableOpacity
-                        style={[
-                            styles.episodeSidebarHandle,
-                            { opacity: isControlsVisible ? 1 : 0.65 }
-                        ]}
-                        activeOpacity={0.7}
-                        onPress={onEpisodesOpenCb}
-                    >
-                        <Ionicons name="chevron-back" size={20} color="#fff" />
-                        <Ionicons name="film-outline" size={14} color="#A78BFA" style={{ marginTop: 2 }} />
-                    </TouchableOpacity>
-                )}
 
                 {/* Next Episode Floating Button */}
                 {showNextEpOverlay && !isLocked && (
@@ -4268,6 +4460,163 @@ export default function PlayerScreen() {
                     )}
                 </Pressable>
             )}
+
+            {/* Playback & More Options Sheet */}
+            <Modal visible={moreMenuOpen} transparent animationType="fade" onRequestClose={() => setMoreMenuOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setMoreMenuOpen(false)}>
+                    <Pressable style={styles.moreOptionsCard} onPress={() => { }}>
+                        <View style={styles.moreOptionsHeader}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <Ionicons name="options-outline" size={20} color={accentColor} />
+                                <Text style={styles.modalTitle}>Playback & Options</Text>
+                            </View>
+                            <TouchableOpacity onPress={() => setMoreMenuOpen(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                <Ionicons name="close" size={22} color="#fff" />
+                            </TouchableOpacity>
+                        </View>
+
+                        <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
+                            <View style={styles.moreOptionsGrid}>
+                                {/* Playback Speed */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(167, 139, 250, 0.15)' }]}>
+                                        <Ionicons name="speedometer-outline" size={20} color={accentColor} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Speed</Text>
+                                        <Text style={styles.moreOptionValue}>{`${SPEED_OPTIONS[speedIndex]}x`}</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* Resolution / Quality */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); setQualityMenuOpen(true); }}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.15)' }]}>
+                                        <Ionicons name={qualityIconName} size={20} color="#38BDF8" />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Quality</Text>
+                                        <Text style={styles.moreOptionValue}>{activeQualityLabel}</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* Aspect / Content Fit */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={cycleContentFit}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(255, 255, 255, 0.1)' }]}>
+                                        <Ionicons name="expand-outline" size={20} color="#fff" />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Aspect Ratio</Text>
+                                        <Text style={styles.moreOptionValue}>{CONTENT_FIT_LABELS[contentFit]}</Text>
+                                    </View>
+                                    <Ionicons name="sync-outline" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* Audio Mute / Unmute */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={onToggleMuteCb}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: muted ? 'rgba(239, 68, 68, 0.15)' : 'rgba(255, 255, 255, 0.1)' }]}>
+                                        <Ionicons name={muted ? "volume-mute-outline" : "volume-high-outline"} size={20} color={muted ? "#ef4444" : "#fff"} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Audio Volume</Text>
+                                        <Text style={[styles.moreOptionValue, muted && { color: '#ef4444' }]}>{muted ? 'Muted' : 'Unmuted'}</Text>
+                                    </View>
+                                </TouchableOpacity>
+
+                                {/* Trim Clip */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); onTrimOpenCb(); }}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(244, 63, 94, 0.15)' }]}>
+                                        <Ionicons name="cut-outline" size={20} color="#f43f5e" />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Trim Clip</Text>
+                                        <Text style={styles.moreOptionValue}>Cut & save video scene</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* External Player */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); handleExternalPlay(); }}
+                                    disabled={isExternalLoading}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(169, 223, 255, 0.15)' }]}>
+                                        {isExternalLoading ? (
+                                            <ActivityIndicator size="small" color="#A9DFFF" />
+                                        ) : (
+                                            <Ionicons name="open-outline" size={20} color="#A9DFFF" />
+                                        )}
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>External Player</Text>
+                                        <Text style={styles.moreOptionValue}>Open in VLC / MX Player</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* Torrent Files (if > 1) */}
+                                {torrentFiles.length > 1 && (
+                                    <TouchableOpacity
+                                        style={styles.moreOptionItem}
+                                        onPress={() => { setMoreMenuOpen(false); setFilesModalOpen(true); }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(167, 139, 250, 0.15)' }]}>
+                                            <Ionicons name="list-outline" size={20} color={accentColor} />
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                            <Text style={styles.moreOptionLabel}>Torrent Files</Text>
+                                            <Text style={styles.moreOptionValue}>{`${torrentFiles.length} files available`}</Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                    </TouchableOpacity>
+                                )}
+
+                                {/* Streams Switcher (if > 1) */}
+                                {streamsList.length > 1 && (
+                                    <TouchableOpacity
+                                        style={styles.moreOptionItem}
+                                        onPress={() => { setMoreMenuOpen(false); setStreamsModalOpen(true); }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(167, 139, 250, 0.15)' }]}>
+                                            <Ionicons name="server-outline" size={20} color={accentColor} />
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                            <Text style={styles.moreOptionLabel}>Stream Sources</Text>
+                                            <Text style={styles.moreOptionValue}>{`${streamsList.length} streams available`}</Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
+            </Modal>
 
             {/* Quality Modal */}
             <Modal visible={qualityMenuOpen} transparent animationType="fade" onRequestClose={() => setQualityMenuOpen(false)}>
@@ -4654,7 +5003,7 @@ export default function PlayerScreen() {
                                                     recyclingKey={epThumb}
                                                     style={styles.episodeThumb}
                                                     contentFit="cover"
-                                                    cachePolicy="disk"
+                                                    cachePolicy="memory-disk"
                                                 />
                                             ) : (
                                                 <View style={styles.episodeThumb}>
@@ -4815,32 +5164,48 @@ const styles = StyleSheet.create({
         borderColor: 'rgba(255, 255, 255, 0.14)',
     },
     metaChipText: { color: '#A9DFFF', fontSize: 10.5, fontWeight: '700', letterSpacing: 0.4 },
-    centerControls: { position: 'absolute', top: '41%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+    metaChipClean: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 3,
+    },
+    metaChipTextClean: {
+        color: 'rgba(255, 255, 255, 0.75)',
+        fontSize: 12,
+        fontWeight: '600',
+        letterSpacing: 0.3,
+    },
+    metaChipDot: {
+        color: 'rgba(255, 255, 255, 0.4)',
+        fontSize: 12,
+    },
+    centerControls: { position: 'absolute', top: '44%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
     centerBtnPrimary: {
-        width: 76,
-        height: 76,
-        borderRadius: 38,
+        width: 72,
+        height: 72,
+        borderRadius: 36,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(16, 18, 28, 0.55)',
+        backgroundColor: 'rgba(255, 255, 255, 0.16)',
         borderWidth: 1.5,
-        borderColor: 'rgba(167, 139, 250, 0.55)',
-        shadowColor: '#A78BFA',
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.45,
-        shadowRadius: 16,
-        elevation: 8,
+        borderColor: 'rgba(255, 255, 255, 0.28)',
+        elevation: 6,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.35,
+        shadowRadius: 8,
     },
     centerBtnSecondary: {
-        width: 56,
-        height: 56,
-        borderRadius: 28,
+        width: 52,
+        height: 52,
+        borderRadius: 26,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(16, 18, 28, 0.45)',
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-        marginHorizontal: 24,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        marginHorizontal: 32,
     },
     bottomDock: {
         position: 'absolute',
@@ -4859,27 +5224,29 @@ const styles = StyleSheet.create({
     progressHitArea: { height: 44, justifyContent: 'center', width: '100%', overflow: 'visible' },
     // Taller hit area during drag so fast finger movements still register
     progressHitAreaDragging: { height: 56 },
-    progressTrack: { height: 8, borderRadius: 4, backgroundColor: 'rgba(164,206,239,0.3)', overflow: 'hidden', width: '100%' },
-    progressTrackFocused: { height: 12, borderRadius: 6, backgroundColor: 'rgba(164,206,239,0.5)' },
+    progressTrack: { height: 3, borderRadius: 1.5, backgroundColor: 'rgba(255, 255, 255, 0.20)', overflow: 'hidden', width: '100%' },
+    progressTrackFocused: { height: 5, borderRadius: 2.5, backgroundColor: 'rgba(255, 255, 255, 0.35)' },
     // Track becomes brighter and taller during scrub for visual affordance
-    progressTrackDragging: { height: 12, borderRadius: 6, backgroundColor: 'rgba(164,206,239,0.45)' },
-    progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#A78BFA' },
-    progressDot: { position: 'absolute', top: 13, width: 18, height: 18, borderRadius: 9, backgroundColor: '#A78BFA', elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.35, shadowRadius: 3 },
-    progressDotFocused: { top: 10, width: 24, height: 24, borderRadius: 12, backgroundColor: '#fff', borderWidth: 2.5, borderColor: '#A78BFA', shadowColor: '#A78BFA', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.8, shadowRadius: 6, elevation: 6 },
-    // Dot grows and glows white during scrub (same as TV-focus style for consistency)
-    progressDotDragging: { top: 9, width: 28, height: 28, borderRadius: 14, backgroundColor: '#fff', borderWidth: 3, borderColor: '#A78BFA', shadowColor: '#A78BFA', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.9, shadowRadius: 8, elevation: 8 },
+    progressTrackDragging: { height: 5, borderRadius: 2.5, backgroundColor: 'rgba(255, 255, 255, 0.30)' },
+    progressBuffer: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.35)', borderRadius: 999 },
+    progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#8B5CF6' },
+    progressDot: { position: 'absolute', top: 16, width: 12, height: 12, borderRadius: 6, backgroundColor: '#FFFFFF', elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.35, shadowRadius: 3 },
+    progressDotFocused: { top: 14, width: 16, height: 16, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 2, borderColor: '#8B5CF6', shadowColor: '#8B5CF6', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.8, shadowRadius: 6, elevation: 6 },
+    // Dot grows and glows white during scrub
+    progressDotDragging: { top: 13, width: 18, height: 18, borderRadius: 9, backgroundColor: '#FFFFFF', borderWidth: 2.5, borderColor: '#8B5CF6', shadowColor: '#8B5CF6', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.9, shadowRadius: 8, elevation: 8 },
     // Floating bubble that shows the seek preview time above the dot during drag
     scrubTimeBubble: {
         position: 'absolute',
-        bottom: 36,
+        bottom: 34,
         left: '50%',
-        transform: [{ translateX: -28 }],
-        backgroundColor: 'rgba(139, 92, 246, 0.95)',
+        transform: [{ translateX: -48 }],
+        backgroundColor: 'rgba(12, 14, 22, 0.94)',
         borderRadius: 8,
-        paddingHorizontal: 8,
+        paddingHorizontal: 10,
         paddingVertical: 4,
-        minWidth: 56,
         alignItems: 'center',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.18)',
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.5,
@@ -4889,24 +5256,100 @@ const styles = StyleSheet.create({
     scrubTimeBubbleText: {
         color: '#fff',
         fontSize: 12,
-        fontWeight: '800',
+        fontWeight: '600',
         fontVariant: ['tabular-nums'],
         letterSpacing: 0.3,
     },
-    bottomMenuRow: { gap: 12, alignItems: 'center', paddingHorizontal: 16, paddingBottom: 6 },
+    bottomMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 6 },
 
     menuButton: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingVertical: 7,
-        paddingHorizontal: 13,
+        paddingVertical: 8,
+        paddingHorizontal: 14,
         borderRadius: 999,
-        backgroundColor: 'rgba(10, 12, 20, 0.5)',
+        backgroundColor: 'rgba(255, 255, 255, 0.12)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.12)',
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+    },
+    menuButtonActive: {
+        backgroundColor: 'rgba(139, 92, 246, 0.22)',
+        borderColor: 'rgba(139, 92, 246, 0.5)',
     },
     menuButtonText: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 12.5, fontWeight: '600' },
+
+    moreOptionsCard: {
+        width: 480,
+        maxWidth: '92%',
+        backgroundColor: 'rgba(14, 16, 24, 0.96)',
+        borderRadius: 20,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+        padding: 20,
+        elevation: 20,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+    },
+    moreOptionsHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 16,
+        paddingBottom: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: 'rgba(255, 255, 255, 0.08)',
+    },
+    moreOptionsGrid: {
+        gap: 10,
+    },
+    moreOptionItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 14,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.08)',
+    },
+    moreOptionIconWrap: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    moreOptionLabel: {
+        color: '#FFFFFF',
+        fontSize: 14,
+        fontWeight: '600',
+    },
+    moreOptionValue: {
+        color: 'rgba(255, 255, 255, 0.6)',
+        fontSize: 12,
+        marginTop: 1,
+    },
+    seekHudInner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+    },
+    seekHudTime: {
+        color: '#FFFFFF',
+        fontSize: 16,
+        fontWeight: '700',
+        fontVariant: ['tabular-nums'],
+    },
+    seekHudDelta: {
+        color: '#A78BFA',
+        fontSize: 12,
+        fontWeight: '600',
+    },
     stremioLoaderContainer: {
         ...StyleSheet.absoluteFillObject,
         alignItems: 'center',

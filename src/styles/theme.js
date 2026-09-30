@@ -165,13 +165,13 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
     };
   }
 
-  // Dark or OLED Pure Black (Apple TV / Cinematic Aesthetic)
-  const bg = isPureBlack ? '#000000' : '#07090E';
-  const bgAlt = isPureBlack ? '#050505' : '#0D101A';
-  const bgGrad = isPureBlack ? ['#000000', '#050505', '#0A0A0A'] : ['#07090E', '#0D101A', '#131828'];
-  const surface = isPureBlack ? '#0A0A0A' : '#111524';
-  const surfaceElevated = isPureBlack ? '#121212' : '#181E30';
-  const glassBg = isPureBlack ? 'rgba(10, 10, 10, 0.82)' : 'rgba(13, 16, 26, 0.72)';
+  // Dark or OLED Pure Black (Apple TV / Cinematic Obsidian Aesthetic)
+  const bg = isPureBlack ? '#000000' : '#0A0B0E';
+  const bgAlt = isPureBlack ? '#050505' : '#14161D';
+  const bgGrad = isPureBlack ? ['#000000', '#050505', '#0A0A0A'] : ['#0A0B0E', '#14161D', '#1B1E28'];
+  const surface = isPureBlack ? '#0A0A0A' : '#14161D';
+  const surfaceElevated = isPureBlack ? '#121212' : '#1B1E28';
+  const glassBg = isPureBlack ? 'rgba(10, 10, 10, 0.85)' : 'rgba(20, 22, 29, 0.78)';
 
   return {
     dark: true,
@@ -185,18 +185,18 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
       surface: surface,
       surfaceElevated: surfaceElevated,
       surfaceGlass: glassBg,
-      cardBackground: glassBg,
-      cardBackgroundAlt: isPureBlack ? 'rgba(15, 15, 15, 0.60)' : 'rgba(15, 19, 29, 0.55)',
+      cardBackground: isPureBlack ? '#0A0A0A' : '#14161D',
+      cardBackgroundAlt: isPureBlack ? '#121212' : '#1B1E28',
 
       glassBackground: glassBg,
       glassBorder: 'rgba(255, 255, 255, 0.12)',
       glassBorderGlow: activeAccent.glassBorderGlow,
-      glassHighlight: 'rgba(255, 255, 255, 0.18)',
-      glassShadow: 'rgba(0, 0, 0, 0.45)',
+      glassHighlight: 'rgba(255, 255, 255, 0.16)',
+      glassShadow: 'rgba(0, 0, 0, 0.55)',
 
       text: '#FFFFFF',
-      textSecondary: '#94A3B8',
-      textTertiary: '#64748B',
+      textSecondary: '#A1A8BA',
+      textTertiary: '#6B7280',
 
       primary: activeAccent.primary,
       primaryDark: activeAccent.primaryDark,
@@ -219,29 +219,29 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
       warningLight: 'rgba(245, 158, 11, 0.14)',
       warningGradient: ['#F59E0B', '#B45309'],
 
-      border: isPureBlack ? '#1A1A1A' : '#1F293D',
-      borderLight: isPureBlack ? '#262626' : '#2E3D59',
-      inputBackground: isPureBlack ? 'rgba(20, 20, 20, 0.80)' : 'rgba(18, 22, 36, 0.75)',
+      border: isPureBlack ? '#1A1A1A' : '#1F2432',
+      borderLight: isPureBlack ? '#262626' : '#2A3042',
+      inputBackground: isPureBlack ? 'rgba(20, 20, 20, 0.80)' : 'rgba(20, 22, 29, 0.85)',
 
-      chipNeutral: isPureBlack ? '#171717' : '#1F293D',
-      pillBackground: isPureBlack ? '#0E0E0E' : '#111625',
-      pillBorder: isPureBlack ? '#1F1F1F' : '#1F293D',
+      chipNeutral: isPureBlack ? '#171717' : '#1C202C',
+      pillBackground: isPureBlack ? '#0E0E0E' : '#14161D',
+      pillBorder: isPureBlack ? '#1F1F1F' : 'rgba(255, 255, 255, 0.10)',
 
       accentGlow: activeAccent.accentGlow,
-      cardShadow: 'rgba(0, 0, 0, 0.45)',
+      cardShadow: 'rgba(0, 0, 0, 0.55)',
 
-      overlay: 'rgba(10, 13, 20, 0.88)',
+      overlay: 'rgba(10, 11, 14, 0.90)',
       overlayDark: 'rgba(0, 0, 0, 0.96)',
 
-      heroGradient: ['transparent', isPureBlack ? 'rgba(0, 0, 0, 0.75)' : 'rgba(10, 13, 20, 0.75)', bg],
+      heroGradient: ['transparent', isPureBlack ? 'rgba(0, 0, 0, 0.75)' : 'rgba(10, 11, 14, 0.75)', bg],
       heroGradientDark: ['transparent', 'rgba(0, 0, 0, 0.90)', 'rgba(0, 0, 0, 0.99)'],
       backgroundGlowGradient: [activeAccent.primaryLight, 'transparent'],
 
-      skeletonBase: isPureBlack ? '#171717' : '#1F293D',
-      skeletonHighlight: isPureBlack ? '#262626' : '#2E3D59',
-      shimmer: [bgAlt, isPureBlack ? '#1F1F1F' : '#1F293D', bgAlt],
+      skeletonBase: isPureBlack ? '#171717' : '#191C26',
+      skeletonHighlight: isPureBlack ? '#262626' : '#242838',
+      shimmer: [bgAlt, isPureBlack ? '#1F1F1F' : '#1F2432', bgAlt],
 
-      tabBarBackground: isPureBlack ? 'rgba(0, 0, 0, 0.90)' : 'rgba(10, 13, 20, 0.88)',
+      tabBarBackground: isPureBlack ? 'rgba(0, 0, 0, 0.92)' : 'rgba(10, 11, 14, 0.90)',
       tabBarBorder: 'rgba(255, 255, 255, 0.06)',
 
       gold: '#E5C158',

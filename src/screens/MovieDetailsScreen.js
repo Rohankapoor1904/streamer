@@ -74,7 +74,7 @@ const EpisodeImage = React.memo(({ uri, fallbackUri, title, style, theme }) => {
       recyclingKey={finalUri}
       style={style}
       contentFit="cover"
-      cachePolicy="disk"
+      cachePolicy="memory-disk"
       transition={200}
       onError={() => {
         if (!imgError && secureFallback && finalUri !== secureFallback) {
@@ -691,7 +691,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                     source={{ uri: secureBg }}
                     style={[styles.heroImage, { backgroundColor: theme.colors.skeletonBase }]}
                     contentFit="cover"
-                    cachePolicy="disk"
+                    cachePolicy="memory-disk"
                     transition={300}
                     onError={() => setHeroImgError(true)}
                   />
@@ -745,7 +745,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                     source={{ uri: secureLogo }}
                     style={styles.titleLogo}
                     contentFit="contain"
-                    cachePolicy="disk"
+                    cachePolicy="memory-disk"
                     transition={200}
                     onError={() => setLogoImgError(true)}
                   />
@@ -756,8 +756,15 @@ const MovieDetailsScreen = ({ route, navigation }) => {
           })()}
 
           {!isTransitionFinished ? (
-            <View style={{ paddingVertical: 80, alignItems: 'center', justifyContent: 'center' }}>
-              <ActivityIndicator size="large" color={theme.colors.primary} />
+            <View style={{ paddingVertical: 20 }}>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
+                {[1, 2, 3].map(k => (
+                  <View key={k} style={{ width: 65, height: 26, borderRadius: 13, backgroundColor: theme.colors.skeletonBase, opacity: 0.4 }} />
+                ))}
+              </View>
+              <View style={{ width: '100%', height: 48, borderRadius: 14, backgroundColor: theme.colors.skeletonBase, opacity: 0.35, marginBottom: 16 }} />
+              <View style={{ width: '90%', height: 14, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, opacity: 0.3, marginBottom: 8 }} />
+              <View style={{ width: '75%', height: 14, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, opacity: 0.25 }} />
             </View>
           ) : (
             <>

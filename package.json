@@ -1,6 +1,6 @@
 {
   "name": "adm",
-  "version": "1.2.31",
+  "version": "1.2.36",
   "main": "index.js",
   "scripts": {
     "start": "expo start --tunnel",
@@ -10,7 +10,7 @@
     "start:expo": "expo start --tunnel",
     "start:lan": "expo start --lan",
     "setup:nodejs-assets": "pnpm --prefix nodejs-assets/nodejs-project install --ignore-scripts",
-    "postinstall": "patch-package && node scripts/patch-vlc.js && pnpm run setup:nodejs-assets",
+    "postinstall": "patch-package && node scripts/patch-vlc.js && node scripts/patch-nodejs-mobile.js && node scripts/setup-16kb-libnode.js && pnpm run setup:nodejs-assets",
     "start-streamer": "node torrent-streamer.js",
     "test": "jest",
     "test:watch": "jest --watch",

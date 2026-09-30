@@ -11,6 +11,8 @@ import {
     Text,
     TextInput,
     TouchableOpacity,
+    TouchableWithoutFeedback,
+    Keyboard,
     View,
     KeyboardAvoidingView,
     Platform,
@@ -21,11 +23,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Network from 'expo-network';
-import { fetchCatalog, fetchPopular, searchMetas } from '../utils/cinemeta';
+import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, searchMetas } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { lightTheme, darkTheme, borderRadius, spacing, timeAgo } from '../styles/theme';
-import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
+import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT, resumeContinueWatchingItem } from '../utils/continueWatching';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
 import EmptyState from '../components/EmptyState';
@@ -84,7 +86,7 @@ const HorizontalPoster = memo(({ item, theme }) => {
             recyclingKey={secureUri}
             style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase }]}
             contentFit="cover"
-            cachePolicy="disk"
+            cachePolicy="memory-disk"
             transition={200}
             onError={() => setImgError(true)}
         />
@@ -116,7 +118,7 @@ const GridItem = memo(({ item, theme }) => {
                         recyclingKey={secureUri}
                         style={StyleSheet.absoluteFill}
                         contentFit="cover"
-                        cachePolicy="disk"
+                        cachePolicy="memory-disk"
                         transition={250}
                         onError={() => setImgError(true)}
                     />
@@ -306,7 +308,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
 
     return (
         <View style={styles.cwCardContainer}>
-            <TouchableOpacity
+            <AnimatedCard
                 style={[
                     styles.cwCard,
                     {
@@ -314,7 +316,6 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                         borderColor: theme.colors.glassBorder,
                     }
                 ]}
-                activeOpacity={0.85}
                 onPress={() => {
                     if (item.url && item.url.includes('/api/stream')) {
                         fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
@@ -349,7 +350,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                             recyclingKey={securePoster}
                             style={styles.cwPoster}
                             contentFit="cover"
-                            cachePolicy="disk"
+                            cachePolicy="memory-disk"
                             transition={200}
                             onError={() => setImgError(true)}
                         />
@@ -396,7 +397,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                         {subtitleText}
                     </Text>
                 </View>
-            </TouchableOpacity>
+            </AnimatedCard>
 
             <TouchableOpacity
                 style={[
@@ -430,6 +431,16 @@ const DiscoverScreen = ({ navigation }) => {
     const [sortBy, setSortBy] = useState('Default'); // 'Default' | 'Newest' | 'Oldest'
     const [isFilterModalVisible, setIsFilterModalVisible] = useState(false);
     const [selectedCwItem, setSelectedCwItem] = useState(null);
+
+    // Dynamic feed states
+    const [nowPlayingList, setNowPlayingList] = useState([]);
+    const [trendingCarouselList, setTrendingCarouselList] = useState([]);
+    const [activeCategory, setActiveCategory] = useState('trending'); // 'trending' | 'new' | 'popular'
+    const activeCategoryRef = useRef('trending');
+
+    const safeFetchTrending = typeof fetchTrending === 'function' ? fetchTrending : fetchPopular;
+    const safeFetchNewReleases = typeof fetchNewReleases === 'function' ? fetchNewReleases : fetchPopular;
+    const safeFetchNowPlaying = typeof fetchNowPlaying === 'function' ? fetchNowPlaying : fetchPopular;
 
     // Pagination state
     const [catalogData, setCatalogData] = useState([]);
@@ -514,22 +525,20 @@ const DiscoverScreen = ({ navigation }) => {
         return () => clearTimeout(delayDebounce);
     }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Reset and load fresh data when tab or genre changes.
-    useEffect(() => {
-        activeTabRef.current = activeTab;
-        activeGenreRef.current = activeGenre;
-        if (!query.trim()) {
-            setCatalogData([]);
-            skipRef.current = 0;
-            setSkip(0);
-            hasMoreRef.current = true;
-            setHasMore(true);
-            isFetchingRef.current = false;
-            loadCatalogPage(0, true, activeTab, activeGenre);
+    const loadCarousels = useCallback(async (tab, forceRefresh = false) => {
+        try {
+            const [nowPlaying, trending] = await Promise.all([
+                safeFetchNowPlaying(tab, forceRefresh),
+                safeFetchTrending(tab, 0, forceRefresh),
+            ]);
+            if (Array.isArray(nowPlaying)) setNowPlayingList(nowPlaying.slice(0, 15));
+            if (Array.isArray(trending)) setTrendingCarouselList(trending.slice(0, 15));
+        } catch (e) {
+            console.warn('[DiscoverScreen] loadCarousels error:', e);
         }
-    }, [activeTab, activeGenre]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [safeFetchNowPlaying, safeFetchTrending]);
 
-    const loadCatalogPage = useCallback(async (currentSkip, isReset, tab, genre) => {
+    const loadCatalogPage = useCallback(async (currentSkip, isReset, tab, genre, category = activeCategoryRef.current, forceRefresh = false) => {
         if (isFetchingRef.current && !isReset) return;
         if (!isReset && !hasMoreRef.current) return;
 
@@ -538,9 +547,15 @@ const DiscoverScreen = ({ navigation }) => {
         try {
             let newItems = [];
             if (genre === 'Default' || genre === 'Popular') {
-                newItems = await fetchPopular(tab, currentSkip);
+                if (category === 'trending') {
+                    newItems = await safeFetchTrending(tab, currentSkip, forceRefresh);
+                } else if (category === 'new') {
+                    newItems = await safeFetchNewReleases(tab, currentSkip, forceRefresh);
+                } else {
+                    newItems = await fetchPopular(tab, currentSkip, forceRefresh);
+                }
             } else {
-                newItems = await fetchCatalog(tab, 'top', genre, currentSkip);
+                newItems = await fetchCatalog(tab, 'top', genre, currentSkip, forceRefresh);
             }
 
             if (newItems && newItems.length > 0) {
@@ -558,11 +573,40 @@ const DiscoverScreen = ({ navigation }) => {
             isFetchingRef.current = false;
             setIsFetching(false);
         }
-    }, []);
+    }, [safeFetchTrending, safeFetchNewReleases]);
+
+    const handleCategoryChange = useCallback((category) => {
+        if (activeCategoryRef.current === category) return;
+        setActiveCategory(category);
+        activeCategoryRef.current = category;
+        setCatalogData([]);
+        skipRef.current = 0;
+        setSkip(0);
+        hasMoreRef.current = true;
+        setHasMore(true);
+        isFetchingRef.current = false;
+        loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current, category, false);
+    }, [loadCatalogPage]);
+
+    // Reset and load fresh data when tab or genre changes.
+    useEffect(() => {
+        activeTabRef.current = activeTab;
+        activeGenreRef.current = activeGenre;
+        if (!query.trim()) {
+            setCatalogData([]);
+            skipRef.current = 0;
+            setSkip(0);
+            hasMoreRef.current = true;
+            setHasMore(true);
+            isFetchingRef.current = false;
+            loadCarousels(activeTab, false);
+            loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
+        }
+    }, [activeTab, activeGenre, loadCarousels, loadCatalogPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const handleLoadMore = useCallback(() => {
         if (!isFetchingRef.current && hasMoreRef.current && !query.trim()) {
-            loadCatalogPage(skipRef.current, false, activeTabRef.current, activeGenreRef.current);
+            loadCatalogPage(skipRef.current, false, activeTabRef.current, activeGenreRef.current, activeCategoryRef.current, false);
         }
     }, [loadCatalogPage, query]);
 
@@ -610,13 +654,17 @@ const DiscoverScreen = ({ navigation }) => {
         hasMoreRef.current = true;
         isFetchingRef.current = false;
         try {
-            await loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current);
+            await Promise.all([
+                refreshContinueWatching(),
+                loadCarousels(activeTabRef.current, true),
+                loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current, activeCategoryRef.current, true),
+            ]);
         } catch (e) {
             console.error('Refresh error:', e);
         } finally {
             setRefreshing(false);
         }
-    }, [loadCatalogPage]);
+    }, [loadCatalogPage, loadCarousels, refreshContinueWatching]);
 
     const featuredItem = useMemo(() => catalogData[0] || null, [catalogData]);
 
@@ -660,7 +708,7 @@ const DiscoverScreen = ({ navigation }) => {
                         source={{ uri: heroUri }}
                         style={[styles.heroImage, { position: 'absolute' }]}
                         contentFit="cover"
-                        cachePolicy="disk"
+                        cachePolicy="memory-disk"
                         transition={400}
                         onError={() => setHeroImgError(true)}
                     />
@@ -708,7 +756,7 @@ const DiscoverScreen = ({ navigation }) => {
                                     source={{ uri: secureLogo }}
                                     style={styles.heroTitleLogo}
                                     contentFit="contain"
-                                    cachePolicy="disk"
+                                    cachePolicy="memory-disk"
                                     transition={200}
                                     onError={() => setHeroLogoError(true)}
                                 />
@@ -799,11 +847,10 @@ const DiscoverScreen = ({ navigation }) => {
         </AnimatedCard>
     ), [theme, activeTab, handleItemPress]);
 
-    const renderHorizontalItem = (type) => ({ item }) => (
-        <TouchableOpacity
+    const renderSeriesHorizontalItem = useCallback(({ item }) => (
+        <AnimatedCard
             style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
-            activeOpacity={0.85}
-            onPress={() => handleItemPress(item, type)}
+            onPress={() => handleItemPress(item, 'series')}
         >
             <View style={styles.horizontalPosterWrap}>
                 <HorizontalPoster item={item} theme={theme} />
@@ -817,8 +864,53 @@ const DiscoverScreen = ({ navigation }) => {
             <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={2}>
                 {item.name}
             </Text>
-        </TouchableOpacity>
-    );
+        </AnimatedCard>
+    ), [theme, handleItemPress]);
+
+    const renderMovieHorizontalItem = useCallback(({ item }) => (
+        <AnimatedCard
+            style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
+            onPress={() => handleItemPress(item, 'movie')}
+        >
+            <View style={styles.horizontalPosterWrap}>
+                <HorizontalPoster item={item} theme={theme} />
+                {item.imdbRating ? (
+                    <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
+                        <Ionicons name="star" size={8} color={theme.colors.gold} />
+                        <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
+                    </View>
+                ) : null}
+            </View>
+            <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={2}>
+                {item.name}
+            </Text>
+        </AnimatedCard>
+    ), [theme, handleItemPress]);
+
+    const renderCarouselItem = useCallback(({ item }) => (
+        <AnimatedCard
+            style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
+            onPress={() => handleItemPress(item, activeTab)}
+        >
+            <View style={styles.horizontalPosterWrap}>
+                <HorizontalPoster item={item} theme={theme} />
+                {item.imdbRating ? (
+                    <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
+                        <Ionicons name="star" size={8} color={theme.colors.gold} />
+                        <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
+                    </View>
+                ) : null}
+            </View>
+            <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                {item.name || item.title}
+            </Text>
+            {item.year || item.releaseInfo ? (
+                <Text style={{ fontSize: 11, color: theme.colors.textTertiary, marginTop: 2 }}>
+                    {item.year || item.releaseInfo}
+                </Text>
+            ) : null}
+        </AnimatedCard>
+    ), [theme, activeTab, handleItemPress]);
 
     const isSearching = query.trim().length > 0;
     const hasSearchResults = searchMovies.length > 0 || searchSeries.length > 0;
@@ -986,7 +1078,24 @@ const DiscoverScreen = ({ navigation }) => {
                 {/* Content Area */}
                 {isSearching ? (
                     isFetching && !hasSearchResults ? (
-                        <ActivityIndicator size="large" color={theme.colors.primary} style={{ marginTop: 40 }} />
+                        <View style={{ paddingHorizontal: 16, marginTop: 24 }}>
+                            <View style={{ flexDirection: 'row', gap: 14, marginBottom: 24 }}>
+                                {[1, 2, 3].map((k) => (
+                                    <View key={k} style={{ width: 130 }}>
+                                        <View style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase, borderRadius: 12, opacity: 0.5 }]} />
+                                        <View style={{ width: 90, height: 12, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginTop: 8, opacity: 0.4 }} />
+                                    </View>
+                                ))}
+                            </View>
+                            <View style={{ flexDirection: 'row', gap: 14 }}>
+                                {[4, 5, 6].map((k) => (
+                                    <View key={k} style={{ width: 130 }}>
+                                        <View style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase, borderRadius: 12, opacity: 0.5 }]} />
+                                        <View style={{ width: 75, height: 12, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginTop: 8, opacity: 0.4 }} />
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
                     ) : hasSearchResults ? (
                         <ScrollView contentContainerStyle={{ paddingBottom: 100 }} keyboardShouldPersistTaps="handled">
                             {searchSeries.length > 0 && (
@@ -999,7 +1108,7 @@ const DiscoverScreen = ({ navigation }) => {
                                         horizontal
                                         data={searchSeries}
                                         keyExtractor={(item) => item.id}
-                                        renderItem={renderHorizontalItem('series')}
+                                        renderItem={renderSeriesHorizontalItem}
                                         showsHorizontalScrollIndicator={false}
                                         contentContainerStyle={styles.horizontalList}
                                         keyboardShouldPersistTaps="handled"
@@ -1016,7 +1125,7 @@ const DiscoverScreen = ({ navigation }) => {
                                         horizontal
                                         data={searchMovies}
                                         keyExtractor={(item) => item.id}
-                                        renderItem={renderHorizontalItem('movie')}
+                                        renderItem={renderMovieHorizontalItem}
                                         showsHorizontalScrollIndicator={false}
                                         contentContainerStyle={styles.horizontalList}
                                         keyboardShouldPersistTaps="handled"
@@ -1093,18 +1202,120 @@ const DiscoverScreen = ({ navigation }) => {
                                     </View>
                                 )}
 
+                                {/* Now In Theaters / Just Released Section */}
+                                {nowPlayingList && nowPlayingList.length > 0 && !query.trim() && (
+                                    <View style={styles.cwSectionWrap}>
+                                        <View style={styles.cwHeaderRow}>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <Ionicons name="film-outline" size={18} color={theme.colors.primary} />
+                                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
+                                                    {activeTab === 'movie' ? 'Now in Cinemas' : 'Airing Today'}
+                                                </Text>
+                                            </View>
+                                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
+                                                <Text style={{ fontSize: 10, fontWeight: '700', color: '#EF4444' }}>JUST OUT</Text>
+                                            </View>
+                                        </View>
+                                        <FlatList
+                                            data={nowPlayingList}
+                                            horizontal
+                                            keyExtractor={(i) => i.id || i.tmdbId}
+                                            showsHorizontalScrollIndicator={false}
+                                            contentContainerStyle={styles.horizontalList}
+                                            keyboardShouldPersistTaps="handled"
+                                            renderItem={renderCarouselItem}
+                                        />
+                                    </View>
+                                )}
+
+                                {/* Trending This Week Carousel */}
+                                {trendingCarouselList && trendingCarouselList.length > 0 && !query.trim() && (
+                                    <View style={styles.cwSectionWrap}>
+                                        <View style={styles.cwHeaderRow}>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <Ionicons name="trending-up" size={18} color={theme.colors.primary} />
+                                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
+                                                    {activeTab === 'movie' ? 'Trending Movies' : 'Trending Series'}
+                                                </Text>
+                                            </View>
+                                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(245, 158, 11, 0.15)' }}>
+                                                <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.gold }}>HOT</Text>
+                                            </View>
+                                        </View>
+                                        <FlatList
+                                            data={trendingCarouselList}
+                                            horizontal
+                                            keyExtractor={(i) => i.id || i.name}
+                                            showsHorizontalScrollIndicator={false}
+                                            contentContainerStyle={styles.horizontalList}
+                                            keyboardShouldPersistTaps="handled"
+                                            renderItem={renderCarouselItem}
+                                        />
+                                    </View>
+                                )}
+
+                                {/* Category Selector Filter Pills */}
+                                {!query.trim() && (
+                                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12, paddingHorizontal: 4 }}>
+                                        {[
+                                            { id: 'trending', label: 'Trending', icon: 'flame' },
+                                            { id: 'new', label: 'New Releases', icon: 'sparkles' },
+                                            { id: 'popular', label: 'Top Rated', icon: 'star' },
+                                        ].map((cat) => {
+                                            const isSelected = activeCategory === cat.id && activeGenre === 'Default';
+                                            return (
+                                                <TouchableOpacity
+                                                    key={cat.id}
+                                                    activeOpacity={0.7}
+                                                    onPress={() => handleCategoryChange(cat.id)}
+                                                    style={{
+                                                        flexDirection: 'row',
+                                                        alignItems: 'center',
+                                                        paddingHorizontal: 12,
+                                                        paddingVertical: 7,
+                                                        borderRadius: 20,
+                                                        backgroundColor: isSelected ? theme.colors.primary : (theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt),
+                                                        borderWidth: 1,
+                                                        borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
+                                                        gap: 5,
+                                                    }}
+                                                >
+                                                    <Ionicons
+                                                        name={cat.icon}
+                                                        size={13}
+                                                        color={isSelected ? '#fff' : theme.colors.textSecondary}
+                                                    />
+                                                    <Text
+                                                        style={{
+                                                            fontSize: 12,
+                                                            fontWeight: isSelected ? '700' : '500',
+                                                            color: isSelected ? '#fff' : theme.colors.textSecondary,
+                                                        }}
+                                                    >
+                                                        {cat.label}
+                                                    </Text>
+                                                </TouchableOpacity>
+                                            );
+                                        })}
+                                    </View>
+                                )}
+
                                 {/* Catalog Section Header */}
                                 <View style={styles.catalogSectionHeader}>
                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                                         <Ionicons
-                                            name={activeTab === 'movie' ? 'flame' : 'tv'}
+                                            name={activeTab === 'movie' ? 'film' : 'tv'}
                                             size={19}
                                             color={theme.colors.primary}
                                         />
                                         <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
-                                            {activeGenre === 'Default' || activeGenre === 'Popular'
-                                                ? (activeTab === 'movie' ? 'Popular Movies' : 'Popular Series')
-                                                : `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
+                                            {activeGenre !== 'Default' && activeGenre !== 'Popular'
+                                                ? `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
+                                                : activeCategory === 'trending'
+                                                    ? (activeTab === 'movie' ? 'Trending Movies' : 'Trending Series')
+                                                    : activeCategory === 'new'
+                                                        ? (activeTab === 'movie' ? 'Fresh New Releases' : 'New Series Releases')
+                                                        : (activeTab === 'movie' ? 'All-Time Top Movies' : 'All-Time Top Series')
                                             }
                                         </Text>
                                     </View>

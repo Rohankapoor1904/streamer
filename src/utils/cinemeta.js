@@ -22,17 +22,46 @@ export const sanitizeImageUrl = (url) => {
   return url;
 };
 
+/**
+ * Memory-bounded image optimizer:
+ * Downsamples huge original/4K assets from TMDB and Metahub before decoding on the GPU,
+ * preventing thermal throttling, frame drops, and out-of-memory crashes on mobile devices.
+ */
+export const getOptimizedImageUrl = (url, type = 'poster') => {
+  if (!url || typeof url !== 'string') return url;
+  const secure = sanitizeImageUrl(url);
+
+  // TMDB resolution downsampling:
+  // posters/thumbs (~200px) use w342; hero/backdrops use w780 instead of original/4K.
+  if (secure.includes('image.tmdb.org/t/p/')) {
+    if (type === 'poster' || type === 'thumb') {
+      return secure.replace(/\/t\/p\/(original|w1280|w780|w500)\//, '/t/p/w342/');
+    } else if (type === 'backdrop' || type === 'hero') {
+      return secure.replace(/\/t\/p\/(original|w1280)\//, '/t/p/w780/');
+    }
+  }
+
+  // Metahub image sizing:
+  if (secure.includes('images.metahub.space/')) {
+    if (type === 'thumb' && secure.includes('/medium/')) {
+      return secure.replace('/medium/', '/small/');
+    }
+  }
+
+  return secure;
+};
+
 const TITLE_OVERRIDES = {
   'tt38960812': 'See You at Work Tomorrow!',
 };
 
 const sanitizeMetaImages = (meta) => {
   if (!meta) return meta;
-  if (meta.poster) meta.poster = sanitizeImageUrl(meta.poster);
-  if (meta.background) meta.background = sanitizeImageUrl(meta.background);
+  if (meta.poster) meta.poster = getOptimizedImageUrl(meta.poster, 'poster');
+  if (meta.background) meta.background = getOptimizedImageUrl(meta.background, 'backdrop');
   if (Array.isArray(meta.videos)) {
     meta.videos.forEach(v => {
-      if (v.thumbnail) v.thumbnail = sanitizeImageUrl(v.thumbnail);
+      if (v.thumbnail) v.thumbnail = getOptimizedImageUrl(v.thumbnail, 'thumb');
       if (v.title) {
         const epPrefix = `Episode ${v.episode}:`;
         if (v.title.startsWith(epPrefix)) {
@@ -107,16 +136,17 @@ const fetchWithRetry = async (url, timeoutMs = FETCH_TIMEOUT_MS) => {
 
 /**
  * Stale-while-revalidate fetch helper.
- * - Returns cached data immediately if available (even stale within 4h).
+ * - If forceRefresh is true, bypasses cache and fetches fresh data from network.
+ * - Otherwise returns cached data immediately if available (even stale within 4h).
  * - Revalidates in background if the cache is older than 30 min.
  * - If no cache at all, performs a blocking network request.
  */
-const swrFetch = async (key, fetcher) => {
-  let entry = getCached(key);
+const swrFetch = async (key, fetcher, forceRefresh = false) => {
+  let entry = !forceRefresh ? getCached(key) : null;
   const now = Date.now();
 
-  // If missing from in-memory cache, attempt fast lookup from persistent storage
-  if (!entry) {
+  // If missing from in-memory cache and not forcing refresh, attempt fast lookup from persistent storage
+  if (!entry && !forceRefresh) {
     try {
       const stored = await AsyncStorage.getItem(`@cinemeta_${key}`);
       if (stored) {
@@ -129,7 +159,7 @@ const swrFetch = async (key, fetcher) => {
     } catch (_) {}
   }
 
-  if (entry) {
+  if (entry && !forceRefresh) {
     const age = now - entry.ts;
     if (age > CACHE_TTL_MS && age <= CACHE_STALE_MS && !revalidating.has(key)) {
       // Stale but usable — revalidate in the background
@@ -149,7 +179,7 @@ const swrFetch = async (key, fetcher) => {
     // Cache too old (> 4h) — fall through to fresh fetch
   }
 
-  // No valid cache: blocking fetch
+  // No valid cache or forceRefresh: blocking fetch
   try {
     const data = await fetcher();
     if (data !== null && data !== undefined) {
@@ -164,17 +194,88 @@ const swrFetch = async (key, fetcher) => {
   }
 };
 
-export const fetchPopular = async (type = 'movie', skip = 0) => {
+export const fetchPopular = async (type = 'movie', skip = 0, forceRefresh = false) => {
   const key = `popular:${type}:${skip}`;
   const result = await swrFetch(key, async () => {
     const response = await fetchWithRetry(`${BASE_URL}/catalog/${type}/top/skip=${skip}.json`);
     const data = await response.json();
     return (data.metas || []).map(sanitizeMetaImages);
-  });
+  }, forceRefresh);
   return result || [];
 };
 
-export const fetchCatalog = async (type = 'movie', catalogId = 'top', genre = null, skip = 0) => {
+export const fetchTrending = async (type = 'movie', skip = 0, forceRefresh = false) => {
+  const key = `trending:${type}:${skip}`;
+  const result = await swrFetch(key, async () => {
+    const url = `${BASE_URL}/catalog/${type}/imdbRating${skip > 0 ? `/skip=${skip}` : ''}.json`;
+    const response = await fetchWithRetry(url);
+    const data = await response.json();
+    return (data.metas || []).map(sanitizeMetaImages);
+  }, forceRefresh);
+  return result || [];
+};
+
+export const fetchNewReleases = async (type = 'movie', skip = 0, forceRefresh = false) => {
+  const currentYear = new Date().getFullYear();
+  const key = `new_releases:${type}:${currentYear}:${skip}`;
+  const result = await swrFetch(key, async () => {
+    const url = `${BASE_URL}/catalog/${type}/year/genre=${currentYear}${skip > 0 ? `&skip=${skip}` : ''}.json`;
+    const response = await fetchWithRetry(url);
+    const data = await response.json();
+    let metas = (data.metas || []).map(sanitizeMetaImages);
+
+    // If current year has few items (early in the year), augment with previous year
+    if (metas.length < 10 && skip === 0) {
+      try {
+        const prevUrl = `${BASE_URL}/catalog/${type}/year/genre=${currentYear - 1}.json`;
+        const prevRes = await fetchWithRetry(prevUrl);
+        const prevData = await prevRes.json();
+        const prevMetas = (prevData.metas || []).map(sanitizeMetaImages);
+        const existingIds = new Set(metas.map(m => m.id));
+        prevMetas.forEach(pm => {
+          if (!existingIds.has(pm.id)) metas.push(pm);
+        });
+      } catch (_) {}
+    }
+    return metas;
+  }, forceRefresh);
+  return result || [];
+};
+
+export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
+  const key = `now_playing:${type}`;
+  const result = await swrFetch(key, async () => {
+    try {
+      const endpoint = type === 'series' ? 'tv/on_the_air' : 'movie/now_playing';
+      const tmdbRes = await fetchWithTimeout(
+        `https://api.themoviedb.org/3/${endpoint}?api_key=4ef0d7355d9ffb5151e987764708ce96&page=1`,
+        7000
+      );
+      const tmdbData = await tmdbRes.json();
+      if (Array.isArray(tmdbData?.results) && tmdbData.results.length > 0) {
+        return tmdbData.results.slice(0, 20).map(item => ({
+          id: `tmdb:${item.id}`,
+          tmdbId: item.id,
+          name: item.title || item.name || 'Title',
+          title: item.title || item.name || 'Title',
+          poster: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '',
+          background: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : '',
+          description: item.overview || '',
+          year: (item.release_date || item.first_air_date || '').slice(0, 4),
+          releaseInfo: (item.release_date || item.first_air_date || '').slice(0, 4),
+          imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
+          type: type === 'series' ? 'series' : 'movie',
+        }));
+      }
+    } catch (err) {
+      console.warn('[cinemeta] TMDB now playing failed, fallback to new releases:', err?.message);
+    }
+    return fetchNewReleases(type, 0, forceRefresh);
+  }, forceRefresh);
+  return result || [];
+};
+
+export const fetchCatalog = async (type = 'movie', catalogId = 'top', genre = null, skip = 0, forceRefresh = false) => {
   const key = `catalog:${type}:${catalogId}:${genre || 'none'}:${skip}`;
   const result = await swrFetch(key, async () => {
     let url = `${BASE_URL}/catalog/${type}/${catalogId}`;
@@ -192,7 +293,7 @@ export const fetchCatalog = async (type = 'movie', catalogId = 'top', genre = nu
     const response = await fetchWithRetry(url);
     const data = await response.json();
     return (data.metas || []).map(sanitizeMetaImages);
-  });
+  }, forceRefresh);
   return result || [];
 };
 

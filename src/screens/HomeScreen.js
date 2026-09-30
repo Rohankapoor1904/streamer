@@ -10,6 +10,8 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  TouchableWithoutFeedback,
+  Keyboard,
   View,
   KeyboardAvoidingView,
 } from 'react-native';
@@ -118,6 +120,7 @@ export default function HomeScreen() {
       Alert.alert('Missing Link', 'Paste a valid HTTP/HTTPS media stream or magnet link.');
       return;
     }
+    Keyboard.dismiss();
     addDownload(url.trim());
     setUrl('');
   }, [url, addDownload]);
@@ -562,6 +565,7 @@ export default function HomeScreen() {
       <View style={styles.contentWrap}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
           style={styles.keyboardWrap}
         >
           {activeSegment === 'queue' ? (

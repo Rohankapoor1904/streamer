@@ -202,9 +202,26 @@ npm run type-check  # Run compiler diagnostics check
 ```
 
 ## 📦 Release Build Output
-- **Build Status**: SUCCESS (v1.2.30 release verified)
-- **APK Path**: `d:/streamer/adm/android/app/build/outputs/apk/release/` (`app-arm64-v8a-release.apk` 76.9MB, `app-universal-release.apk` 223.7MB)
-- **Bundle Size**: 3082.56 KB (index.android.bundle)
+- **Build Status**: SUCCESS (v1.2.32 release verified on 16KB Android 15/16 emulator)
+- **APK Path**: `android/app/build/outputs/apk/release/` (`app-arm64-v8a-release.apk` 67.04MB, `app-universal-release.apk` 216MB)
+- **Bundle Size**: 2997.71 KB (index.android.bundle)
+- **2026-09-30 — v1.2.32 — 16KB Page Size Native Compatibility & Immediate Crash Fix (Android 15+)**:
+  * **User Problem**: App immediately crashed on startup when opening on modern Android 15/16 devices, with APK size also fluctuating.
+  * **Verified Root Cause (from real logcat on 16KB emulator `Pixel_10_Pro_XL`)**:
+    - Android 15/16 introduces 16KB page sizes (`system page size: 16384`).
+    - Two native ELF shared libraries in `nodejs-mobile-react-native` were built with 4KB page alignment (`Align: 0x1000` / `4096`):
+      1. `libnodejs-mobile-react-native-native-lib.so`: crashed at runtime with `java.lang.UnsatisfiedLinkError: program alignment (4096) cannot be smaller than system page size (16384)`.
+      2. `libnode.so` (the prebuilt Node.js 18 runtime): also compiled with 4KB ELF LOAD alignment (`Align: 0x1000`).
+    - All other libraries (`libreactnative.so`, `libhermes.so`, `libvlc.so`, `libffmpegkit.so`) already had 16KB (`0x4000`) alignment.
+  * **Architectural Fixes**:
+    1. *Native Wrapper Compilation Fix*: Created `scripts/patch-nodejs-mobile.js` to automatically inject `target_link_options(nodejs-mobile-react-native-native-lib PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")` into `node_modules/nodejs-mobile-react-native/android/CMakeLists.txt` and `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` in `build.gradle`.
+    2. *Prebuilt 16KB Runtime Update*: Created `scripts/setup-16kb-libnode.js` to automatically fetch official 16KB-aligned `libnode.so` binaries (`v18.20.4-capawesome.1`) for `arm64-v8a`, `x86_64`, and `armeabi-v7a`.
+    3. *Postinstall Integration*: Added both scripts to `package.json`'s `"postinstall"` so clean installs immediately and reproducibly configure 16KB support.
+  * **Verification**:
+    - `llvm-readelf -l`: Verified all LOAD segments in `arm64-v8a/libnode.so` and `libnodejs-mobile-react-native-native-lib.so` have `Align: 0x4000`.
+    - Android Emulator `Pixel_10_Pro_XL` (device: `emu64xa16k`, 16KB page kernel): `app-arm64-v8a-release.apk` installed cleanly, launched successfully (`Starting: Intent { cmp=com.rohan.admclone/.MainActivity }`), initialized Node.js sandbox, and loaded the Discover UI with zero crashes.
+    - Type check: `npm run type-check` (0 errors).
+    - Unit tests: `npm test` (33 suites, 356 tests passed).
 - **2026-09-30 — v1.2.31 — Modern Classic Player UI Polish (Controls, Modals & Loading Screen)**:
   * **Scope**: Visual-only enhancement pass over `src/screens/PlayerScreen.js`. No playback, gateway, or gesture logic was touched.
   * **Changes**:
@@ -1155,3 +1172,87 @@ npm run type-check  # Run compiler diagnostics check
     - Full Jest test suite: 31 passed, 31 total suites (**320/320 tests passed**).
     - TypeScript compilation: `tsc --noEmit` passed with 0 errors.
     - Release APK build: `assembleRelease` BUILD SUCCESSFUL in 5m 9s.
+
+- 2026-09-30 (v1.2.32) — Fix Cold-Start App Launch Crash & Drastic APK Size Reduction (72.4 MB → 62.0 MB):
+  * **USER REPORT**: "recenet changes dekho kya issues - app crash ho raha and app size kaafi increase ho gya h ek dum se last build k baad" (App crashes on startup / splash screen and APK size bloated).
+  * **ROOT CAUSES IDENTIFIED**:
+    1. **Cold Start Launch Crash / Splash Screen Hang**:
+       - *JDK 21 vs JDK 17 Incompatibility*: In previous builds, `build_release.ps1` used Android Studio JBR (JDK 21.0.10) because `$env:JAVA_HOME` was pre-set to it. React Native 0.81 + Kotlin 2.0.21 requires JDK 17 (`eclipse_adoptium-17-amd64-windows.2`). Compiling with JDK 21 triggered runtime bytecode/reflection errors on Android startup.
+       - *Font Loading Block in App.js*: `App.js` had `require('./node_modules/@expo/vector-icons/...')` inside `useFonts` (unneeded, as `Ionicons.ttf` and `MaterialIcons.ttf` already reside natively in `android/app/src/main/assets/fonts/`). When font loading failed or errored in pnpm, `fontsLoaded` was `false` and `fontError` was unhandled, causing `if (!fontsLoaded) return null;` to permanently return `null` and freeze the app on the splash screen.
+    2. **APK Size Inflation (~72.4 MB on arm64-v8a vs ~64.9 MB previously)**:
+       - *Stale Raw Font Assets in Incremental Build*: `android/app/build` was dirty and never wiped between builds. AAPT2 merged stale raw TTF files dating from September (all 18 Inter font weights and all 14 unused vector icon fonts), bloating the raw resource package by >10 MB uncompressed.
+       - *Gradle `cleanNodejsDownloads` Task Never Ran*: In `android/app/build.gradle`, the task dependency was attached to `:app` task names, whereas `GenerateNodeProjectAssetsLists` and `CopyNodeProjectAssetsFolder` belong to `:nodejs-mobile-react-native`. As a result, desktop prebuilds (`win32*`, `darwin*`, `linux*`), dead `.ignored_*` folders from pnpm (2.65 MB), duplicate webtorrent bundles, and 2,165 `.md`/`.map`/`.d.ts` files (7.65 MB) were packaged into `assets/nodejs-project`.
+  * **FIXES IMPLEMENTED**:
+    1. **Launch Crash & Startup Resiliency**:
+       - Replaced `JAVA_HOME` resolution order in `build_release.ps1` and explicitly pinned `org.gradle.java.home` to JDK 17 (`eclipse_adoptium-17-amd64-windows.2`).
+       - In `App.js`, removed redundant vector icon `require(...)` calls from `useFonts`.
+       - Added robust fallback: `const [fontsLoaded, fontError] = useFonts(...)` and changed mount guard to `if (!fontsLoaded && !fontError) return null;`. If custom font loading fails, the app falls back gracefully to system typography and NEVER hangs on the splash screen.
+    2. **Asset Pruning & Build Automation**:
+       - In `android/app/build.gradle`, enhanced `cleanNodejsDownloads` to recursively delete `prebuilds`, `.ignored_*`, `.map`, `.d.ts`, `.md`, and browser bundles. Attached task execution directly to `preBuild` and across all subprojects.
+       - In `build_release.ps1`, added pre-build cleanup wiping stale Metro/AAPT2 resource folders (`android/app/build/intermediates/packaged_res`, `android/app/build/generated/res`) and pre-pruning `nodejs-assets`.
+       - Removed committed `nodejs-assets/nodejs-project/package-lock.json`.
+  * **RESULTS & VERIFICATION**:
+    - TypeScript compilation: `npm run type-check` (0 errors).
+    - Full Jest test suite: `npm test` — **33 suites passed, 356 tests passed**.
+    - Release APK Build: `build_release.ps1` BUILD SUCCESSFUL in 3m 25s (606 tasks).
+    - **APK Size Reduction (All-Time Lows)**:
+      - `app-arm64-v8a-release.apk`: **62.01 MB** (down from 72.41 MB — **10.4 MB / 14.4% reduction!**)
+      - `app-armeabi-v7a-release.apk`: **67.77 MB** (down from 74.31 MB)
+      - `app-universal-release.apk`: **202.00 MB** (down from 209.05 MB)
+      - `app-x86-release.apk`: **63.83 MB** (down from 70.37 MB)
+      - `app-x86_64-release.apk`: **65.47 MB** (down from 72.00 MB)
+
+- 2026-09-30 (v1.2.35) — Direct Outside Bottom Playback Toolbar & Complete Controls Accessibility:
+  * **USER DIRECTIVE**: "tumne sabhi optoins more m add kar diye h but muje sabhi options sabhi option bahar chahiye update karo" (All playback controls must be directly visible and accessible outside on the bottom player bar instead of being nested in a 'More' modal).
+  * **REFACTORING & MODERNIZATION**:
+    1. **Direct Outside Bottom Toolbar**:
+       - Refactored `BottomMenuRow` in `src/screens/PlayerScreen.js` into an interactive horizontal `ScrollView` containing all playback controls directly on the bottom bar:
+         * `Streams` (conditional on multiple stream sources)
+         * `Files` (conditional on multi-file torrents)
+         * `Subtitles` (with active track indicator)
+         * `Audio` (with active language track code)
+         * `Episodes` (for TV & anime series)
+         * `Quality` (resolution selector with dynamic icon & active badge)
+         * `Speed` (playback rate indicator & modal launcher)
+         * `Aspect Ratio` (quick cycle: Fit, Fill, Stretch)
+         * `Mute / Unmute` (one-tap audio volume toggle with red state indicator)
+         * `Trim Clip` (cut & extract video scenes)
+         * `External Player` (instant handoff to external VLC or MX Player)
+    2. **Aesthetic & Responsive Styling**:
+       - Styled each tool pill with translucent glass background (`rgba(255, 255, 255, 0.12)`), subtle borders (`rgba(255, 255, 255, 0.16)`), active accent highlights, and smooth horizontal scrolling so all options adapt fluidly to any display width without clutter or clipping.
+  * **VERIFICATION & TESTS**:
+    - Type check: `npm run type-check` (0 errors).
+    - Jest tests: `npm test` (33 passed, 33 total suites; 356 passed, 356 total tests).
+
+- 2026-09-30 (v1.2.36) — Continue Watching Playback Resiliency & Dynamic Discover Feed Engine:
+  * **DIAGNOSIS & ROOT CAUSES**:
+    1. **"Continue Watching" Playback Failure**:
+       - *Expired / Tokenized URLs*: Direct streams (HLS/CDN tokens, loopback gateway sessions) saved in local storage expire after hours or days, causing HTTP 401/403/410 playback errors upon relaunch.
+       - *Compound Series ID Deserialization Bug*: In series, IDs stored as `tt...:1:1` were passed directly to `searchAllAddons` and `fetchStreamsFromAddon`, constructing malformed endpoints (`/stream/series/tt...:1:1:1:1.json`), causing Stremio addons to 404.
+       - *Addon Initialization Lag on Cold Start*: `PlayerScreen.js` stream refresh guard only checked `addons.length > 0` from context; on cold launch, `addons` was temporarily empty, preventing auto-recovery.
+    2. **"Discover" Page Stagnant Content**:
+       - *Static Catalog Endpoint*: The feed was hardcoded to Cinemeta's all-time Top 250 catalog (`/catalog/${type}/top`), which rarely changes and never surfaced current theatrical or seasonal releases.
+       - *Lack of Force-Network Cache Invalidation*: SWR cache lacked a `forceRefresh` bypass flag, preventing pull-to-refresh from bypassing local cache.
+       - *Missing Dynamic Categories*: Lacked carousels for "Now in Cinemas / Just Released" and "Trending This Week".
+  * **SOLUTIONS & IMPLEMENTATION**:
+    1. **Continue Watching Resiliency & Auto-Recovery Pipeline**:
+       - Added `resumeContinueWatchingItem(item, navigation, options)` in `src/utils/continueWatching.js` capable of real-time stream resolution with seamless fallback to `StreamListScreen` with `resumePosition` preserved.
+       - In `src/screens/PlayerScreen.js`:
+         * Sanitized `mediaId` to extract the base IMDB ID (`String(id).split(':')[0]`).
+         * In `src/utils/addons.js`, hardened `fetchStreamsFromAddon` query construction: `const baseId = id ? String(id).split(':')[0] : id; const queryId = type === 'series' && season && episode ? \`${baseId}:${season}:${episode}\` : id;`.
+         * In `onVlcError` and `refreshCurrentStream`, added fallback to `getInbuiltAddons()` so stream re-fetching works even on cold start when context state is loading.
+       - Preserved `startTime: stream.position || route.params?.resumePosition || 0` across `StreamListScreen.js` for seamless playback resumption.
+    2. **Dynamic Discover Feed & Carousel Architecture**:
+       - In `src/utils/cinemeta.js`:
+         * Updated `swrFetch` to accept `forceRefresh = true`, completely bypassing memory and AsyncStorage cache.
+         * Added `fetchTrending(type, skip, forceRefresh)` leveraging Cinemeta's `imdbRating` ("Featured") catalog.
+         * Added `fetchNewReleases(type, skip, forceRefresh)` leveraging Cinemeta's `year/genre=${currentYear}` catalog.
+         * Added `fetchNowPlaying(type, forceRefresh)` integrating TMDB `now_playing` / `on_the_air` API with Cinemeta fallback.
+       - In `src/screens/DiscoverScreen.js`:
+         * Added "Now in Cinemas / Airing Today" and "Trending This Week" horizontal carousels with release dates and IMDb ratings.
+         * Added dynamic category selector pills: `🔥 Trending`, `✨ New Releases`, `⭐ Top Rated`.
+         * Connected native pull-to-refresh (`RefreshControl`) to pass `forceRefresh: true` across all catalogs and carousels.
+  * **VERIFICATION & PROOF**:
+    - Type check: `npm run type-check` (0 errors).
+    - Full Jest test suite: `npm test` — **33 passed, 33 total suites; 356 passed, 356 total tests**.
+

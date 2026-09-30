@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, memo } from 'react';
 import { StyleSheet, View, Platform, Animated } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 
@@ -160,4 +160,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default GlassCard;
+export default memo(GlassCard);

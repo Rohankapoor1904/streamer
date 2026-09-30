@@ -103,8 +103,8 @@ android {
         applicationId 'com.rohan.admclone'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1230
-        versionName "1.2.30"
+        versionCode 1235
+        versionName "1.2.35"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
         
@@ -249,13 +249,10 @@ task cleanNodejsDownloads {
             recursiveAdmJunction.delete()
             println "[cleanNodejsDownloads] removed recursive adm link from nodejs-assets"
         }
-        // Remove build-only dev dependencies and desktop prebuilds from nodejs-project
+        // Remove build-only dev dependencies
         def junkDirs = [
             'node_modules/@yarnpkg',
-            'node_modules/patch-package',
-            'node_modules/utp-native/prebuilds',
-            'node_modules/bufferutil/prebuilds',
-            'node_modules/utf-8-validate/prebuilds'
+            'node_modules/patch-package'
         ]
         junkDirs.each { relPath ->
             def target = new File(nodejsProjectDir, relPath)
@@ -263,13 +260,10 @@ task cleanNodejsDownloads {
                 target.deleteDir()
             }
         }
-        // Remove unused browser-only bundles, lockfiles, maps, and markdown
+        // Remove lockfiles
         def junkFiles = [
-            'node_modules/webtorrent/webtorrent.chromeapp.js',
-            'node_modules/webtorrent/webtorrent.min.js',
-            'node_modules/simple-peer/simplepeer.min.js',
-            'node_modules/simple-websocket/simplewebsocket.min.js',
             'package-lock.json',
+            'pnpm-lock.yaml',
             'node_modules/.package-lock.json'
         ]
         junkFiles.each { relPath ->
@@ -278,12 +272,20 @@ task cleanNodejsDownloads {
                 target.delete()
             }
         }
-        // Delete documentation and sourcemap bloat from node_modules
+        // Delete documentation, sourcemap, desktop prebuilds, and .ignored folders from node_modules
         def nodeModulesDir = new File(nodejsProjectDir, "node_modules")
         if (nodeModulesDir.exists()) {
+            nodeModulesDir.eachDirRecurse { dir ->
+                def dirName = dir.name
+                if (dirName == 'prebuilds' || dirName.startsWith('.ignored_')) {
+                    dir.deleteDir()
+                }
+            }
             nodeModulesDir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
                 def name = file.name.toLowerCase()
-                if (name.endsWith('.map') || name.endsWith('.d.ts') || name.endsWith('.md') || name.endsWith('.markdown')) {
+                if (name.endsWith('.map') || name.endsWith('.d.ts') || name.endsWith('.md') || name.endsWith('.markdown') ||
+                    name == 'webtorrent.chromeapp.js' || name == 'webtorrent.min.js' ||
+                    name == 'simplepeer.min.js' || name == 'simplewebsocket.min.js') {
                     file.delete()
                 }
             }
@@ -291,9 +293,12 @@ task cleanNodejsDownloads {
     }
 }
 
-tasks.configureEach { task ->
-    if (task.name == 'GenerateNodeProjectAssetsLists' || task.name == 'CopyNodeProjectAssetsFolder') {
-        task.dependsOn cleanNodejsDownloads
+preBuild.dependsOn cleanNodejsDownloads
+rootProject.allprojects { sp ->
+    sp.tasks.configureEach { task ->
+        if (task.name == 'GenerateNodeProjectAssetsLists' || task.name == 'CopyNodeProjectAssetsFolder') {
+            task.dependsOn cleanNodejsDownloads
+        }
     }
 }
 

@@ -834,6 +834,7 @@ const StreamListScreen = ({ route, navigation }) => {
           mediaTitle: meta?.name || 'Torrent Stream',
           poster: meta?.poster || '',
           background: meta?.background || '',
+          startTime: stream.position || route.params?.resumePosition || 0,
           id: meta?.id || id,
           season: season,
           episode: episode,
@@ -859,6 +860,7 @@ const StreamListScreen = ({ route, navigation }) => {
           mediaTitle: meta?.name || 'Streaming Video',
           poster: meta?.poster || '',
           background: meta?.background || '',
+          startTime: stream.position || route.params?.resumePosition || 0,
           id: meta?.id || id,
           season: season,
           episode: episode,
@@ -1106,8 +1108,18 @@ const StreamListScreen = ({ route, navigation }) => {
           }
           ListFooterComponent={
             loadingStreams ? (
-              <View style={[styles.loadingWrapper, { marginVertical: (displayStreams.length + filteredSources.length) > 0 ? 15 : 30 }]}>
-                <ActivityIndicator size="large" color={theme.colors.primary} />
+              <View style={[styles.loadingWrapper, { marginVertical: (displayStreams.length + filteredSources.length) > 0 ? 15 : 20 }]}>
+                {(displayStreams.length + filteredSources.length) === 0 && (
+                  <View style={{ width: '100%', marginBottom: 15 }}>
+                    {[1, 2, 3].map(k => (
+                      <View key={k} style={{ height: 68, borderRadius: 14, backgroundColor: theme.colors.cardBackground, marginBottom: 10, padding: 12, opacity: 0.5, borderColor: theme.colors.border, borderWidth: 1 }}>
+                        <View style={{ width: '60%', height: 14, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginBottom: 8 }} />
+                        <View style={{ width: '40%', height: 10, borderRadius: 3, backgroundColor: theme.colors.skeletonBase }} />
+                      </View>
+                    ))}
+                  </View>
+                )}
+                <ActivityIndicator size="small" color={theme.colors.primary} />
                 <Text style={[styles.loadingStatusText, { color: theme.colors.textSecondary, marginTop: 10, fontSize: 13, textAlign: 'center', fontWeight: '600' }]}>
                   {filteredSources.length > 0
                     ? `Searching providers... Found ${filteredSources.length} provider(s)`

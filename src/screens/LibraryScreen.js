@@ -76,7 +76,7 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
             recyclingKey={secureUri}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
-            cachePolicy="disk"
+            cachePolicy="memory-disk"
             transition={250}
             onError={() => setImgError(true)}
           />

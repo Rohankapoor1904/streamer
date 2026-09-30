@@ -45,6 +45,7 @@ allprojects {
   }
 
   // Keep C++/CMake build directories short to prevent hitting Windows MAX_PATH (260 char) limit
+  // and enforce 16KB page-size alignment for all native C++ targets on Android 15+
   afterEvaluate { project ->
     if (project.plugins.hasPlugin("com.android.library") || project.plugins.hasPlugin("com.android.application")) {
       def androidExt = project.extensions.findByName("android")
@@ -56,12 +57,22 @@ allprojects {
             cmake.buildStagingDirectory = shortCxxDir
             println "[cxx-short-path] ${project.name}: redirected buildStagingDirectory to ${shortCxxDir}"
           }
+          def defaultConfig = androidExt.defaultConfig
+          if (defaultConfig != null) {
+            defaultConfig.externalNativeBuild {
+              cmake {
+                arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                cppFlags "-Wl,-z,max-page-size=16384"
+              }
+            }
+          }
         } catch (Exception e) {
           // ignore if cmake is not configured
         }
       }
     }
   }
+
 }
 
 ext {
