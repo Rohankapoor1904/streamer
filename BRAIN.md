@@ -205,6 +205,18 @@ npm run type-check  # Run compiler diagnostics check
 - **Build Status**: SUCCESS (v1.2.30 release verified)
 - **APK Path**: `d:/streamer/adm/android/app/build/outputs/apk/release/` (`app-arm64-v8a-release.apk` 76.9MB, `app-universal-release.apk` 223.7MB)
 - **Bundle Size**: 3082.56 KB (index.android.bundle)
+- **2026-09-30 — v1.2.31 — Modern Classic Player UI Polish (Controls, Modals & Loading Screen)**:
+  * **Scope**: Visual-only enhancement pass over `src/screens/PlayerScreen.js`. No playback, gateway, or gesture logic was touched.
+  * **Changes**:
+    1. *Top Bar Metadata Chips*: Replaced the plain `S/E | quality | speed | audio` text line (`titleMeta`) with a row of glass metadata chips (pill-shaped, translucent dark fill, `rgba(255,255,255,0.14)` border). Each chip has a leading Ionicon (quality glyph, speedometer, volume) — series episodes get their own `S1E1` chip. Title gained `letterSpacing: 0.2`.
+    2. *Header & Menu Buttons Unification*: `headerBtn` and `menuButton` pills unified to `rgba(10,12,20,0.5)` fill with `rgba(255,255,255,0.12)` border for consistent glass language; bottom menu chips slightly taller (`paddingVertical: 7`, `paddingHorizontal: 13`) with `fontWeight: '600'` labels.
+    3. *Accent Play Button*: Center play/pause button now has a violet ring (`rgba(167,139,250,0.55)`, 1.5px) plus a violet glow (shadowOpacity 0.45, radius 16) — replaces the plain white-border circle. Secondary prev/next buttons get the same glass fill.
+    4. *Accent Consolidation (Cyan → Violet)*: Scrub time bubble background, track button active fill (`rgba(167,139,250,0.14)`), active file-size text, and lock badge border migrated from the mixed cyan/white palette to the app's Electric Violet accent (`#A78BFA` / `#8B5CF6`), matching ThemeContext.
+    5. *Settings Modals Modernized*: All 6 modals (Quality, Speed, Audio, Files, Subtitles, Streams) received a violet header underline bar (`modalHeaderBar` — 44×3px rounded accent bar under the title); Quality and Speed pickers converted from ScrollView track-button lists to wrap-around `ChipButton` chip grids (which also re-activates the previously dead `ChipButton` component). `modalCard` restyled to `rgba(14,15,22,0.96)` with violet-tinted border (`rgba(167,139,250,0.18)`); new `chipGrid` style (wrap, gap 8); chip buttons now have visible glass borders.
+    6. *Brightness/Volume Indicator Card*: The OSD indicator pill now has a translucent dark card background + border instead of floating on bare video.
+    7. *Skip Intro Button*: Pill radius (24→999), taller hit area, and a subtle violet glow shadow.
+  * **Verification**: `npm run type-check` (0 errors), `npm test` (33 suites, 356 tests passed), `eslint PlayerScreen.js` — 19 errors, all pre-existing `no-unused-vars`/`no-undef` findings from the v1.2.30 audit (one fewer than before, since `ChipButton` is now used). No new lint issues introduced.
+  * **Files Changed**: `src/screens/PlayerScreen.js`, `package.json` + `app.json` (v1.2.31).
 - **v1.2.30 — Stream Pause-Resume Freeze Elimination, Loading State Restoration & Extended Gateway Life**:
   * **User Problem**: When user paused a video stream and resumed it after a moderate timeframe (5 to 8 minutes, within the expected session timeframe), the stream frequently froze permanently on the paused frame with no loading spinner or feedback, leaving the user confused whether internet was slow or the player hung.
   * **Root Causes & Architectural Fixes**:
