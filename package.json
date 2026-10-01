@@ -1,6 +1,6 @@
 {
   "name": "adm",
-  "version": "1.2.36",
+  "version": "1.2.39",
   "main": "index.js",
   "scripts": {
     "start": "expo start --tunnel",

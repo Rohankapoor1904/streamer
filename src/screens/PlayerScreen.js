@@ -87,6 +87,7 @@ try {
 const CONTROL_HIDE_MS = 3500;
 const SEEK_STEP_S = 10;
 const DOUBLE_TAP_DELAY_MS = 300;
+const DOUBLE_TAP_WINDOW_MS = 450;
 const INDICATOR_HIDE_MS = 1100;
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Progress event throttling: on TV the JS thread is slower so we throttle React state
@@ -1120,11 +1121,110 @@ export default function PlayerScreen() {
 
     // Gesture / indicator state
     const [indicator, setIndicator] = useState(null);
+    const indicatorFadeAnim = useRef(new Animated.Value(0)).current;
+    const indicatorScaleAnim = useRef(new Animated.Value(0.92)).current;
+    const indicatorProgressAnim = useRef(new Animated.Value(0)).current;
+    const isIndicatorVisibleRef = useRef(false);
+    const isDraggingRef = useRef(false);
+    const lastNativeSyncTimeRef = useRef(0);
+    const lastGestureReleaseTimeRef = useRef(0);
+    const lastTouchYRef = useRef(0);
+    const lastReportedPercentRef = useRef(-1);
+    const lastReportedTypeRef = useRef(null);
+    const indicatorTimerRef = useRef(null);
+
+    // Indicator helper functions with smooth animation
+    const showIndicator = useCallback((newIndicator, isImmediate = false) => {
+        if (indicatorTimerRef.current) {
+            clearTimeout(indicatorTimerRef.current);
+            indicatorTimerRef.current = null;
+        }
+
+        const isNumVal = typeof newIndicator?.value === 'number';
+        const clampedVal = isNumVal ? clamp(newIndicator.value, 0, 1) : 0;
+        const currentPercent = isNumVal ? Math.round(clampedVal * 100) : -1;
+
+        if (isNumVal) {
+            if (isImmediate || isDraggingRef.current) {
+                indicatorProgressAnim.setValue(clampedVal);
+            } else if (!isIndicatorVisibleRef.current) {
+                indicatorProgressAnim.setValue(clampedVal);
+            } else {
+                Animated.timing(indicatorProgressAnim, {
+                    toValue: clampedVal,
+                    duration: 65,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: false,
+                }).start();
+            }
+        }
+
+        // Only trigger React re-render when type changes OR integer percentage changes
+        if (
+            newIndicator?.type !== lastReportedTypeRef.current ||
+            (isNumVal && currentPercent !== lastReportedPercentRef.current) ||
+            newIndicator?.type === 'seek' ||
+            newIndicator?.type === 'brightness-denied'
+        ) {
+            lastReportedTypeRef.current = newIndicator?.type;
+            lastReportedPercentRef.current = currentPercent;
+            setIndicator(newIndicator);
+        }
+
+        // Only start entrance fade & spring scale if HUD is NOT already visible
+        if (!isIndicatorVisibleRef.current) {
+            isIndicatorVisibleRef.current = true;
+            indicatorFadeAnim.setValue(0);
+            indicatorScaleAnim.setValue(0.92);
+            Animated.parallel([
+                Animated.timing(indicatorFadeAnim, {
+                    toValue: 1,
+                    duration: 120,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.spring(indicatorScaleAnim, {
+                    toValue: 1,
+                    friction: 8,
+                    tension: 80,
+                    useNativeDriver: true,
+                }),
+            ]).start();
+        }
+    }, [indicatorFadeAnim, indicatorProgressAnim, indicatorScaleAnim]);
+
+    const clearIndicatorLater = useCallback((delay = INDICATOR_HIDE_MS) => {
+        if (indicatorTimerRef.current) clearTimeout(indicatorTimerRef.current);
+        indicatorTimerRef.current = setTimeout(() => {
+            isIndicatorVisibleRef.current = false;
+            lastReportedTypeRef.current = null;
+            lastReportedPercentRef.current = -1;
+            Animated.parallel([
+                Animated.timing(indicatorFadeAnim, {
+                    toValue: 0,
+                    duration: 220,
+                    easing: Easing.in(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.timing(indicatorScaleAnim, {
+                    toValue: 0.94,
+                    duration: 220,
+                    easing: Easing.in(Easing.quad),
+                    useNativeDriver: true,
+                }),
+            ]).start(({ finished }) => {
+                if (finished) {
+                    setIndicator(null);
+                }
+            });
+        }, delay);
+    }, [indicatorFadeAnim, indicatorScaleAnim]);
 
     // Double-tap seek animations
     const doubleTapLeftAnim = useRef(new Animated.Value(0)).current;
     const doubleTapRightAnim = useRef(new Animated.Value(0)).current;
-    const lastTapRef = useRef({ side: null, time: 0 });
+    const lastTapRef = useRef({ side: null, time: 0, isDoubleTap: false });
+    const singleTapTimerRef = useRef(null);
 
     // Refs
     const isMountedRef = useRef(true);   // FIX[1]: guard setState after unmount
@@ -1139,12 +1239,10 @@ export default function PlayerScreen() {
     const seekSeqRef = useRef(0);
     const currentVolumeRef = useRef(1);
     const currentBrightnessRef = useRef(0.5);
-    const isDraggingRef = useRef(false);
     const dragStartValueRef = useRef(0);
     const scrubStartPosRef = useRef(0);
     const scrubDeltaRef = useRef(0);
     const activeControlRef = useRef(null);
-    const indicatorTimerRef = useRef(null);
     const inactivityTimerRef = useRef(null);
     const resumeStallWatchdogRef = useRef(null);
     const resumeWatchdogStartTimeRef = useRef(0);
@@ -1616,9 +1714,13 @@ export default function PlayerScreen() {
             // Listen for hardware volume button presses (+ / -) to keep in-player volume in sync
             removeVolumeSub = addVolumeListener((sysVol) => {
                 if (isCancelled) return;
+                // Ignore native broadcast echo if user is actively dragging on screen or within 450ms of gesture release
+                if (isDraggingRef.current || (Date.now() - lastGestureReleaseTimeRef.current < 450)) {
+                    return;
+                }
                 currentVolumeRef.current = sysVol;
                 setVolumeState(sysVol);
-                setIndicator({ type: 'volume', value: sysVol });
+                showIndicator({ type: 'volume', value: sysVol });
                 clearIndicatorLater();
             });
 
@@ -2812,7 +2914,7 @@ export default function PlayerScreen() {
         Animated.timing(boostToastAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start();
     }, [isBoosting, boostToastAnim]);
 
-    const seekBy = useCallback((deltaSec) => {
+    const seekBy = useCallback((deltaSec, showControls = false) => {
         const base = seekPositionRef.current;
         const dur = vlcDurationRef.current;
         // Only clamp to duration when it is known; otherwise allow uncapped seeking.
@@ -2847,7 +2949,9 @@ export default function PlayerScreen() {
         // VLC's seek prop requires a RATIO (0.0–1.0), not milliseconds.
         setVlcSeek(dur > 0 ? clamp(target / dur + seekSeqRef.current * 1e-8, 0, 1) : 0);
         setCurrentTime(target);
-        setIsControlsVisible(true);
+        if (showControls) {
+            setIsControlsVisible(true);
+        }
     }, [isPlaying, startErrorDebounce]);
 
     // Android TV remote control event handler. Declared here (after seekBy and
@@ -2962,44 +3066,55 @@ export default function PlayerScreen() {
     }, [contentFit]);
 
     // Double-tap seek
-    // Ref to track the pending single-tap timeout so it can be cancelled
-    // when a second tap arrives (double-tap) — prevents the controls from
-    // toggling in the middle of a double-tap seek gesture.
-    const singleTapTimerRef = useRef(null);
+    // When the user double presses, seek/forward/rewind 10s WITHOUT showing player buttons/controls.
+    // Player controls/options toggle ONLY on confirmed single tap.
     const handleVideoTap = useCallback((side) => {
         const now = Date.now();
         const last = lastTapRef.current;
-        if (last.side === side && (now - last.time) < DOUBLE_TAP_DELAY_MS) {
-            // Cancel pending single-tap toggle — this is a double-tap.
+        const isChainedDoubleTap = last.side === side && last.isDoubleTap && (now - last.time) < DOUBLE_TAP_WINDOW_MS;
+        const isInitialDoubleTap = last.side === side && !last.isDoubleTap && (now - last.time) < DOUBLE_TAP_DELAY_MS;
+
+        if (isInitialDoubleTap || isChainedDoubleTap) {
+            // Cancel pending single-tap toggle — this is a double-tap / chained seek tap.
             if (singleTapTimerRef.current) {
                 clearTimeout(singleTapTimerRef.current);
                 singleTapTimerRef.current = null;
             }
+
+            // Immediately ensure controls remain hidden during double-tap seek
+            setIsControlsVisible(false);
+
             const delta = side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S;
-            seekBy(delta);
+            seekBy(delta, false);
+
             const anim = side === 'left' ? doubleTapLeftAnim : doubleTapRightAnim;
             anim.setValue(0);
             Animated.sequence([
                 Animated.timing(anim, { toValue: 1, duration: 180, useNativeDriver: true }),
                 Animated.timing(anim, { toValue: 0, duration: 300, useNativeDriver: true }),
             ]).start();
-            lastTapRef.current = { side: null, time: 0 };
+
+            // Retain double-tap state so subsequent taps (triple/quadruple tap) continue seeking without toggling controls
+            lastTapRef.current = { side, time: now, isDoubleTap: true };
         } else {
-            lastTapRef.current = { side, time: now };
+            lastTapRef.current = { side, time: now, isDoubleTap: false };
+
             // Cancel any previously pending single-tap timer before starting a new one.
             if (singleTapTimerRef.current) {
                 clearTimeout(singleTapTimerRef.current);
             }
+
             singleTapTimerRef.current = setTimeout(() => {
                 singleTapTimerRef.current = null;
-                if (lastTapRef.current.time === now) {
-                    if (isLocked) {
-                        flashUnlockHint();
-                    } else {
-                        setIsControlsVisible((v) => !v);
-                    }
+                lastTapRef.current = { side: null, time: 0, isDoubleTap: false };
+
+                if (isLocked) {
+                    flashUnlockHint();
+                } else {
+                    // Player options toggle ONLY on confirmed single tap!
+                    setIsControlsVisible((v) => !v);
                 }
-            }, DOUBLE_TAP_DELAY_MS + 50);
+            }, DOUBLE_TAP_DELAY_MS + 40);
         }
     }, [seekBy, doubleTapLeftAnim, doubleTapRightAnim, isLocked, flashUnlockHint]);
 
@@ -3133,21 +3248,17 @@ export default function PlayerScreen() {
         setSelectedAudioIndex(idx);
     }, []);
 
-    // Indicator helper
-    const clearIndicatorLater = useCallback(() => {
-        if (indicatorTimerRef.current) clearTimeout(indicatorTimerRef.current);
-        indicatorTimerRef.current = setTimeout(() => setIndicator(null), INDICATOR_HIDE_MS);
-    }, []);
-
     // Gesture PanResponder (Vertical Brightness/Volume + Horizontal Precision Scrubbing + Right-Edge Episode Swipe)
     const panResponder = useMemo(() => PanResponder.create({
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_, g) => (Math.abs(g.dy) > 12 && Math.abs(g.dx) < 25) || (Math.abs(g.dx) > 22 && Math.abs(g.dy) < 20),
+        onMoveShouldSetPanResponder: (_, g) => (Math.abs(g.dy) > 10 && Math.abs(g.dx) < 25) || (Math.abs(g.dx) > 22 && Math.abs(g.dy) < 20),
         onPanResponderGrant: (evt) => {
             isDraggingRef.current = false;
             const screenWidth = Dimensions.get('window').width;
             const threshold = screenWidth / 2;
             const pageX = evt.nativeEvent.pageX;
+            const pageY = evt.nativeEvent.pageY;
+            lastTouchYRef.current = typeof pageY === 'number' ? pageY : 0;
 
             // Check if user initiated swipe from the right edge to open episodes
             if (pageX > screenWidth - 55 && hasEpisodes) {
@@ -3167,7 +3278,7 @@ export default function PlayerScreen() {
                 dragStartValueRef.current = currentVolumeRef.current;
             }
         },
-        onPanResponderMove: (_, g) => {
+        onPanResponderMove: (evt, g) => {
             if (activeControlRef.current === 'edge-swipe') {
                 if (g.dx < -40) {
                     activeControlRef.current = null;
@@ -3190,7 +3301,7 @@ export default function PlayerScreen() {
                 const deltaSec = g.dx * scale;
                 scrubDeltaRef.current = deltaSec;
                 const targetSec = clamp(scrubStartPosRef.current + deltaSec, 0, dur > 0 ? dur : 999999);
-                setIndicator({
+                showIndicator({
                     type: 'seek',
                     delta: deltaSec,
                     targetTime: targetSec,
@@ -3199,34 +3310,68 @@ export default function PlayerScreen() {
             }
 
             // Vertical gestures for brightness and volume
-            if (Math.abs(g.dy) <= 8) return;
+            const currentY = evt.nativeEvent.pageY;
+            if (typeof currentY !== 'number') return;
+            const deltaY = lastTouchYRef.current - currentY; // positive = dragged UP, negative = dragged DOWN
+            lastTouchYRef.current = currentY;
+
+            if (Math.abs(deltaY) < 0.2) return;
             isDraggingRef.current = true;
-            const newValue = clamp(dragStartValueRef.current + (-g.dy / 340), 0, 1);
+
+            const screenHeight = Dimensions.get('window').height;
+            const dragSpan = Math.max(240, screenHeight * 0.70);
+            const deltaVal = deltaY / dragSpan;
+            const now = Date.now();
+
             if (activeControlRef.current === 'brightness') {
+                const newValue = clamp(currentBrightnessRef.current + deltaVal, 0, 1);
                 currentBrightnessRef.current = newValue;
-                Brightness.setBrightnessAsync(newValue).catch(() => {});
-                setIndicator({ type: 'brightness', value: newValue });
-            } else {
+                showIndicator({ type: 'brightness', value: newValue }, true);
+                if (now - lastNativeSyncTimeRef.current >= 48) {
+                    lastNativeSyncTimeRef.current = now;
+                    Brightness.setBrightnessAsync(newValue).catch(() => {});
+                }
+            } else if (activeControlRef.current === 'volume') {
+                const newValue = clamp(currentVolumeRef.current + deltaVal, 0, 1);
                 currentVolumeRef.current = newValue;
-                setVolumeState(newValue);
-                setSystemVolume(newValue, false).catch(() => {});
-                setIndicator({ type: 'volume', value: newValue });
+                showIndicator({ type: 'volume', value: newValue }, true);
+                if (now - lastNativeSyncTimeRef.current >= 48) {
+                    lastNativeSyncTimeRef.current = now;
+                    setSystemVolume(newValue, false).catch(() => {});
+                }
             }
         },
         onPanResponderRelease: () => {
             if (isDraggingRef.current) {
+                lastGestureReleaseTimeRef.current = Date.now();
                 if (activeControlRef.current === 'seek' && Math.abs(scrubDeltaRef.current) > 1) {
                     seekBy(scrubDeltaRef.current);
+                } else if (activeControlRef.current === 'brightness') {
+                    Brightness.setBrightnessAsync(currentBrightnessRef.current).catch(() => {});
+                } else if (activeControlRef.current === 'volume') {
+                    setVolumeState(currentVolumeRef.current);
+                    setSystemVolume(currentVolumeRef.current, false).catch(() => {});
                 }
                 clearIndicatorLater();
             }
+            isDraggingRef.current = false;
             activeControlRef.current = null;
         },
         onPanResponderTerminate: () => {
-            clearIndicatorLater();
+            if (isDraggingRef.current) {
+                lastGestureReleaseTimeRef.current = Date.now();
+                if (activeControlRef.current === 'brightness') {
+                    Brightness.setBrightnessAsync(currentBrightnessRef.current).catch(() => {});
+                } else if (activeControlRef.current === 'volume') {
+                    setVolumeState(currentVolumeRef.current);
+                    setSystemVolume(currentVolumeRef.current, false).catch(() => {});
+                }
+                clearIndicatorLater();
+            }
+            isDraggingRef.current = false;
             activeControlRef.current = null;
         },
-    }), [clearIndicatorLater, hasEpisodes, currentTime, duration, onEpisodesOpenCb, seekBy]);
+    }), [clearIndicatorLater, showIndicator, hasEpisodes, currentTime, duration, onEpisodesOpenCb, seekBy]);
 
     // --- Timeline touch handlers (raw responder, no PanResponder) ---------------
     // Using the raw responder system (not PanResponder) avoids the nested-
@@ -3870,15 +4015,24 @@ export default function PlayerScreen() {
 
                 {/* Brightness/volume/seek indicator HUD */}
                 {indicator && (
-                    <View style={styles.indicatorContainer} pointerEvents="none">
+                    <Animated.View
+                        style={[
+                            styles.indicatorContainer,
+                            {
+                                opacity: indicatorFadeAnim,
+                                transform: [{ scale: indicatorScaleAnim }],
+                            },
+                        ]}
+                        pointerEvents="none"
+                    >
                         {indicator.type === 'seek' ? (
                             <View style={styles.seekHudInner}>
                                 <Ionicons
                                     name={indicator.delta >= 0 ? "play-forward" : "play-back"}
-                                    size={24}
-                                    color="#fff"
+                                    size={22}
+                                    color={accentColor}
                                 />
-                                <View style={{ alignItems: 'center', marginLeft: 10 }}>
+                                <View style={styles.seekHudTextWrap}>
                                     <Text style={styles.seekHudTime}>{formatTime(indicator.targetTime)}</Text>
                                     <Text style={styles.seekHudDelta}>
                                         {indicator.delta >= 0 ? `+${Math.round(indicator.delta)}s` : `${Math.round(indicator.delta)}s`}
@@ -3886,19 +4040,66 @@ export default function PlayerScreen() {
                                 </View>
                             </View>
                         ) : indicator.type === 'brightness-denied' ? (
-                            <>
-                                <Ionicons name="lock-closed" size={24} color="#ff6b6b" />
-                                <Text style={styles.indicatorText}>Brightness permission required</Text>
-                            </>
-                        ) : (
-                            <>
-                                <Ionicons name={indicator.type === 'brightness' ? 'sunny' : 'volume-high'} size={24} color="#fff" />
-                                <View style={styles.indicatorBar}>
-                                    <View style={[styles.indicatorFill, { width: (indicator.value * 100) + '%' }]} />
+                            <View style={styles.indicatorHudInner}>
+                                <View style={[styles.indicatorIconWrap, { backgroundColor: 'rgba(239, 68, 68, 0.18)' }]}>
+                                    <Ionicons name="lock-closed" size={18} color="#EF4444" />
                                 </View>
-                            </>
+                                <Text style={styles.indicatorText}>Brightness permission required</Text>
+                            </View>
+                        ) : (
+                            <View style={styles.indicatorHudInner}>
+                                <View style={styles.indicatorIconWrap}>
+                                    {indicator.type === 'brightness' ? (
+                                        <Ionicons
+                                            name={
+                                                indicator.value <= 0.05
+                                                    ? 'moon'
+                                                    : indicator.value < 0.45
+                                                        ? 'sunny-outline'
+                                                        : 'sunny'
+                                            }
+                                            size={18}
+                                            color={accentColor}
+                                        />
+                                    ) : (
+                                        <Ionicons
+                                            name={
+                                                indicator.value <= 0.01
+                                                    ? 'volume-mute'
+                                                    : indicator.value < 0.35
+                                                        ? 'volume-low'
+                                                        : indicator.value < 0.70
+                                                            ? 'volume-medium'
+                                                            : 'volume-high'
+                                            }
+                                            size={18}
+                                            color={indicator.value <= 0.01 ? '#EF4444' : accentColor}
+                                        />
+                                    )}
+                                </View>
+                                <View style={styles.indicatorBar}>
+                                    <Animated.View
+                                        style={[
+                                            styles.indicatorFill,
+                                            {
+                                                width: indicatorProgressAnim.interpolate({
+                                                    inputRange: [0, 1],
+                                                    outputRange: ['0%', '100%'],
+                                                }),
+                                                backgroundColor:
+                                                    indicator.type === 'volume' && indicator.value <= 0.01
+                                                        ? '#EF4444'
+                                                        : accentColor,
+                                            },
+                                        ]}
+                                    />
+                                </View>
+                                <Text style={styles.indicatorPercentage}>
+                                    {Math.round(clamp(indicator.value || 0, 0, 1) * 100)}%
+                                </Text>
+                            </View>
                         )}
-                    </View>
+                    </Animated.View>
                 )}
 
                 {/* 2x boost toast (long-press centre button) */}
@@ -5415,10 +5616,83 @@ const styles = StyleSheet.create({
     errorText: { color: '#FFD6D6', textAlign: 'center', marginTop: 10, fontSize: 12, lineHeight: 18 },
     retryButton: { marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, backgroundColor: '#A78BFA', paddingHorizontal: 14, paddingVertical: 8 },
     retryLabel: { color: '#001019', fontSize: 12, fontWeight: '800' },
-    indicatorContainer: { position: 'absolute', top: '10%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999, backgroundColor: 'rgba(10, 12, 20, 0.55)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)' },
-    indicatorBar: { width: 90, height: 6, marginLeft: 10, borderRadius: 3, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.22)' },
-    indicatorFill: { height: '100%', backgroundColor: '#A78BFA' },
-    indicatorText: { color: '#fff', fontSize: 12, marginLeft: 8, fontWeight: '600' },
+    indicatorContainer: {
+        position: 'absolute',
+        top: 26,
+        alignSelf: 'center',
+        borderRadius: 999,
+        backgroundColor: 'rgba(12, 14, 24, 0.88)',
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.45,
+        shadowRadius: 16,
+        elevation: 12,
+        overflow: 'hidden',
+        zIndex: 999,
+    },
+    indicatorHudInner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+        gap: 10,
+    },
+    indicatorIconWrap: {
+        width: 30,
+        height: 30,
+        borderRadius: 15,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    indicatorBar: {
+        width: 110,
+        height: 5,
+        borderRadius: 2.5,
+        overflow: 'hidden',
+        backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    },
+    indicatorFill: {
+        height: '100%',
+        borderRadius: 2.5,
+    },
+    indicatorPercentage: {
+        color: '#FFFFFF',
+        fontSize: 12,
+        fontWeight: '700',
+        fontVariant: ['tabular-nums'],
+        minWidth: 36,
+        textAlign: 'right',
+    },
+    indicatorText: {
+        color: '#FFFFFF',
+        fontSize: 12,
+        fontWeight: '600',
+    },
+    seekHudInner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        gap: 10,
+    },
+    seekHudTextWrap: {
+        alignItems: 'center',
+    },
+    seekHudTime: {
+        color: '#FFFFFF',
+        fontSize: 14,
+        fontWeight: '700',
+        fontVariant: ['tabular-nums'],
+    },
+    seekHudDelta: {
+        color: '#A78BFA',
+        fontSize: 12,
+        fontWeight: '600',
+        marginTop: 1,
+    },
     modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 12 },
     modalCard: {
         width: '100%',

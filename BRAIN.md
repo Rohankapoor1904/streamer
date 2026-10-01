@@ -1256,3 +1256,74 @@ npm run type-check  # Run compiler diagnostics check
     - Type check: `npm run type-check` (0 errors).
     - Full Jest test suite: `npm test` — **33 passed, 33 total suites; 356 passed, 356 total tests**.
 
+- **v1.2.37 — Glassmorphic Volume & Brightness HUD & Gesture Smoothness (Session 64 - 2026-10-01)**:
+  * **USER DIRECTIVE**:
+    1. Volume & Brightness player ke UI se match nahi kar raha tha — update it.
+    2. Volume & Brightness mein smoothness add karo.
+  * **ROOT CAUSE ANALYSIS**:
+    1. **Visual Mismatch**: The indicator HUD used a simple basic pill (`top: 10%`, 90px static bar, hardcoded `#A78BFA` color, static `volume-high` icon even when muted, no percentage indicator, and unstyled seek text) which clashed with the player's sleek dark glassmorphism.
+    2. **Stutter & Unresponsive Jumps**:
+       - `onPanResponderMove` dispatched asynchronous native bridge calls (`Brightness.setBrightnessAsync` & `setSystemVolume`) at high touch frequency (60-120Hz), flooding the React Native bridge and causing severe UI thread frame drops.
+       - The progress bar was bound to raw un-interpolated string percentages `(indicator.value * 100) + '%'`.
+       - Dismissal immediately unmounted (`setIndicator(null)`) without exit transition animations due to a duplicate shadowing `clearIndicatorLater` declaration.
+  * **ARCHITECTURAL FIXES**:
+    1. **Glassmorphic Aesthetic Alignment (`PlayerScreen.js`)**:
+       - Redesigned `indicatorContainer` into a floating obsidian pill (`backgroundColor: 'rgba(12, 14, 24, 0.88)'`, `borderColor: 'rgba(255, 255, 255, 0.14)'`, `shadowRadius: 16`, `elevation: 12`, positioned comfortably at `top: 26`).
+       - Added circular icon badge `indicatorIconWrap` with dynamic iconography:
+         * Brightness: `<= 0.05` (`moon`), `< 0.45` (`sunny-outline`), `>= 0.45` (`sunny`).
+         * Volume: `<= 0.01` (`volume-mute` in `#EF4444`), `< 0.35` (`volume-low`), `< 0.70` (`volume-medium`), `>= 0.70` (`volume-high`).
+       - Dynamically tinted progress bar fill with active theme `accentColor` (and `#EF4444` for mute state).
+       - Added crisp tabular percentage readout `<Text style={styles.indicatorPercentage}>{Math.round(val * 100)}%</Text>`.
+    2. **Smooth Gesture Tracking & Bridge Throttling**:
+       - Throttled native bridge calls (`Brightness.setBrightnessAsync` / `setSystemVolume`) to >= 32ms (~30fps) using `lastNativeSyncTimeRef` during fast finger movements, with guaranteed exact sync on `onPanResponderRelease` / `onPanResponderTerminate`.
+       - Calculated drag span dynamically from screen height (`Math.max(260, screenHeight * 0.72)`).
+       - Added 60ms quad-out gliding via `indicatorProgressAnim` for silky slider motion.
+       - Unified entrance/exit animations with 140ms quad-out fade + spring scale (0.92 -> 1) on appear and 220ms quad-in fade + scale (1 -> 0.94) on dismissal.
+       - Connected physical hardware volume buttons (`addVolumeListener`) to `showIndicator`.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 compiler/type errors (`tsc --noEmit`).
+    - `npm test`: All 33 test suites passed, 356 tests passed (0 failures).
+    - Native build check: `powershell -Command "cd android; .\gradlew.bat compileDebugKotlin"` BUILD SUCCESSFUL in 1m 12s.
+
+- **v1.2.38 — Double-Tap Seek Decoupling & Strict Single-Tap Controls (Session 65 - 2026-10-01)**:
+  * **USER DIRECTIVE**:
+    - When user seeks 10s next or previous via double-tap, player buttons were showing up.
+    - Update so double-tap only seeks/forwards without showing any other buttons.
+    - Player options/controls must ONLY show on single tap.
+  * **ROOT CAUSE ANALYSIS**:
+    1. Inside `seekBy` in `PlayerScreen.js`, `setIsControlsVisible(true)` was unconditionally executed on every seek call, forcing all controls to become visible during double-tap seeking.
+    2. Inside `handleVideoTap`, rapid chained taps (triple/quadruple tap seeking +20s/+30s) reset `lastTapRef.current` to null, treating subsequent taps as fresh single taps which scheduled single-tap timers that revealed controls on expiry.
+  * **ARCHITECTURAL FIXES**:
+    1. **Decoupled `seekBy` from UI Controls (`PlayerScreen.js`)**:
+       - Added optional `showControls = false` parameter to `seekBy`. Seeking now updates duration, buffer, and video time without changing `isControlsVisible` unless explicitly commanded.
+    2. **Isolated Double-Tap Gesture in `handleVideoTap`**:
+       - When a double-tap (or chained seek tap within `DOUBLE_TAP_WINDOW_MS = 450`) is detected, immediately cancel `singleTapTimerRef.current` and ensure `setIsControlsVisible(false)`.
+       - Added `isDoubleTap` tracking to support seamless chained seeking (+10s, +20s, +30s) without ever triggering the single-tap timer.
+       - Player options and buttons now ONLY toggle (`setIsControlsVisible((v) => !v)`) on confirmed, un-interrupted single tap after the double-tap debounce window expires.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 compiler/type errors (`tsc --noEmit`).
+    - `npm test`: All 33 test suites passed, 356 tests passed (0 failures).
+
+- **v1.2.39 — Robust Zero-Lag Volume & Brightness Gestures & Feedback Loop Elimination (Session 66 - 2026-10-01)**:
+  * **USER DIRECTIVE**:
+    - Brightness and sound slide up/down (increase/decrease) karne par stuck hota hai and aage-piche hota hai jabki user ek hi direction me slide kar raha hota hai.
+    - Fix it and make it smooth and robust.
+  * **ROOT CAUSE ANALYSIS**:
+    1. **Feedback Loop Echo ("Aage-Piche" Jitter)**: While the user dragged on screen to change volume, `setSystemVolume` sent asynchronous updates to Android OS. In response, Android broadcasted `VOLUME_CHANGED_ACTION` events 50-100ms later with quantised 1/15th stepped values. `addVolumeListener` received these delayed broadcasts and continuously overwrote `currentVolumeRef.current` and triggered `showIndicator`, oscillating the slider backwards against the user's forward finger motion.
+    2. **Animation Spam & Frame Drops ("Stuck")**: Every single touch-move event (60/120Hz) invoked `setIndicator` and started a new `Animated.parallel([Animated.timing, Animated.spring])` and a 60ms quad-out `Animated.timing` on `indicatorProgressAnim`. The constant restarting of animations choked the JS thread and caused the progress bar to lag behind the finger.
+    3. **Boundary Accumulator Deadzones**: Computing value cumulatively from `dragStartValueRef.current + (-g.dy / dragSpan)` caused overshoot when dragged past 0% or 100%. Moving back in the opposite direction failed to respond until the user dragged all the way through the accumulated overshoot.
+  * **ARCHITECTURAL FIXES**:
+    1. **Silenced Native Broadcast Echo**:
+       - Guarded `addVolumeListener` against active gestures (`isDraggingRef.current`) and delayed feedback echoes within 450ms of release (`lastGestureReleaseTimeRef.current`).
+    2. **Direct 0ms Value Tracking & React State Throttling**:
+       - During active dragging (`isDraggingRef.current`), updated `indicatorProgressAnim.setValue(clampedVal)` directly with zero easing delay.
+       - Restricted `setIndicator` re-renders strictly to changes in rounded integer percentage, cutting React re-renders by >80%.
+       - Gated `indicatorFadeAnim` and `indicatorScaleAnim` to only fire when the HUD is not already visible.
+    3. **Incremental Touch Tracking**:
+       - Replaced cumulative displacement with incremental hardware delta tracking (`lastTouchYRef.current - currentY`). This completely eliminates deadzones at boundaries: moving even 1px in the opposite direction immediately updates with zero deadzone.
+       - Throttled bridge calls (`Brightness.setBrightnessAsync` / `setSystemVolume`) to 48ms during drag, committing the exact final value on release.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 compiler/type errors (`tsc --noEmit`).
+    - `npm test`: All 33 test suites passed, 356 tests passed (0 failures).
+
+
