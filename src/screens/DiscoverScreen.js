@@ -912,6 +912,23 @@ const DiscoverScreen = ({ navigation }) => {
         </AnimatedCard>
     ), [theme, activeTab, handleItemPress]);
 
+    const handleShowCwMenu = useCallback((selected) => {
+        setSelectedCwItem(selected);
+    }, []);
+
+    const renderCwItem = useCallback(({ item }) => {
+        const progress = item.duration > 0 ? Math.min(1, item.position / item.duration) : 0;
+        return (
+            <CWCard
+                item={item}
+                progress={progress}
+                navigation={navigation}
+                theme={theme}
+                onShowMenu={handleShowCwMenu}
+            />
+        );
+    }, [navigation, theme, handleShowCwMenu]);
+
     const isSearching = query.trim().length > 0;
     const hasSearchResults = searchMovies.length > 0 || searchSeries.length > 0;
 
@@ -1186,18 +1203,11 @@ const DiscoverScreen = ({ navigation }) => {
                                             showsHorizontalScrollIndicator={false}
                                             contentContainerStyle={{ paddingRight: 8 }}
                                             keyboardShouldPersistTaps="handled"
-                                            renderItem={({ item }) => {
-                                                const progress = item.duration > 0 ? Math.min(1, item.position / item.duration) : 0;
-                                                return (
-                                                    <CWCard
-                                                        item={item}
-                                                        progress={progress}
-                                                        navigation={navigation}
-                                                        theme={theme}
-                                                        onShowMenu={(selected) => setSelectedCwItem(selected)}
-                                                    />
-                                                );
-                                            }}
+                                            initialNumToRender={4}
+                                            maxToRenderPerBatch={4}
+                                            windowSize={4}
+                                            removeClippedSubviews={Platform.OS === 'android'}
+                                            renderItem={renderCwItem}
                                         />
                                     </View>
                                 )}
@@ -1223,6 +1233,10 @@ const DiscoverScreen = ({ navigation }) => {
                                             showsHorizontalScrollIndicator={false}
                                             contentContainerStyle={styles.horizontalList}
                                             keyboardShouldPersistTaps="handled"
+                                            initialNumToRender={4}
+                                            maxToRenderPerBatch={4}
+                                            windowSize={4}
+                                            removeClippedSubviews={Platform.OS === 'android'}
                                             renderItem={renderCarouselItem}
                                         />
                                     </View>
@@ -1249,6 +1263,10 @@ const DiscoverScreen = ({ navigation }) => {
                                             showsHorizontalScrollIndicator={false}
                                             contentContainerStyle={styles.horizontalList}
                                             keyboardShouldPersistTaps="handled"
+                                            initialNumToRender={4}
+                                            maxToRenderPerBatch={4}
+                                            windowSize={4}
+                                            removeClippedSubviews={Platform.OS === 'android'}
                                             renderItem={renderCarouselItem}
                                         />
                                     </View>

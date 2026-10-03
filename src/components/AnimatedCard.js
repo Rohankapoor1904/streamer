@@ -73,8 +73,8 @@ const AnimatedCard = ({
     : [{ scale: pressScale }];
 
   const combinedStyle = [
-    { transform: cardTransform, opacity: disabled ? 0.65 : 1 },
     style,
+    { transform: cardTransform, opacity: disabled ? 0.65 : 1 },
     isTV && isFocused && {
       borderColor: theme?.colors?.primary || '#E50914',
       borderWidth: 1.5,
@@ -93,6 +93,7 @@ const AnimatedCard = ({
         onPress={onPress}
         onLongPress={onLongPress}
         delayLongPress={delayLongPress}
+        delayPressIn={rest.delayPressIn ?? (Platform.OS === 'android' ? 60 : 0)}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onFocus={isTV ? handleFocus : undefined}

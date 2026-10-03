@@ -21,25 +21,32 @@ import { useTheme } from '../context/ThemeContext';
 import { useDownloads } from '../context/DownloadContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import EmptyState from '../components/EmptyState';
+import AnimatedCard from '../components/AnimatedCard';
+import { getOptimizedImageUrl } from '../utils/cinemeta';
 
 const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
     const [imgError, setImgError] = useState(false);
 
     const rawPoster = React.useMemo(() => {
         if (item.poster) return item.poster;
+        if (item.background) return item.background;
         const match = String(item.id || '').match(/(tt\d+)/);
         return match ? `https://images.metahub.space/poster/small/${match[1]}/img` : '';
-    }, [item.poster, item.id]);
+    }, [item.poster, item.background, item.id]);
 
-    const securePoster = rawPoster && /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : (rawPoster || '');
+    const securePoster = React.useMemo(() => {
+        if (!rawPoster) return '';
+        const secure = /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : rawPoster;
+        return getOptimizedImageUrl(secure, 'poster');
+    }, [rawPoster]);
+
     const hasPoster = !!securePoster && !imgError;
     const progress = item.duration > 0 ? Math.min(1, item.position / item.duration) : 0;
 
     return (
         <View style={styles.cardWrapper}>
-            <TouchableOpacity
+            <AnimatedCard
                 style={[styles.card, { backgroundColor: theme.colors.cardBackground, shadowColor: theme.colors.cardShadow, borderColor: theme.colors.border }]}
-                activeOpacity={0.85}
                 onPress={() => {
                     if (item.url && item.url.includes('/api/stream')) {
                         fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
@@ -73,7 +80,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                             recyclingKey={securePoster}
                             style={StyleSheet.absoluteFill}
                             contentFit="cover"
-                            cachePolicy="disk"
+                            cachePolicy="memory-disk"
                             transition={200}
                             onError={() => setImgError(true)}
                         />
@@ -100,7 +107,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                         {item.title || 'Untitled'}
                     </Text>
                 </View>
-            </TouchableOpacity>
+            </AnimatedCard>
 
             <TouchableOpacity
                 style={styles.menuButton}
@@ -177,6 +184,8 @@ const SeeAllScreen = ({ navigation, route }) => {
                     renderItem={renderItem}
                     numColumns={3}
                     estimatedItemSize={210}
+                    drawDistance={Math.round(Dimensions.get('window').height * 0.8)}
+                    removeClippedSubviews={Platform.OS === 'android'}
                     contentContainerStyle={styles.listContainer}
                 />
             )}

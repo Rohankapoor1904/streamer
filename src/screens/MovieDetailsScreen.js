@@ -143,6 +143,20 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   );
 
   const [heroImgError, setHeroImgError] = useState(false);
+
+  const availableSeasons = useMemo(() => {
+    if (!Array.isArray(meta?.videos)) return [];
+    return [...new Set(meta.videos.map((v) => v.season))]
+      .filter((s) => s >= 0)
+      .sort((a, b) => a - b);
+  }, [meta?.videos]);
+
+  const currentSeasonEpisodes = useMemo(() => {
+    if (!Array.isArray(meta?.videos)) return [];
+    return meta.videos
+      .filter((v) => v.season === selectedSeason)
+      .sort((a, b) => (a.episode || 0) - (b.episode || 0));
+  }, [meta?.videos, selectedSeason]);
   const [logoImgError, setLogoImgError] = useState(false);
   const pendingStreamBatchRef = useRef([]);
   const streamFlushTimerRef = useRef(null);
@@ -981,10 +995,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                         showsHorizontalScrollIndicator={false}
                         contentContainerStyle={{ gap: 10, paddingHorizontal: 2 }}
                       >
-                        {[...new Set(meta.videos.map(v => v.season))]
-                          .filter(s => s >= 0)
-                          .sort((a, b) => a - b)
-                          .map(s => {
+                        {availableSeasons.map(s => {
                             const isSeasonActive = selectedSeason === s;
                             return (
                               <TouchableOpacity
@@ -1026,7 +1037,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   {/* Vertical Episode Cards */}
                   {meta.videos && (
                     <View style={styles.episodesList}>
-                      {meta.videos.filter(v => v.season === selectedSeason).sort((a, b) => a.episode - b.episode).map((ep) => {
+                      {currentSeasonEpisodes.map((ep) => {
                         const videoId = `${ep.season}:${ep.episode}`;
                         const isWatched = watchedEpisodes[videoId];
 

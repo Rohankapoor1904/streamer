@@ -576,6 +576,10 @@ export default function HomeScreen() {
               keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
               contentContainerStyle={styles.list}
               keyboardShouldPersistTaps="handled"
+              initialNumToRender={6}
+              maxToRenderPerBatch={8}
+              windowSize={7}
+              removeClippedSubviews={Platform.OS === 'android'}
               ListHeaderComponent={
                 <View
                   style={[
@@ -682,6 +686,11 @@ export default function HomeScreen() {
               renderItem={renderCompletedItem}
               keyExtractor={(item, index) => item?.id || item?.url || index.toString()}
               contentContainerStyle={styles.list}
+              keyboardShouldPersistTaps="handled"
+              initialNumToRender={6}
+              maxToRenderPerBatch={8}
+              windowSize={7}
+              removeClippedSubviews={Platform.OS === 'android'}
               ListEmptyComponent={
                 <EmptyState
                   icon="checkmark-done-circle-outline"
