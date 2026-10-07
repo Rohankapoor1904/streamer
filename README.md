@@ -1,261 +1,222 @@
-# ADM Streaming App
+<div align="center">
 
-A React Native streaming application for movies and TV shows with torrent support, Stremio addon integration, and debrid service compatibility.
+  <a href="https://github.com/Rohankapoor1904/streamer">
+    <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=24,28,34&height=220&section=header&text=🎬%20ADM%20Streamer&fontSize=42&fontColor=ffffff&animation=fadeIn&fontAlignY=38" alt="ADM Streamer Banner" width="100%"/>
+  </a>
 
-## Features
+  <p align="center">
+    <b>High-Performance Media Streaming, Embedded BitTorrent Gateway & Debrid Client for Android & iOS</b>
+  </p>
 
-- 🎬 Stream movies and TV shows from multiple sources
-- 🔍 Search and discover content via Stremio Cinemeta API
-- 🧲 Torrent streaming with embedded gateway
-- ⚡ Debrid service integration (Real-Debrid, AllDebrid, Premiumize)
-- 📥 Download management with pause/resume
-- 🎮 Advanced video player with controls
-- 🔐 Secure encrypted storage for API keys
-- 🌐 Multiple Stremio addon support
+  <p align="center">
+    <a href="https://github.com/Rohankapoor1904/streamer-releases/releases/latest">
+      <img src="https://img.shields.io/github/v/release/Rohankapoor1904/streamer-releases?color=6366f1&label=LATEST%20RELEASE&style=for-the-badge" alt="Latest Release" />
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Android%20%7C%20iOS-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Platform" />
+    <img src="https://img.shields.io/badge/Expo%20SDK-54-000000?style=for-the-badge&logo=expo&logoColor=white" alt="Expo SDK 54" />
+    <img src="https://img.shields.io/badge/Engine-Node.js%20Mobile-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js Mobile" />
+    <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License MIT" />
+  </p>
 
-## Prerequisites
+  <p align="center">
+    <a href="#-features">Key Features</a> •
+    <a href="#-architecture">Architecture</a> •
+    <a href="#-quick-start">Quick Start</a> •
+    <a href="#-debrid--addon-configuration">Addon Setup</a> •
+    <a href="#-building--releases">Build Guide</a> •
+    <a href="#-security">Security</a>
+  </p>
 
-- Node.js 18+ and npm/yarn
-- React Native development environment
-- Expo CLI (`npm install -g expo-cli`)
-- For iOS: Xcode 14+
-- For Android: Android Studio with SDK 33+
+</div>
 
-## Installation
+---
 
-1. Clone the repository:
-```bash
-git clone <repository-url>
-cd adm
+## 📖 Overview
+
+**ADM Streamer** is an all-in-one entertainment streaming application built with **React Native** and **Expo SDK 54**. It features an **embedded on-device Node.js BitTorrent gateway**, seamless **Stremio Addon ecosystem** integration, multi-provider **Debrid cloud resolution** (Real-Debrid, AllDebrid, Premiumize), native **VLC media playback**, and a background download manager.
+
+Engineered with Android 15 compatibility in mind, ADM Streamer incorporates native 16KB page-aligned JNI libraries and isolated process memory boundaries.
+
+---
+
+## ✨ Features
+
+- 🎬 **Unified Catalog Discovery:** Instant browsing of trending, popular, and top-rated movies and TV series powered by the Stremio Cinemeta catalog.
+- 🧲 **Embedded BitTorrent Gateway:** On-device `nodejs-mobile` runtime runs `torrent-streamer.js`, streaming torrents directly to local HTTP streams without needing remote servers.
+- ⚡ **Multi-Debrid Integration:** Native support for **Real-Debrid**, **AllDebrid**, and **Premiumize** APIs to resolve torrent streams into high-speed direct CDN links.
+- 🧩 **Stremio Addon Protocol:** Compatible with community Stremio addons (Torrentio, Cyberflix, Cinemeta, etc.) with custom manifest URL importing.
+- 🎮 **Native VLC & Expo AV Player:** Hardware-accelerated video decoding, multi-track audio selection, integrated and external subtitles, and swipe gestures (brightness, volume, seeking).
+- 📥 **Background Download Manager:** Built-in download queue supporting pause, resume, progress monitoring, and background push notifications via `@notifee/react-native`.
+- 🔐 **Encrypted Credential Storage:** End-to-end credential encryption using `expo-crypto` for API tokens, account keys, and session cookies.
+- 📱 **Android 15 & 16KB Page Alignment:** Pre-configured with patched `libnode.so` and `react-native-vlc-media-player` for modern 16KB kernel architectures.
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+graph TD
+    UI[React Native / Expo Frontend] --> Nav[React Navigation 7]
+    UI --> Player[Native VLC / Expo AV Player]
+    UI --> DM[Background Download Manager]
+    
+    UI --> EngineBridge[Node.js Mobile JNI Bridge]
+    EngineBridge --> Gateway[Embedded Torrent Gateway :8888]
+    Gateway --> P2P[BitTorrent Swarm]
+    
+    UI --> DebridService[Debrid API Client]
+    DebridService --> RD[Real-Debrid]
+    DebridService --> AD[AllDebrid]
+    DebridService --> PM[Premiumize]
+    
+    UI --> StremioAddons[Stremio Addon Engine]
+    StremioAddons --> Cinemeta[Cinemeta Catalog]
+    StremioAddons --> Torrentio[Torrentio Scraper]
 ```
 
-2. Install dependencies:
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+- **Node.js** (v18 or v20 LTS)
+- **pnpm** and **npm**
+- **Android Studio** (SDK 34+) or **Xcode** (15+)
+- **Expo CLI** (`npm install -g expo-cli`)
+
+### 1. Clone the Repository
 ```bash
+git clone https://github.com/Rohankapoor1904/streamer.git
+cd streamer
+```
+
+### 2. Install Dependencies & Native Assets
+```bash
+# Install root dependencies
 npm install
+
+# Setup Node.js Mobile native dependencies (automated via postinstall)
+pnpm run setup:nodejs-assets
 ```
 
-3. Set up environment variables:
+### 3. Environment Configuration
+Copy `.env.example` to `.env` and configure your API keys:
 ```bash
 cp .env.example .env
-# Edit .env with your API keys and configuration
 ```
 
-4. Install iOS pods (iOS only):
-```bash
-cd ios && pod install && cd ..
+```env
+# Optional external gateway (defaults to embedded local gateway)
+GATEWAY_HOST=http://127.0.0.1:8888
+
+# Optional default debrid tokens (can also be entered in App Settings)
+REAL_DEBRID_API_KEY=your_key_here
+ALLDEBRID_API_KEY=your_key_here
+PREMIUMIZE_API_KEY=your_key_here
 ```
 
-## Running the App
-
-### Development Mode
-
+### 4. Run Development Server
 ```bash
-# Start Expo dev server
+# Start Expo development server
 npm start
 
-# Run on Android
+# Launch on Android device / emulator
 npm run android
 
-# Run on iOS
+# Launch on iOS simulator
 npm run ios
-
-# Run on web
-npm run web
 ```
 
-### Production Build
+---
+
+## ⚙️ Debrid & Addon Configuration
+
+### Setting up Debrid Services
+1. Obtain an API token from your provider:
+   - [Real-Debrid API](https://real-debrid.com/apitoken)
+   - [AllDebrid API](https://alldebrid.com/apikeys)
+   - [Premiumize Account](https://www.premiumize.me/account)
+2. Open **ADM Streamer** → Navigate to **Settings** → **Debrid Services**.
+3. Paste your token and click **Verify & Save**.
+
+### Adding Custom Stremio Addons
+1. In the app, navigate to **Settings** → **Addons**.
+2. Click **+ Add Addon** and input any public Stremio manifest URL (e.g. `https://torrentio.strem.fun/manifest.json`).
+3. The catalog and stream streams will automatically populate in search and details views.
+
+---
+
+## 🛠️ Testing & Quality Assurance
 
 ```bash
-# Android (EAS)
-eas build --platform android --profile production
+# Type check TypeScript & JavaScript files
+npm run type-check
 
-# iOS (EAS)
-eas build --platform ios --profile production
-
-# Local builds
-npm run build:android:local
-npm run build:ios:local
-```
-
-### Build Optimization
-
-Optimize your production builds for size and performance:
-
-```bash
-# Analyze bundle size
-npm run analyze:size
-
-# Optimize images
-npm run optimize:images
-
-# Clean build artifacts
-npm run clean
-```
-
-See [Build Optimization Guide](docs/BUILD_OPTIMIZATION.md) for detailed optimization techniques.
-
-## Configuration
-
-### Debrid Services
-
-1. Sign up for a debrid service:
-   - [Real-Debrid](https://real-debrid.com)
-   - [AllDebrid](https://alldebrid.com)
-   - [Premiumize](https://premiumize.me)
-
-2. Get your API key from the service dashboard
-
-3. Add the API key in the app Settings screen or in `.env` file
-
-### Torrent Gateway
-
-The app includes an embedded torrent gateway that runs locally. For remote gateway:
-
-1. Set `GATEWAY_HOST` in `.env` to your remote gateway IP:PORT
-2. Ensure the gateway is accessible from your device
-3. Configure firewall rules if needed
-
-### Adding Custom Addons
-
-1. Go to Settings → Addons
-2. Tap "Add Addon"
-3. Enter the manifest URL (e.g., `https://addon.example.com/manifest.json`)
-4. The addon will be validated and added to your list
-
-## Testing
-
-```bash
-# Run all tests
+# Run unit and integration test suite
 npm test
 
-# Run tests in watch mode
-npm run test:watch
-
-# Generate coverage report
-npm run test:coverage
-```
-
-## Linting
-
-```bash
-# Check for linting errors
+# Run ESLint validation
 npm run lint
 
-# Auto-fix linting errors
+# Auto-fix linting issues
 npm run lint:fix
 ```
 
-## TypeScript (Optional)
+---
 
-The app is written in JavaScript but includes TypeScript configuration for gradual migration:
+## 📦 Building & Releases
 
+### Automated Release Build (Windows PowerShell)
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1
+```
+
+### EAS Cloud Builds
 ```bash
-# Install TypeScript (optional)
-npm install --save-dev typescript @types/react @types/react-native
+# Android production build
+eas build --platform android --profile production
 
-# Type check JavaScript files
-npm run type-check
-
-# Type check in watch mode
-npm run type-check:watch
+# iOS production build
+eas build --platform ios --profile production
 ```
 
-See [TypeScript Migration Guide](docs/TYPESCRIPT_MIGRATION.md) for details on gradual migration.
-
-## Project Structure
-
-```
-adm/
-├── src/
-│   ├── components/      # Reusable UI components
-│   ├── context/         # React Context providers
-│   ├── navigation/      # Navigation configuration
-│   ├── screens/         # App screens
-│   ├── styles/          # Theme and styles
-│   └── utils/           # Utility functions
-├── android/             # Android native code
-├── ios/                 # iOS native code
-├── __tests__/           # Test files
-├── docs/                # Documentation
-└── assets/              # Images, fonts, etc.
-```
-
-## Security
-
-- API keys are encrypted using expo-crypto before storage
-- HTTPS-only connections (except localhost)
-- URL validation to prevent SSRF attacks
-- Network security config for Android
-- Certificate pinning support for critical APIs (see [Certificate Pinning Guide](docs/CERTIFICATE_PINNING.md))
-- Sensitive data sanitized from logs
-
-### Setting Up Certificate Pinning
-
-For production deployments, configure certificate pinning to prevent MITM attacks:
-
-1. Get certificate pins for your critical domains:
+### Local Android APK Compilation
 ```bash
-# Linux/macOS
-./scripts/get-cert-pin.sh real-debrid.com
-
-# Windows
-.\scripts\get-cert-pin.ps1 real-debrid.com
+cd android
+./gradlew assembleRelease
+cd ..
 ```
 
-2. Add pins to `android/app/src/main/res/xml/network_security_config.xml`
+Compiled release binaries are published to the [Streamer Releases Hub](https://github.com/Rohankapoor1904/streamer-releases).
 
-3. See [docs/CERTIFICATE_PINNING.md](docs/CERTIFICATE_PINNING.md) for detailed instructions
+---
 
-## Troubleshooting
+## 🛡️ Security & Privacy
 
-### App crashes on startup
-- Clear app data and cache
-- Reinstall the app
-- Check logs: `npx react-native log-android` or `npx react-native log-ios`
+- **Zero Clear-Text Storage:** All API tokens are hashed and encrypted via `expo-crypto` before persisting to `AsyncStorage`.
+- **SSRF Prevention:** Strict URL schema whitelisting prevents malicious redirect loops and local network traversal.
+- **Android Network Security Config:** Certificate pinning and strict TLS 1.3 enforcement across all API endpoints.
 
-### Streams not loading
-- Check internet connection
-- Verify debrid API key is correct
-- Ensure gateway is running (check Settings → Gateway)
-- Try different addons
+---
 
-### Downloads failing
-- Check storage permissions
-- Verify sufficient storage space
-- Check gateway connectivity
-- Review download logs in app
+## 🤝 Contributing
 
-### Build errors
-- Clean build: `cd android && ./gradlew clean` or `cd ios && xcodebuild clean`
-- Delete node_modules and reinstall: `rm -rf node_modules && npm install`
-- Clear Metro cache: `npx react-native start --reset-cache`
+Contributions, bug reports, and suggestions are welcome!
 
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
+1. Fork the Project (`https://github.com/Rohankapoor1904/streamer/fork`)
+2. Create your Feature Branch (`git checkout -b feature/NewFeature`)
+3. Commit your Changes (`git commit -m 'Add NewFeature'`)
+4. Push to the Branch (`git push origin feature/NewFeature`)
 5. Open a Pull Request
 
-## License
+---
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+## 📜 License
 
-## Acknowledgments
+Distributed under the MIT License. See [`LICENSE`](./LICENSE) for details.
 
-- [Stremio](https://www.stremio.com/) for the addon ecosystem
-- [Torrentio](https://torrentio.strem.fun/) for torrent streaming
-- [Expo](https://expo.dev/) for the development framework
-- All addon developers and contributors
+---
 
-## Support
-
-For issues and questions:
-- Open an issue on GitHub
-- Check the [documentation](./docs/)
-- Join our community Discord (link)
-
-## Changelog
-
-See [CHANGELOG.md](./CHANGELOG.md) for version history and updates.
+<div align="center">
+  <sub>Developed with ❤️ by <a href="https://github.com/Rohankapoor1904">Rohan Kapoor</a></sub>
+</div>

@@ -1326,4 +1326,30 @@ npm run type-check  # Run compiler diagnostics check
     - `npm run type-check`: 0 compiler/type errors (`tsc --noEmit`).
     - `npm test`: All 33 test suites passed, 356 tests passed (0 failures).
 
+- **v1.2.40 — Comprehensive Multi-Project README & Repository Discovery Overhaul (Session 67 - 2026-10-07)**:
+  * **USER DIRECTIVE**:
+    - Overhaul and synchronize all project README documentation across Rohan's active portfolio so GitHub visitors and external developers can accurately discover, understand, and use each project.
+  * **SCOPE OF REPOSITORIES & UPDATES**:
+    1. **ADM Streamer (`d:/rohan/adm/streamer/README.md`)**:
+       - Completely overhauled documentation: replaced broken placeholder clone URLs with official `https://github.com/Rohankapoor1904/streamer.git`.
+       - Added badges (Expo SDK 54, Android/iOS, Node.js Mobile, MIT).
+       - Added architecture flow diagram (React Native UI ➔ Node.js Mobile JNI Bridge ➔ Embedded Torrent Gateway :8888 ➔ Debrid API Clients ➔ Stremio Addon Protocol).
+       - Highlighted embedded BitTorrent gateway, multi-debrid integration (Real-Debrid, AllDebrid, Premiumize), native VLC player with gesture HUD, 16KB Android 15 page alignment, and release APK hub link.
+    2. **Official Bot Suite (`D:/rohan/bot/README.md`)**:
+       - Created comprehensive, production-grade documentation from scratch.
+       - Highlighted Python 3.12+ modular architecture, python-telegram-bot v21, Pyrogram MTProto userbot, FastAPI Web Administration Dashboard, Redis task queuing, TeraBox video streaming gateway, media transcoders, group moderation locks, and custom Telegram Premium emoji entity preservation.
+    3. **Homies Tools / Agentic Editor (`D:/rohan/Homies Tools/README.md`)**:
+       - Created detailed documentation for the AI-assisted desktop IDE.
+       - Covered Electron 40 shell, React 19 + TypeScript + Vite renderer, Express agent server, SQLite long-term memory (`memory.db`), Ollama (Qwen2.5-Coder) local VRAM caching & cloud LLM orchestration, unified diff staging, and tool suites.
+    4. **Cherrygram Plus Core (`D:/rohan/cherrygram/Cherrygram-main/README.md`)**:
+       - Upgraded upstream placeholder into a feature-complete client source showcase.
+       - Highlighted anti-delete media bubble retention, persistent Saved Messages reaction tags in SQLite, liquid glass blur header, 120Hz frame pacing, and Gradle compilation instructions.
+    5. **MMU FleetRadar 3D (`D:/rohan/bus tracking app/README.md`)**:
+       - Refined badges, repository links (`https://github.com/Rohankapoor1904/bus-Tracking-`), persona switcher credentials, PostGIS telemetry pipeline, and MapLibre GL JS 3D campus models.
+    6. **Central GitHub Profile Index (`D:/rohan/rohankapoor1904/README.md`)**:
+       - Upgraded central GitHub Profile README showcasing all featured projects with direct source links, download badges, architecture highlights, full-stack tech arsenal, GitHub stats, and social links.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 compiler/type errors (`tsc --noEmit`).
+    - `npm test`: All 33 test suites passed, 356 tests passed (0 failures).
+
 
