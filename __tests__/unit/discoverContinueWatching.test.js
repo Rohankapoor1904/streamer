@@ -1,5 +1,3 @@
-import React from 'react';
-
 jest.mock('../../src/context/DownloadContext', () => ({
   useDownloads: () => ({
     settings: { darkMode: true },

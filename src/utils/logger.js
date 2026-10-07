@@ -38,7 +38,6 @@ const platformConsole = {
 // updated in memory — when SQLite is full/broken (SQLITE_FULL) new entries
 // still accumulate here and reach the in-app viewer and the external mirror.
 let cachedLogs = null;
-let storageBroken = false;
 let storageDiagnosed = false;
 
 // External mirror the device shell (adb) can read even without root:
@@ -150,9 +149,7 @@ const saveLogs = async (logs) => {
     // Implement log rotation: keep only the last MAX_LOG_ENTRIES
     const rotatedLogs = logs.slice(-MAX_LOG_ENTRIES);
     await AsyncStorage.setItem(LOGS_KEY, JSON.stringify(rotatedLogs));
-    storageBroken = false;
   } catch (error) {
-    storageBroken = true;
     platformConsole.error('Failed to save logs', error);
     diagnoseStorageOnce();
   }

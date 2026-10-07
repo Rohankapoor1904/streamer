@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, TextInput, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
+import React, { useState, useCallback } from 'react';
+import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';

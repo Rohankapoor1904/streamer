@@ -120,8 +120,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
     );
 });
 
-const SeeAllScreen = ({ navigation, route }) => {
-    const title = route?.params?.title || 'Continue Watching';
+const SeeAllScreen = ({ navigation }) => {
     const { settings } = useDownloads() || {};
     const { theme: contextTheme } = useTheme();
     const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;

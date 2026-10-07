@@ -106,7 +106,7 @@ const extractStreamSpecs = (title) => {
   return specs;
 };
 
-const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }) => {
+const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
@@ -231,7 +231,7 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
 
 // Phase 1 Source Card — shown when user searches (fast, no streams yet)
 // Tap triggers Phase 2 (getMeta + getStream) for this specific provider
-const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
+const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
   const qColor = getQualityColor(source.quality);
   const specs = extractStreamSpecs(source.postTitle);
   const isAddon = !!source.isAddon;

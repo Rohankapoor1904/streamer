@@ -321,22 +321,32 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
     return { match: true, score: 200, ratio: 1.0 };
   }
 
-  // 4. Substring check
-  if (normPostCore.includes(normQueryCore) || normQueryCore.includes(normPostCore)) {
+  // 4. Contiguous word-phrase match.
+  // The query title must appear in the release name as a contiguous run of
+  // words. Loose substring/word-overlap checks produced false positives that
+  // made the app play the wrong title: "The Fix" matched "The Fixer"
+  // (substring) and "Masters of the Universe FIX" (50% word overlap on the
+  // single meaningful word "fix"). A real phrase keeps alternate releases
+  // ("The Love Hypothesis ... ITA ENG", "... -FLUX") while rejecting titles
+  // that merely share a word.
+  const queryCoreWords = normQueryCore.split(/\s+/).filter(Boolean);
+  const postCoreWords = normPostCore.split(/\s+/).filter(Boolean);
+
+  // A one-word title must not gain extra leading words: "Runner" must not match
+  // "The Runner" or "Blade Runner" — those are different films.
+  if (queryCoreWords.length === 1 && postCoreWords.length > 1 && postCoreWords[postCoreWords.length - 1] === normQueryCore) {
+    return { match: false, reason: 'extra_leading_words' };
+  }
+
+  const hasPhrase = postCoreWords.some((_, start) =>
+    start + queryCoreWords.length <= postCoreWords.length &&
+    queryCoreWords.every((w, offset) => postCoreWords[start + offset] === w)
+  );
+  if (hasPhrase) {
     return { match: true, score: 180, ratio: 0.9 };
   }
 
-  // 5. Word overlap
-  const queryWords = normQueryCore.split(/\s+/).filter(w => w.length > 1);
-  const postWords = new Set(normPostCore.split(/\s+/).filter(w => w.length > 1));
-  const matchedWords = queryWords.filter(w => postWords.has(w));
-
-  const overlapRatio = queryWords.length > 0 ? matchedWords.length / queryWords.length : 0;
-  if (overlapRatio >= 0.30) {
-    return { match: true, score: Math.round(100 + overlapRatio * 50), ratio: overlapRatio };
-  }
-
-  return { match: false, reason: 'low_match_ratio' };
+  return { match: false, reason: 'no_phrase_match' };
 };
 
 export const DEFAULT_MANIFEST = [
@@ -743,6 +753,7 @@ export class ExtensionManager {
     sandboxGlobal.window = sandboxGlobal;
 
     const moduleObj = { exports: {} };
+    // eslint-disable-next-line no-new-func -- provider modules run in the sandboxed scope built above
     const evalFunc = new Function(
       'module',
       'exports',
@@ -850,7 +861,7 @@ export class ExtensionManager {
     return this.fetchManifest(force);
   }
 
-  async fetchManifest(force = false) {
+  async fetchManifest(_force = false) {
     await this.initialize();
     try {
       const manifestUrl = `${this.activeSource.url}/manifest.json?t=${Date.now()}`;
@@ -1161,7 +1172,6 @@ export class ExtensionManager {
       }
 
       // Match Best Post
-      const words = cleanMetaName.toLowerCase().split(/\s+/).filter(w => w.length > 2);
       let bestPost = null;
       let bestScore = 0;
 
@@ -1169,7 +1179,11 @@ export class ExtensionManager {
         const t = p.title || p.name || '';
         if (!t) return;
         const vr = isExactTitleAndYearMatch(effectiveMeta, t, streamType);
-        let score = vr.match ? (vr.score || 100) : (vr.score >= 50 ? vr.score : (words.length > 0 && words.every(w => t.toLowerCase().includes(w)) ? 70 : 0));
+        // Only a real matcher hit qualifies as a source. The old "every query
+        // word appears somewhere in the post" fallback (score 70) let a post
+        // that merely shared one generic word win, so a source card could point
+        // at a different movie/series than the one the user clicked.
+        let score = vr.match ? (vr.score || 100) : 0;
 
         if (streamType === 'series' && effectiveMeta.season && score > 0) {
           const sNum = Number(effectiveMeta.season);

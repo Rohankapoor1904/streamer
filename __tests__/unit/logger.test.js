@@ -1,9 +1,7 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   reportCrash,
   setCrashReporter,
   getCrashReporter,
-  logError,
   getAllLogs,
   clearLogs,
 } from '../../src/utils/logger';

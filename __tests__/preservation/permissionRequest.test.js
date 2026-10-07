@@ -136,9 +136,6 @@ describe('Preservation: Permission Request on Startup', () => {
                             appJsCode.includes('gateway');
       expect(hasGatewayInit).toBe(true);
       
-      // Property: Should save gateway host to AsyncStorage
-      const savesGatewayHost = appJsCode.includes('AsyncStorage.setItem') &&
-                              (appJsCode.includes('gateway') || appJsCode.includes('host'));
       
       // This is optional - gateway might be initialized differently
       // Just verify the file has some initialization logic

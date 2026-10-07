@@ -1,4 +1,3 @@
-import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
 
 describe('Storage & Cache Calculation', () => {

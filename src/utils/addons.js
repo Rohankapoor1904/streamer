@@ -5,6 +5,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { fetchMetaDetail } from './cinemeta';
+import { isExactTitleAndYearMatch } from './ExtensionManager';
 import { validateStreamUrl, sanitizeUrlForLogging, validateAddonManifestUrl, addAllowedDomain } from './urlValidator';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
@@ -36,9 +37,6 @@ const removeAbortListener = (signal, callback) => {
 const STREAM_CACHE_TTL_MS = 10 * 60 * 1000;
 // Manifest cache â€” 30-minute TTL (manifests rarely change)
 const MANIFEST_CACHE_TTL_MS = 30 * 60 * 1000;
-// Back-compat alias used in setCachedResponse / getCachedResponse
-const CACHE_TTL_MS = STREAM_CACHE_TTL_MS;
-
 const responseCache = new Map();
 // Separate manifest cache keyed by URL
 const manifestCache = new Map();
@@ -660,7 +658,7 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
         // Race between all addon searches and global timeout
         await Promise.race([
             Promise.all(
-                promises.map(p => p.catch(e => {
+                promises.map(p => p.catch(() => {
                     // Silent catch - errors already logged
                     return [];
                 }))
@@ -722,7 +720,7 @@ const extractLanguages = (text) => {
     const foundLangs = [];
 
     // Check if the title explicitly contains emoji flags, and map them to their clean letters
-    const emojiMatch = text.match(/[\u{1F1E6}-\u{1F1FF}]{2}/gu);
+    const emojiMatch = text.match(/\p{Regional_Indicator}{2}/gu);
     if (emojiMatch) {
         return [...new Set(emojiMatch)].map(emoji => {
             const charCode1 = (emoji.codePointAt(0) || 0x1F1E6) - 0x1F1E6 + 65;
@@ -917,21 +915,33 @@ export const INBUILT_DEFAULT_ADDON = {
                     if (apibayRes && apibayRes.ok) {
                         const apibayJson = await apibayRes.json();
                         if (Array.isArray(apibayJson) && apibayJson.length > 0 && apibayJson[0].name !== 'No results returned') {
-                            apibayJson.slice(0, 10).forEach(item => {
-                                out.push({
-                                    addonName: 'ThePirateBay',
-                                    addonId: 'inapp.piratebay',
-                                    sourceLabel: 'PirateBay',
-                                    name: `[TPB] ${item.name}`,
-                                    title: item.name,
-                                    isTorrent: true,
-                                    infoHash: item.info_hash,
-                                    fileIdx: null,
-                                    trackers: [],
-                                    size: item.size ? `${(Number(item.size) / (1024 * 1024 * 1024)).toFixed(2)} GB` : '',
-                                    seeders: Number(item.seeders) || 0,
+                            // apibay's q.php is a fuzzy search: "The Fix 2026" returns
+                            // "Masters of the Universe FIX" etc. Pin results to the exact
+                            // title so the player cannot start a different movie than the
+                            // one the user clicked. An IMDb-id query uses apibay's own
+                            // imdb field; a title query uses the title matcher.
+                            const queryImdb = /^tt\d+/i.test(String(query)) ? String(query).trim().toLowerCase() : '';
+                            apibayJson
+                                .filter(item => item && item.name && item.name !== 'No results returned')
+                                .filter(item => queryImdb
+                                    ? String(item.imdb || '').trim().toLowerCase() === queryImdb
+                                    : isExactTitleAndYearMatch({ name: query, year: '' }, item.name, 'movie').match)
+                                .slice(0, 10)
+                                .forEach(item => {
+                                    out.push({
+                                        addonName: 'ThePirateBay',
+                                        addonId: 'inapp.piratebay',
+                                        sourceLabel: 'PirateBay',
+                                        name: `[TPB] ${item.name}`,
+                                        title: item.name,
+                                        isTorrent: true,
+                                        infoHash: item.info_hash,
+                                        fileIdx: null,
+                                        trackers: [],
+                                        size: item.size ? `${(Number(item.size) / (1024 * 1024 * 1024)).toFixed(2)} GB` : '',
+                                        seeders: Number(item.seeders) || 0,
+                                    });
                                 });
-                            });
                         }
                     }
                 }));

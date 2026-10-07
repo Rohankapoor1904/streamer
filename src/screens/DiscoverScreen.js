@@ -11,8 +11,6 @@ import {
     Text,
     TextInput,
     TouchableOpacity,
-    TouchableWithoutFeedback,
-    Keyboard,
     View,
     KeyboardAvoidingView,
     Platform,
@@ -26,15 +24,14 @@ import * as Network from 'expo-network';
 import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, searchMetas } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
-import { lightTheme, darkTheme, borderRadius, spacing, timeAgo } from '../styles/theme';
-import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT, resumeContinueWatchingItem } from '../utils/continueWatching';
+import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
+import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
 import EmptyState from '../components/EmptyState';
 import { FlashList } from '@shopify/flash-list';
-import { extensionManager } from '../utils/ExtensionManager';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 const HERO_HEIGHT = 320;
 const ITEMS_PER_PAGE = 50; // Stremio returns 50 items per page
 
@@ -444,9 +441,9 @@ const DiscoverScreen = ({ navigation }) => {
 
     // Pagination state
     const [catalogData, setCatalogData] = useState([]);
-    const [skip, setSkip] = useState(0);
+    const [, setSkip] = useState(0);
     const [isFetching, setIsFetching] = useState(false);
-    const [hasMore, setHasMore] = useState(true);
+    const [, setHasMore] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
 
     const [isCellular, setIsCellular] = useState(false);

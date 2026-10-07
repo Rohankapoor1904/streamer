@@ -129,9 +129,18 @@ const guessContentType = (name = '') => {
   return 'video/mp4';
 };
 
+// `Number(null)` and `Number('')` both equal 0, so an absent fileIdx used to be
+// treated as "file 0" — which served a torrent's readme .txt instead of the
+// movie (e.g. a YIFY release whose first file is "AhaShare.com.txt"). Return
+// NaN for an absent value so the caller falls back to picking a real video.
+const parseFileIndex = (raw) => {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return NaN;
+  return Number(raw);
+};
+
 const chooseStreamFile = (torrent, fileIdx) => {
   if (!torrent || !Array.isArray(torrent.files) || torrent.files.length === 0) return null;
-  const index = Number(fileIdx);
+  const index = parseFileIndex(fileIdx);
   if (Number.isInteger(index) && index >= 0 && index < torrent.files.length) {
     return torrent.files[index];
   }
@@ -657,7 +666,7 @@ const handleDownloadRequest = async (req, res, urlObj) => {
     } else {
       log(`[Gateway] reuse existing torrent for download ${infoHash}`);
     }
-    const requestedFileIndex = Number(fileIdx);
+    const requestedFileIndex = parseFileIndex(fileIdx);
     if (Number.isInteger(requestedFileIndex) && requestedFileIndex >= 0) {
       const selectRequestedFile = () => {
         try {
@@ -1136,3 +1145,5 @@ module.exports = {
 
 // Testing helper: expose internal client (may be null until gateway started)
 module.exports._getInternalClientForTests = () => client;
+module.exports._chooseStreamFileForTests = chooseStreamFile;
+module.exports._parseFileIndexForTests = parseFileIndex;

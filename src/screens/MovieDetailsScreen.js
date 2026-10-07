@@ -2,15 +2,12 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Alert,
-  Dimensions,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
-  ActivityIndicator,
   Linking,
-  InteractionManager,
 } from 'react-native';
 import { Image } from 'expo-image';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -29,20 +26,7 @@ import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const HERO_HEIGHT = 380;
-
-const getStreamDedupKey = (stream) => {
-  if (!stream) return '';
-  const baseKey = `${stream.addonId || stream.addonName || 'stream'}::${stream.url || stream.infoHash || stream.link || ''}`;
-  return [
-    baseKey,
-    stream.fileIdx ?? '',
-    stream.quality ?? '',
-    stream.title ?? '',
-    stream.server ?? '',
-  ].join('::');
-};
 
 const formatRuntime = (runtime) => {
   if (!runtime) return '';
@@ -53,7 +37,7 @@ const formatRuntime = (runtime) => {
   return str;
 };
 
-const EpisodeImage = React.memo(({ uri, fallbackUri, title, style, theme }) => {
+const EpisodeImage = React.memo(({ uri, fallbackUri, style, theme }) => {
   const [imgError, setImgError] = useState(false);
   const secureUri = uri && /^http:\/\//i.test(uri) ? uri.replace(/^http:\/\//i, 'https://') : uri;
   const secureFallback = fallbackUri && /^http:\/\//i.test(fallbackUri) ? fallbackUri.replace(/^http:\/\//i, 'https://') : fallbackUri;
@@ -111,13 +95,13 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const { item, type } = route.params || {};
   const [meta, setMeta] = useState(item || {});
   const [isTransitionFinished, setIsTransitionFinished] = useState(true);
-  const [streams, setStreams] = useState([]);       // addon/torrent streams (have URLs already)
+  const [streams] = useState([]);       // remains empty now that streams are loaded on-demand per source
   const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
   const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider
   const [loadingStreams, setLoadingStreams] = useState(false);
   const [playTrailerOnBanner, setPlayTrailerOnBanner] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
-  const [selectedEpisode, setSelectedEpisode] = useState(null);
+  const [, setSelectedEpisode] = useState(null);
   const [watchedEpisodes, setWatchedEpisodes] = useState({});
   const [isPlotExpanded, setIsPlotExpanded] = useState(false);
 
@@ -158,8 +142,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       .sort((a, b) => (a.episode || 0) - (b.episode || 0));
   }, [meta?.videos, selectedSeason]);
   const [logoImgError, setLogoImgError] = useState(false);
-  const pendingStreamBatchRef = useRef([]);
-  const streamFlushTimerRef = useRef(null);
   const abortControllerRef = useRef(null);
   const isMovieWatched = watchedEpisodes['movie'] === true;
 
@@ -170,11 +152,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
-      if (streamFlushTimerRef.current) {
-        clearTimeout(streamFlushTimerRef.current);
-        streamFlushTimerRef.current = null;
-      }
-      pendingStreamBatchRef.current = [];
     });
     return unsubscribe;
   }, [navigation]);
@@ -253,41 +230,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     });
   };
 
-  const flushQueuedStreams = (signal) => {
-    if (streamFlushTimerRef.current) {
-      clearTimeout(streamFlushTimerRef.current);
-      streamFlushTimerRef.current = null;
-    }
-
-    if (signal?.aborted) {
-      pendingStreamBatchRef.current = [];
-      return;
-    }
-
-    const queued = pendingStreamBatchRef.current;
-    pendingStreamBatchRef.current = [];
-
-    if (queued.length === 0) return;
-
-    setStreams(prev => {
-      const seen = new Set(prev.map(s => getStreamDedupKey(s)));
-      const uniqueNew = queued.filter(s => {
-        const key = getStreamDedupKey(s);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      return uniqueNew.length > 0 ? [...prev, ...uniqueNew] : prev;
-    });
-  };
-
-  const queueStreams = (newStreams, signal) => {
-    if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
-    pendingStreamBatchRef.current.push(...newStreams);
-    if (streamFlushTimerRef.current) return;
-    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 100);
-  };
-
   // 2-PHASE STREAM LOADING (Vega architecture)
   useEffect(() => {
     if (itemId && !isSeries && mediaType !== 'series') {
@@ -296,11 +238,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       void loadProviderSources(controller.signal);
       return () => {
         controller.abort();
-        if (streamFlushTimerRef.current) {
-          clearTimeout(streamFlushTimerRef.current);
-          streamFlushTimerRef.current = null;
-        }
-        pendingStreamBatchRef.current = [];
       };
     }
   }, [itemId, isSeries, mediaType]);
@@ -309,7 +246,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     if (isSeries || mediaType === 'series') return;
     try {
       setLoadingStreams(true);
-      setStreams([]);
       setSources([]);
       setProviderStatuses({});
 

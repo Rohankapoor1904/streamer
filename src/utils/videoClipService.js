@@ -34,7 +34,7 @@ export const sanitizeFileName = (name) => {
  * @param {string} filename - Target filename
  * @returns {Promise<string|null>} Public URI or null on error
  */
-export const saveClipToMediaLibrary = async (localUri, filename) => {
+export const saveClipToMediaLibrary = async (localUri) => {
   if (!localUri || Platform.OS === 'web') return null;
   try {
     // Verify file exists and is non-empty before trying gallery save (prevents blank asset creation)
@@ -100,7 +100,6 @@ export const downloadVideoClip = async ({
   title,
   startTime,
   endTime,
-  totalDuration = 0,
   headers = {},
   onProgress = () => {},
   saveToGallery = true,

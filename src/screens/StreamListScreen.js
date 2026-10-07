@@ -2,9 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
   Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,7 +14,7 @@ import { FlashList } from '@shopify/flash-list';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon, isStreamCapableAddon } from '../utils/addons';
+import { getInbuiltAddons, fetchStreamsFromAddon, isStreamCapableAddon } from '../utils/addons';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -243,7 +241,7 @@ const extractStreamSpecs = (title) => {
   return specs;
 };
 
-const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }) => {
+const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
   // Determine stream "type" for visual treatment using precomputed values
   const isDirectHttp = stream.isDirectHttp;
@@ -377,7 +375,7 @@ const StreamCardItem = React.memo(({ stream, index, theme, onPlay, onLongPress }
 });
 
 // Phase 1 Source Card for StreamListScreen (Vega Architecture)
-const SourceCardItem = React.memo(({ source, index, theme, onTap, isLoading }) => {
+const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
   const qColor = getQualityColor(source.quality);
   const specs = extractStreamSpecs(source.postTitle);
   const isAddon = !!source.isAddon;

@@ -94,8 +94,8 @@ const PERMISSIONS_LIST = [
 ];
 
 const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
-  const { theme: contextTheme } = useTheme();
-  const theme = contextTheme || passedTheme || darkTheme;
+  const { theme: contextTheme, isDark } = useTheme();
+  const theme = contextTheme || passedTheme || (isDark ? darkTheme : lightTheme);
   const [currentStep, setCurrentStep] = useState(0);
   const [permissionsGranted, setPermissionsGranted] = useState({ storage: false, brightness: Platform.isTV });
   const slideAnim = useRef(new Animated.Value(0)).current;

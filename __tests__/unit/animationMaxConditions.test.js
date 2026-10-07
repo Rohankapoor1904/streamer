@@ -57,14 +57,6 @@ describe('Animation system under max conditions', () => {
   });
 
   describe('AnimatedCard', () => {
-    const renderCard = (props = {}, children = <Text>Card</Text>) => {
-      let tree;
-      React.act(() => {
-        tree = renderer.create(<AnimatedCard {...props}>{children}</AnimatedCard>);
-      });
-      return tree;
-    };
-
     test('renders without crashing under every animation variant in parallel', () => {
       ['fadeIn', 'slideUp', 'scale', 'bounce', 'unknown', null, '', undefined].forEach((animation) => {
         expectRenders(

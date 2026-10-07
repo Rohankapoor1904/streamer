@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { Text as RNText } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { DownloadProvider, useDownloads } from '../context/DownloadContext';
@@ -59,7 +58,7 @@ const MainTabs = React.memo(function MainTabs() {
     return (
         <Tab.Navigator
             screenOptions={({ route }) => ({
-                tabBarIcon: ({ focused, color, size }) => {
+                tabBarIcon: ({ focused, color }) => {
                     let iconName;
 
                     if (route.name === 'Discover') {
@@ -171,7 +170,7 @@ const MainTabs = React.memo(function MainTabs() {
 
 function AppContent() {
     const { isContextReady } = useDownloads();
-    const { theme } = useTheme();
+    const { theme, isDark } = useTheme();
     const [showOnboarding, setShowOnboarding] = useState(null);
 
     useEffect(() => {
@@ -212,7 +211,12 @@ function AppContent() {
     }
 
     if (showOnboarding) {
-        return <OnboardingScreen onComplete={handleOnboardingComplete} theme={theme} />;
+        return (
+            <OnboardingScreen
+                onComplete={handleOnboardingComplete}
+                theme={isDark ? darkTheme : lightTheme}
+            />
+        );
     }
 
     return (

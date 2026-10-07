@@ -47,7 +47,7 @@ const GradientButton = ({
   style,
 }) => {
   const pressScale = useRef(new Animated.Value(1)).current;
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
 
   const sz = SIZE_MAP[size] ?? SIZE_MAP.medium;
   const activeColors = disabled

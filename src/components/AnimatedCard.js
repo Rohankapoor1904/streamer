@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useState, memo } from 'react';
+import React, { useRef, useCallback, useState } from 'react';
 import { Animated, TouchableOpacity, Platform } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 

@@ -24,7 +24,7 @@
  *  [8] Stale-error guard: once errorMsg is set, a late progress event now auto-clears it
  *      so a self-recovering stream dismisses the error card without a manual retry
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
@@ -69,8 +69,6 @@ import { Image } from 'expo-image';
 import * as DocumentPicker from 'expo-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import * as FileSystem from 'expo-file-system';
-import { saveClipToMediaLibrary, sanitizeFileName, formatTimeSec } from '../utils/videoClipService';
 import VideoTrimModal from '../components/VideoTrimModal';
 import { useTheme } from '../context/ThemeContext';
 
@@ -283,7 +281,7 @@ const GATEWAY_URL_PATTERN = /^https?:\/\/(127\.0\.0\.1|localhost|::1)[:/]/i;
 const safeParseUrl = (raw) => {
     if (!raw || typeof raw !== 'string') return null;
     try {
-        if (typeof URL === 'function' || typeof globalThis?.URL === 'function') {
+        if (typeof URL === 'function' || (typeof globalThis !== 'undefined' && typeof globalThis.URL === 'function')) {
             const p = new URL(raw);
             return {
                 href: p.href,
@@ -489,15 +487,6 @@ const ChipButton = React.memo(({ icon, label, onPress, accent = false, family = 
     </TouchableOpacity>
 ));
 
-const OptionRow = React.memo(({ title, subtitle, children }) => (
-    <View style={styles.optionRow}>
-        <View style={styles.optionHeader}>
-            <Text style={styles.optionTitle}>{title}</Text>
-            {subtitle ? <Text style={styles.optionSubtitle}>{subtitle}</Text> : null}
-        </View>
-        <View style={styles.optionActions}>{children}</View>
-    </View>
-));
 
 // BottomMenuRow is extracted as a React.memo component so it never re-renders
 // on every VLC progress tick (currentTime changes). On Android TV the JS thread
@@ -755,7 +744,7 @@ export default function PlayerScreen() {
     const [selectedStreamIndex, setSelectedStreamIndex] = useState(0);
     const [isResolvingNextEp, setIsResolvingNextEp] = useState(false);
     const isResolvingNextEpRef = useRef(false);
-    const [isRefreshingStream, setIsRefreshingStream] = useState(false);
+    const [, setIsRefreshingStream] = useState(false);
     const isRefreshingStreamRef = useRef(false);
     const hasResumedPastIntro = Boolean(startTime && Number(startTime) > 10);
     const [introSkipped, setIntroSkipped] = useState(hasResumedPastIntro);
@@ -844,16 +833,6 @@ export default function PlayerScreen() {
         return null;
     }, [currentEpIndex, sortedEpisodes, isSeries, currentSeason, currentEpisode]);
 
-    const prevEpisodeObj = useMemo(() => {
-        if (currentEpIndex > 0) {
-            return sortedEpisodes[currentEpIndex - 1];
-        }
-        if (isSeries && currentEpisode > 1) {
-            return { season: currentSeason, episode: currentEpisode - 1, title: `Episode ${currentEpisode - 1}` };
-        }
-        return null;
-    }, [currentEpIndex, sortedEpisodes, isSeries, currentSeason, currentEpisode]);
-
     const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
     const landscapeWidth = Math.max(screenWidth, screenHeight);
     const containerWidth = landscapeWidth * 0.85;
@@ -868,19 +847,10 @@ export default function PlayerScreen() {
         ? `${id || contentSlug || 'series'}:${currentSeason}:${currentEpisode}`
         : (id || (safeUrl + '::' + (title || '')));
 
-    const [logoError, setLogoError] = useState(false);
-
     const imdbId = useMemo(() => {
         if (!id) return null;
         return String(id).split(':')[0];
     }, [id]);
-
-    const logoUrl = useMemo(() => {
-        if (imdbId && /^tt\d+/.test(imdbId)) {
-            return `https://images.metahub.space/logo/medium/${imdbId}/img`;
-        }
-        return null;
-    }, [imdbId]);
 
     const finalBackground = useMemo(() => {
         if (background && background.trim() !== '') {
@@ -934,13 +904,6 @@ export default function PlayerScreen() {
         };
     }, []);
 
-    const registerUserActivity = useCallback(() => {
-        lastUserInteractionTimeRef.current = Date.now();
-        if (isSleepTimerExpiredRef.current) {
-            isSleepTimerExpiredRef.current = false;
-            activateKeepAwakeAsync('streamer-player').catch(() => {});
-        }
-    }, []);
     const [titleLayoutWidth, setTitleLayoutWidth] = useState(0);
     const [loadProgress, setLoadProgress] = useState(0);
     const [torrentStats, setTorrentStats] = useState(null);
@@ -949,7 +912,7 @@ export default function PlayerScreen() {
     const [currentTime, setCurrentTime] = useState(0);
     const [vlcSeek, setVlcSeek] = useState(undefined);
     const [savedPosition, setSavedPosition] = useState(0);
-    const [savedDuration, setSavedDuration] = useState(0);
+    const [, setSavedDuration] = useState(0);
     const savedPositionRef = useRef(startTime && Number(startTime) > 0 ? Number(startTime) : 0);
     const savedDurationRef = useRef(0);
     const initialSeekDoneRef = useRef(false);
@@ -987,7 +950,6 @@ export default function PlayerScreen() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [audioMenuOpen, setAudioMenuOpen] = useState(false);
     const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
-    const [captionsEnabled, setCaptionsEnabled] = useState(false);
     const [qualityIndex, setQualityIndex] = useState(0);
     const [speedIndex, setSpeedIndex] = useState(2);
     const [contentFit, setContentFit] = useState('cover');
@@ -1271,7 +1233,7 @@ export default function PlayerScreen() {
     const progressTicksRef = useRef(0);
     // Track first decoded frame rendered to eliminate double-wait blank screen glitch
     const isFirstFrameRenderedRef = useRef(false);
-    const [isFirstFrameRendered, setIsFirstFrameRendered] = useState(false);
+    const [, setIsFirstFrameRendered] = useState(false);
     // Once the initial overlay has been dismissed, prevent onVlcBuffer from
     // ever restoring isBuffering=true (which re-shows the overlay when audio
     // is already playing). Set permanently on first overlay dismiss.
@@ -3526,7 +3488,6 @@ export default function PlayerScreen() {
     const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
     const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setStreamsModalOpen(true); }, []);
     const onEpisodesOpenCb = useCallback(() => { setIsControlsVisible(false); setEpisodesModalOpen(true); }, []);
-    const onMoreOpenCb     = useCallback(() => { setIsControlsVisible(false); setMoreMenuOpen(true); }, []);
     const onTrimOpenCb     = useCallback(() => {
         // Quick HLS guard - HLS cannot be trimmed via MediaExtractor, would be blank.
         const lowerUrl = (safeUrl || '').toLowerCase();
@@ -3865,14 +3826,6 @@ export default function PlayerScreen() {
         const nextTitle = nextEpisodeObj.title || `Episode ${nextE}`;
         playTargetEpisode(nextS, nextE, nextTitle);
     }, [nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, playTargetEpisode]);
-
-    const handlePlayPrevEpisode = useCallback(() => {
-        if (!prevEpisodeObj || isResolvingNextEp) return;
-        const prevS = prevEpisodeObj.season ?? currentSeason ?? 1;
-        const prevE = prevEpisodeObj.episodeNumber ?? prevEpisodeObj.episode ?? (currentEpisode - 1);
-        const prevTitle = prevEpisodeObj.title || `Episode ${prevE}`;
-        playTargetEpisode(prevS, prevE, prevTitle);
-    }, [prevEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, playTargetEpisode]);
 
     // No URL guard
     if (!url) {
@@ -5533,23 +5486,6 @@ const styles = StyleSheet.create({
         color: 'rgba(255, 255, 255, 0.6)',
         fontSize: 12,
         marginTop: 1,
-    },
-    seekHudInner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 16,
-        paddingVertical: 8,
-    },
-    seekHudTime: {
-        color: '#FFFFFF',
-        fontSize: 16,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-    },
-    seekHudDelta: {
-        color: '#A78BFA',
-        fontSize: 12,
-        fontWeight: '600',
     },
     stremioLoaderContainer: {
         ...StyleSheet.absoluteFillObject,

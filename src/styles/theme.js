@@ -82,7 +82,6 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
   const activeAccent = ACCENT_PALETTES[accent] || ACCENT_PALETTES.violet;
   const isPureBlack = mode === 'pureBlack';
   const isLight = mode === 'light';
-  const isDark = !isLight;
 
   if (isLight) {
     return {

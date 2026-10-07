@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getTheme, ACCENT_PALETTES, darkTheme, lightTheme } from '../styles/theme';
+import { getTheme, ACCENT_PALETTES, darkTheme } from '../styles/theme';
 
 const THEME_STORAGE_KEY = '@adm_theme_config_v4';
 
@@ -33,7 +33,7 @@ export const useTheme = () => {
 export const ThemeProvider = ({ children }) => {
   const [themeMode, setThemeModeState] = useState('dark');
   const [accentColor, setAccentColorState] = useState('violet');
-  const [isLoaded, setIsLoaded] = useState(false);
+  const [, setIsLoaded] = useState(false);
 
   useEffect(() => {
     (async () => {

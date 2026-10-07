@@ -18,6 +18,76 @@ const normalizeInfoHash = (raw) => {
   return v.length === 40 ? v.toLowerCase() : v.toUpperCase();
 };
 
+// Words that appear in almost every release name and therefore carry no
+// identifying power when matching a torrent back to the requested title.
+const STOP_WORDS = new Set([
+  'the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'at', 'for', 'with',
+  'part', 'movie', 'film', 'complete', 'multi', 'dual', 'audio', 'proper',
+  'repack', 'extended', 'remastered', 'unrated', 'final', 'full'
+]);
+
+const titleTokens = (title) =>
+  String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(w => w && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+
+// Lowercase + collapse every separator (dots, dashes, brackets) to a space so
+// "The.Love.Hypothesis.2026" and "The Love Hypothesis (2026)" compare equal.
+const normalizeRelease = (s) =>
+  String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+const startsWithTokens = (tokens, prefix) =>
+  prefix.length > 0 && prefix.every((t, i) => tokens[i] === t);
+
+/**
+ * Guard against "search returns anything" results. apibay's q.php is a fuzzy
+ * full-text search: a query like "The Fix 2026" happily returns "Masters of the
+ * Universe FIX" and "[OnlyFans] ... Fix The Walls", and "Runner 2026" returns
+ * "The Runner". Returning those as streams makes the player play a completely
+ * different title than the one the user clicked.
+ *
+ * A torrent is kept only when the requested title survives as a contiguous
+ * phrase (multi-word) or leads the release name (single word), and — when we
+ * know the requested year — it either carries the same year or carries no year.
+ */
+const matchesRequestedTitle = (releaseTitle, query, queryYear) => {
+  const rel = normalizeRelease(releaseTitle);
+  if (!rel) return false;
+
+  const relTokens = rel.split(' ');
+  const queryTokens = titleTokens(query);
+  if (queryTokens.length === 0) return true;
+
+  if (queryTokens.length === 1) {
+    // A single-word title is only trustworthy when it *leads* the release name
+    // ("Verity 2026 ...", "Fix 2026 ...", "The Fix 2026 ..."). Matching it
+    // anywhere let "Masters of the Universe FIX" and "... Fix The Walls" pass.
+    const fullPrefix = normalizeRelease(query).split(' ');
+    if (!startsWithTokens(relTokens, fullPrefix) && !startsWithTokens(relTokens, queryTokens)) {
+      return false;
+    }
+  } else {
+    // Multi-word titles must survive as a contiguous phrase, which keeps
+    // alternate releases ("The Love Hypothesis ... ITA ENG") while rejecting
+    // titles that merely share a word.
+    let contiguous = false;
+    for (let i = 0; i + queryTokens.length <= relTokens.length; i++) {
+      if (queryTokens.every((t, j) => relTokens[i + j] === t)) { contiguous = true; break; }
+    }
+    if (!contiguous) return false;
+  }
+
+  // Year agreement: reject an explicit conflicting year, keep unknown-year releases.
+  if (queryYear) {
+    const yearMatches = rel.match(/\b(19\d{2}|20\d{2})\b/g);
+    if (yearMatches && !yearMatches.includes(String(queryYear))) return false;
+  }
+
+  return true;
+};
+
 const buildStreamFromYts = (movie) => {
   if (!movie || !movie.torrents) return [];
   return movie.torrents.map(t => ({
@@ -37,6 +107,7 @@ const buildStreamFromApiBay = (entry) => {
   return {
     name: 'ThePirateBay (apibay)',
     title: entry.name || '',
+    imdb: String(entry.imdb || '').trim().toLowerCase(),
     infoHash: normalizeInfoHash(entry.info_hash || entry.infoHash || entry.hash),
     fileIdx: 0,
     seeds: Number(entry.seeders || entry.seeds || 0),
@@ -46,14 +117,16 @@ const buildStreamFromApiBay = (entry) => {
   };
 };
 
-const searchYts = async (query) => {
+const searchYts = async (query, queryYear) => {
   try {
     const url = `https://yts.mx/api/v2/list_movies.json?query_term=${encodeURIComponent(query)}&limit=25`;
     const res = await fetch(url, { timeout: 15000 });
     const json = await res.json();
     if (!json || !json.data || !json.data.movies) return [];
     let streams = [];
-    json.data.movies.forEach(m => streams.push(...buildStreamFromYts(m)));
+    json.data.movies
+      .filter(m => matchesRequestedTitle(m.title_long || m.title, query, queryYear))
+      .forEach(m => streams.push(...buildStreamFromYts(m)));
     return streams;
   } catch (e) {
     console.warn('YTS search failed', e.message || e);
@@ -61,14 +134,22 @@ const searchYts = async (query) => {
   }
 };
 
-const searchApiBay = async (query) => {
+const searchApiBay = async (query, queryYear, imdbId) => {
   try {
     // apibay simple search endpoint
     const url = `https://apibay.org/q.php?q=${encodeURIComponent(query)}`;
     const res = await fetch(url, { timeout: 15000 });
     const json = await res.json();
     if (!Array.isArray(json)) return [];
-    return json.map(buildStreamFromApiBay).filter(Boolean);
+    return json
+      .filter(entry => entry && entry.name && entry.name !== 'No results returned')
+      // When we know the IMDb id, apibay's own imdb field is the strongest
+      // signal — it rejects fuzzy matches like "The Runner" for "Runner".
+      .filter(entry => imdbId
+        ? String(entry.imdb || '').toLowerCase() === imdbId
+        : matchesRequestedTitle(entry.name, query, queryYear))
+      .map(buildStreamFromApiBay)
+      .filter(Boolean);
   } catch (e) {
     console.warn('apibay search failed', e.message || e);
     return [];
@@ -105,14 +186,24 @@ app.get('/manifest.json', (req, res) => {
 
 // Stream endpoint shape expected by stremio-style clients: /stream/:type/:id.json
 app.get('/stream/:type/:id.json', async (req, res) => {
-  const { type, id } = req.params;
+  const { id } = req.params;
   const queryTitle = req.query.title || '';
 
-  // If id looks like IMDb (tt123), use it as search term fallback
-  const searchTerm = queryTitle || id || '';
+  // The app always queries with the IMDb id in the path. Prefer it — apibay's
+  // own imdb field then pins results to the exact title. Fall back to a
+  // caller-supplied ?title= when no id is usable.
+  const isImdbId = /^tt\d+$/i.test(id || '');
+  const requestedYearMatch = String(queryTitle).match(/\b(19\d{2}|20\d{2})\b/);
+  const requestedYear = requestedYearMatch ? requestedYearMatch[1] : null;
+
+  const requestedTitle = !isImdbId && queryTitle ? queryTitle : '';
+  const searchTerm = isImdbId ? id : (queryTitle || id || '');
 
   // Run multiple providers in parallel and combine results
-  const providers = [searchYts(searchTerm), searchApiBay(searchTerm)];
+  const providers = [
+    searchYts(searchTerm, requestedYear),
+    searchApiBay(searchTerm, requestedYear, isImdbId ? String(id).toLowerCase() : ''),
+  ];
   const results = await Promise.allSettled(providers);
 
   let streams = [];
@@ -121,6 +212,12 @@ app.get('/stream/:type/:id.json', async (req, res) => {
   });
 
   streams = dedupeByHash(streams);
+
+  // Second-pass guard: an IMDb-id query is already pinned by the provider, but
+  // a title query must still match the requested title/year.
+  if (requestedTitle) {
+    streams = streams.filter(s => matchesRequestedTitle(s.title, requestedTitle, requestedYear));
+  }
 
   // Map to the Torrentio-like stream object format
   const mapped = streams.map(s => {
@@ -151,7 +248,13 @@ app.get('/stream/:type/:id.json', async (req, res) => {
   res.json({ streams: mapped });
 });
 
-app.listen(PORT, () => {
-  console.log(`Torrentio-like addon listening on http://0.0.0.0:${PORT}`);
-  console.log(`Manifest: http://0.0.0.0:${PORT}/manifest.json`);
-});
+// Only bind a port when run directly; requiring this file (e.g. from tests)
+// must not start a listening server.
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Torrentio-like addon listening on http://0.0.0.0:${PORT}`);
+    console.log(`Manifest: http://0.0.0.0:${PORT}/manifest.json`);
+  });
+}
+
+module.exports = { app, matchesRequestedTitle, titleTokens, normalizeInfoHash };

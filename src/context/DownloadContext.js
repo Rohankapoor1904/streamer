@@ -25,7 +25,6 @@ let cachedInferredHost = undefined;
 const HTTP_URL_PATTERN = /^https?:\/\//i;
 const MAGNET_URL_PATTERN = /^magnet:\?/i;
 const INFO_HASH_PATTERN = /^[a-zA-Z0-9]{32,40}$/;
-const SCAN_BATCH_SIZE = 15;
 const SCAN_PROBE_TIMEOUT_MS = 2500;
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const DEFAULT_GATEWAY_PORT = '3045';
@@ -67,7 +66,7 @@ const isPrivateIpv4Host = (value) => (
  * @param {string} value - Value to check
  * @returns {boolean} True if value is IPv4 address format
  */
-const isIpv4Address = (value) => /^(\d{1,3}\.){3}\d{1,3}$/.test(value || '');
+const isIpv4Address = (value) => /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value || '');
 
 /**
  * Normalize server input by trimming whitespace
@@ -184,7 +183,7 @@ const getLanIpFromStremioRocksHost = (hostname) => {
 
   const withoutSuffix = lower.replace(/\.stremio\.rocks$/, '');
   const firstLabel = withoutSuffix.split('.')[0];
-  if (!/^\d{1,3}(?:-\d{1,3}){3}$/.test(firstLabel)) return '';
+  if (!/^\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}$/.test(firstLabel)) return '';
 
   const octets = firstLabel.split('-').map((value) => Number(value));
   if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
@@ -858,7 +857,7 @@ export const DownloadProvider = ({ children }) => {
     const prunedUser = freshUserAddons.filter(a => !defaultUrls.has(a.url));
     const combined = [...prunedUser, ...freshDefaults];
 
-    setAddons((prevAddons) => {
+    setAddons(() => {
       const finalAddons = [...combined, ...inbuilt.filter(i => !combined.some(c => c.id === i.id))];
       AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(() => {});
       return finalAddons;
@@ -1315,7 +1314,7 @@ export const DownloadProvider = ({ children }) => {
     } catch (_) { }
   };
 
-  const saveFileToMediaLibrary = async (localUri, filename) => {
+  const saveFileToMediaLibrary = async (localUri) => {
     try {
       if (Platform.OS === 'android') {
         let perm = await MediaLibrary.getPermissionsAsync();

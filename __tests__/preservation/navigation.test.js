@@ -141,7 +141,6 @@ describe('Preservation: Navigation', () => {
 
     test('Deep link parameters should be parsed correctly', () => {
       // Property: URL parameters should be extracted and passed to screens
-      const deepLink = 'adm://movie/tt0111161?autoplay=true';
       const parsed = {
         screen: 'MovieDetails',
         params: {
@@ -183,7 +182,6 @@ describe('Preservation: Navigation', () => {
     test('Closing modals should return to previous screen', () => {
       // Property: Dismissing modal should restore previous screen
       const stackBeforeModal = ['Home', 'Discover'];
-      const stackWithModal = [...stackBeforeModal, 'StreamList'];
       const stackAfterClose = stackBeforeModal;
       
       expect(stackAfterClose.length).toBe(stackBeforeModal.length);

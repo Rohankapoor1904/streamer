@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
-import { Platform, InteractionManager, NativeModules, AppState, StyleSheet, Text, TextInput } from 'react-native';
+import { Platform, InteractionManager, NativeModules, AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppNavigator from './src/navigation/AppNavigator';

@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import ContinueWatching, {
+import {
   getContinueList,
   getSavedProgress,
   buildUniqueMediaId,
