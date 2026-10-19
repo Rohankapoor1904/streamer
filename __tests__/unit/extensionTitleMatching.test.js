@@ -26,4 +26,22 @@ describe('isExactTitleAndYearMatch relevance', () => {
     expect(isExactTitleAndYearMatch(movie('Obsession'), 'Obsession 1976 1080p', 'movie').match).toBe(false);
     expect(isExactTitleAndYearMatch(movie('Colony'), 'The Colony 2013 1080p', 'movie').match).toBe(false);
   });
+
+  test('matches franchise sequels with colon, subtitles, and numerals', () => {
+    expect(isExactTitleAndYearMatch(movie('Avatar: The Way of Water', '2022'), 'Avatar 2 The Way of Water 2022 1080p UHD', 'movie').match).toBe(true);
+    expect(isExactTitleAndYearMatch(movie('Avatar: The Way of Water', '2022'), 'Avatar The Way of Water 2022 2160p', 'movie').match).toBe(true);
+    expect(isExactTitleAndYearMatch(movie('Deadpool & Wolverine', '2024'), 'Deadpool and Wolverine (2024) 1080p Dual Audio', 'movie').match).toBe(true);
+    expect(isExactTitleAndYearMatch(movie('Dune: Part Two', '2024'), 'Dune Part 2 2024 1080p WEBRip', 'movie').match).toBe(true);
+  });
+
+  test('rejects predecessor when sequel is requested or vice versa', () => {
+    // 2009 Avatar should not match Avatar: The Way of Water (2022)
+    expect(isExactTitleAndYearMatch(movie('Avatar: The Way of Water', '2022'), 'Avatar 2009 1080p BluRay', 'movie').match).toBe(false);
+    expect(isExactTitleAndYearMatch(movie('Avatar', '2009'), 'Avatar 2 The Way of Water 2022 1080p', 'movie').match).toBe(false);
+    expect(isExactTitleAndYearMatch(movie('Stree', '2018'), 'Stree 2 2024 1080p', 'movie').match).toBe(false);
+    expect(isExactTitleAndYearMatch(movie('Stree 2', '2024'), 'Stree 2018 1080p', 'movie').match).toBe(false);
+    expect(isExactTitleAndYearMatch(movie('Stree 2: Sarkate Ka Aatank', '2024'), 'Stree 2 2024 1080p', 'movie').match).toBe(true);
+    expect(isExactTitleAndYearMatch(movie('Singham', '2011'), 'Singham Again 2024 1080p', 'movie').match).toBe(false);
+    expect(isExactTitleAndYearMatch(movie('Alien', '1979'), 'Alien Romulus 2024 1080p', 'movie').match).toBe(false);
+  });
 });

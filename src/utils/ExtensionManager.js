@@ -264,11 +264,21 @@ export const parsePostTitleDetails = (title = '', targetQuality = null) => {
   return result;
 };
 
+const ROMAN_MAP = {
+  i: '1', ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8', ix: '9', x: '10',
+  one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10'
+};
+
 export const extractCoreTitle = (title) => {
   if (!title || typeof title !== 'string') return '';
   return title
     .toLowerCase()
-    .replace(/\b(4k|2160p|1080p|720p|480p|360p|hdrip|web-dl|webrip|bluray|hdtv|x264|x265|hevc|aac|dss|dd5\.1|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam|org|esub|esubs|full movie|download|movie|stream)\b/gi, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/\b(part|chapter|vol|volume)\s+(i{1,3}|iv|v|vi{1,3}|ix|x|one|two|three|four|five|six|seven|eight|nine|ten)\b/gi, (_, p, n) => {
+      const mapped = ROMAN_MAP[n.toLowerCase()];
+      return `${p.toLowerCase()} ${mapped || n}`;
+    })
+    .replace(/\b(4k|2160p|1080p|720p|480p|360p|uhd|hdrip|web-dl|webrip|bluray|bdrip|brrip|dvdrip|hdtv|x264|x265|hevc|aac|dss|dd5\.1|ddp5\.1|atmos|remux|proper|repack|extended|unrated|directors cut|director s cut|imax|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam|org|esub|esubs|subs|subtitles|full movie|download|movie|stream)\b/gi, ' ')
     .replace(/\[\s*[\d.]+\s*(?:mb|gb|mib|gib)\s*\]/gi, ' ')
     .replace(/\b[\d.]+\s*(?:mb|gb|mib|gib)\b/gi, ' ')
     .replace(/\b(19\d{2}|20\d{2})\b/g, ' ')
@@ -277,20 +287,44 @@ export const extractCoreTitle = (title) => {
     .trim();
 };
 
+const ALLOWED_RELEASE_TAGS = new Set([
+  'hindi', 'english', 'dual', 'audio', 'multi', 'dubbed', 'subbed', 'org', 'original',
+  'clean', 'proper', 'repack', 'remux', 'extended', 'unrated', 'directors', 'cut',
+  'web', 'webrip', 'webdl', 'bluray', 'bdrip', 'brrip', 'hdrip', 'dvdrip', 'hdtv',
+  'esub', 'esubs', 'subs', 'sub', 'subtitles', 'x264', 'x265', 'hevc', '10bit', '8bit',
+  'ddp', 'dd', 'dd5', 'atmos', 'aac', 'flac', 'dts', 'truehd', 'ac3', 'mp4', 'mkv',
+  'movie', 'full', 'cinema', 'print', 'cam', 'hdcam', 'pre', 'rip', 'version',
+  'edition', 'imax', 'uhd', 'fhd', 'hd', 'sd', 'download', 'stream', 'links',
+  'ita', 'eng', 'spa', 'fra', 'ger', 'rus', 'jpn', 'kor', 'chi', 'tam', 'tel',
+  'the', 'a', 'an'
+]);
+
+const SUBSTANTIVE_SEQUEL_MARKERS = new Set([
+  'again', 'returns', 'romulus', 'covenant', 'evil', 'origins', 'prophecy', 'beginning',
+  'reloaded', 'revolutions', 'awakens', 'legacy', 'vs', 'predator', 'resurrection'
+]);
+
 export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
   if (!postTitle || typeof postTitle !== 'string') return { match: false, reason: 'empty_title' };
 
   const rawMetaTitle = meta?.name || meta?.title || '';
-  const rawYearStr = meta?.year ? String(meta.year) : '';
+  const rawYearStr = meta?.year ? String(meta.year) : (meta?.releaseInfo ? String(meta.releaseInfo) : '');
   const queryYearMatch = rawYearStr.match(/\b(19\d{2}|20\d{2})\b/);
   const queryYear = queryYearMatch ? queryYearMatch[1] : '';
 
   const normQueryCore = extractCoreTitle(rawMetaTitle);
   const normPostCore = extractCoreTitle(postTitle);
 
+  // If title normalization yields empty cores (e.g. very short or non-Latin
+  // titles), we cannot verify a match — treat as unmatched rather than letting
+  // ANY post pass. This was the root cause of wrong-movie streams being shown.
   if (!normQueryCore || !normPostCore) {
-    return { match: true, score: 80, ratio: 0.8 };
+    return { match: false, reason: 'empty_cores_after_normalization' };
   }
+
+  // Extract primary main title before subtitle delimiter (e.g. "Stree 2: Sarkate Ka Aatank" -> "Stree 2")
+  const primaryPrefix = rawMetaTitle.split(/[:\-–—]/)[0]?.trim();
+  const normQueryMain = primaryPrefix && primaryPrefix.length >= 3 ? extractCoreTitle(primaryPrefix) : '';
 
   // 1. Stream Type Check
   const isExplicitTvPattern = /\b(season\s*\d+|s\d{1,2}e\d{1,2}|complete\s+series|complete\s+season|all\s+seasons|s0\d|s[1-9]\b)\b/i.test(postTitle);
@@ -310,7 +344,7 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
     if (queryYear && postYearMatch && /^\d{4}$/.test(queryYear)) {
       const postYear = parseInt(postYearMatch[1], 10);
       const qYear = parseInt(queryYear, 10);
-      if (!isNaN(postYear) && !isNaN(qYear) && Math.abs(postYear - qYear) > 2) {
+      if (!isNaN(postYear) && !isNaN(qYear) && Math.abs(postYear - qYear) > 1) {
         return { match: false, reason: `year_mismatch (query: ${queryYear}, post: ${postYear})` };
       }
     }
@@ -320,15 +354,37 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
   if (normQueryCore === normPostCore) {
     return { match: true, score: 200, ratio: 1.0 };
   }
+  if (normQueryMain && normQueryMain === normPostCore) {
+    return { match: true, score: 195, ratio: 0.98 };
+  }
 
-  // 4. Contiguous word-phrase match.
-  // The query title must appear in the release name as a contiguous run of
-  // words. Loose substring/word-overlap checks produced false positives that
-  // made the app play the wrong title: "The Fix" matched "The Fixer"
-  // (substring) and "Masters of the Universe FIX" (50% word overlap on the
-  // single meaningful word "fix"). A real phrase keeps alternate releases
-  // ("The Love Hypothesis ... ITA ENG", "... -FLUX") while rejecting titles
-  // that merely share a word.
+  // 4. Sequel Number Distinction & Subtitle Equivalence
+  // e.g. "Avatar: The Way of Water" vs "Avatar 2 The Way of Water"
+  const normPostWithoutSequelNum = normPostCore.replace(/^([a-z0-9]+)\s+\d+\s+/, '$1 ').trim();
+  const normQueryWithoutSequelNum = normQueryCore.replace(/^([a-z0-9]+)\s+\d+\s+/, '$1 ').trim();
+  if (
+    normPostWithoutSequelNum.length >= 5 &&
+    normQueryWithoutSequelNum.length >= 5 &&
+    normPostWithoutSequelNum === normQueryWithoutSequelNum
+  ) {
+    return { match: true, score: 195, ratio: 0.98 };
+  }
+
+  const queryNums = (normQueryCore.match(/\b\d+\b/g) || []).join(' ');
+  const postNums = (normPostCore.match(/\b\d+\b/g) || []).join(' ');
+  if (queryNums !== postNums) {
+    // If one has sequel number(s) but the other does not, only permit match if both have a shared substantive subtitle (>= 2 extra words)
+    const normPostClean = normPostCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
+    const normQueryClean = normQueryCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
+    const queryExtraWords = normQueryClean.split(/\s+/).filter(Boolean).length;
+    if (queryExtraWords >= 3 && normPostClean === normQueryClean) {
+      return { match: true, score: 195, ratio: 0.98 };
+    }
+    // Standalone "Movie" must NEVER match "Movie 2", and vice versa!
+    return { match: false, reason: 'sequel_number_mismatch' };
+  }
+
+  // 5. Contiguous word-phrase match
   const queryCoreWords = normQueryCore.split(/\s+/).filter(Boolean);
   const postCoreWords = normPostCore.split(/\s+/).filter(Boolean);
 
@@ -338,12 +394,50 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
     return { match: false, reason: 'extra_leading_words' };
   }
 
-  const hasPhrase = postCoreWords.some((_, start) =>
-    start + queryCoreWords.length <= postCoreWords.length &&
-    queryCoreWords.every((w, offset) => postCoreWords[start + offset] === w)
-  );
-  if (hasPhrase) {
-    return { match: true, score: 180, ratio: 0.9 };
+  const candidateWordLists = [queryCoreWords];
+  if (normQueryMain && normQueryMain !== normQueryCore) {
+    const mainWords = normQueryMain.split(/\s+/).filter(Boolean);
+    if (mainWords.length > 0) candidateWordLists.push(mainWords);
+  }
+
+  for (const qWords of candidateWordLists) {
+    const hasPhrase = postCoreWords.some((_, start) => {
+      // Leading words before the match: if not at index 0, only allow minor articles (the, a, an)
+      if (start > 0) {
+        const leadingWords = postCoreWords.slice(0, start);
+        const onlyArticles = leadingWords.every(w => w === 'the' || w === 'a' || w === 'an');
+        if (!onlyArticles) return false;
+      }
+      const matchedRun = (
+        start + qWords.length <= postCoreWords.length &&
+        qWords.every((w, offset) => postCoreWords[start + offset] === w)
+      );
+      if (!matchedRun) return false;
+
+      // Trailing words inspection
+      const trailing = postCoreWords.slice(start + qWords.length);
+      if (trailing.length === 0) return true;
+
+      // Disallow any substantive sequel marker if not in query
+      const hasBadSequelWord = trailing.some(w => SUBSTANTIVE_SEQUEL_MARKERS.has(w) && !qWords.includes(w));
+      if (hasBadSequelWord) return false;
+
+      // Check if trailing words are recognized release tags or appear in full query
+      const allTagsOrQuery = trailing.every(w => ALLOWED_RELEASE_TAGS.has(w) || queryCoreWords.includes(w));
+      if (allTagsOrQuery) return true;
+
+      // Allow foreign/international subtitle tokens (e.g. Italian release title) if release year matches
+      const postYearMatch = postTitle.match(/\b(19\d{2}|20\d{2})\b/);
+      if (queryYear && postYearMatch && postYearMatch[1] === queryYear && start === 0) {
+        return true;
+      }
+
+      return false;
+    });
+
+    if (hasPhrase) {
+      return { match: true, score: 180, ratio: 0.9 };
+    }
   }
 
   return { match: false, reason: 'no_phrase_match' };
@@ -1063,13 +1157,16 @@ export class ExtensionManager {
     const hasImdb = typeof effectiveMeta.imdbId === 'string' && effectiveMeta.imdbId.startsWith('tt');
     const hasImdbAlt = typeof effectiveMeta.imdb_id === 'string' && effectiveMeta.imdb_id.startsWith('tt');
     if (!hasImdb && !hasImdbAlt) {
+      const rawId = String(effectiveMeta.id || '');
       const numericId = effectiveMeta.tmdbId || effectiveMeta.tmdb_id ||
-        (String(effectiveMeta.id || '').match(/^\d+$/) ? String(effectiveMeta.id) : '');
+        (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
       if (numericId) {
         try {
           const res = await withTimeout(
-            axios.get(`https://api.themoviedb.org/3/${streamType === 'series' ? 'tv' : 'movie'}/${numericId}/external_ids`, {
-              params: { api_key: '4ef0d7355d9ffb5151e987764708ce96' }, timeout: 6000,
+            axios.get(`https://api.tmdb.org/3/${streamType === 'series' ? 'tv' : 'movie'}/${numericId}/external_ids`, {
+              params: { api_key: '4ef0d7355d9ffb5151e987764708ce96' },
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+              timeout: 6000,
             }),
             7000, 'tmdb-ext-ids-p1'
           );
@@ -1122,11 +1219,24 @@ export class ExtensionManager {
       let lastError = null;
       const tried = new Set();
 
-      // Keep at most 2 query variants (raw name first, then clean fallback).
-      // Trying 5 variants sequentially multiplied worst-case latency by 5 and
-      // exhausted per-host rate budgets before other providers even started.
-      const queryVariants = [metaName, cleanMetaName !== metaName ? cleanMetaName : null]
-        .filter(Boolean);
+      // Smart query variants: raw name first, punctuation-cleaned fallback,
+      // and primary title prefix before colon/dash (e.g. "Avatar: The Way of Water" -> "Avatar").
+      // The loop breaks as soon as any variant returns posts, so extra variants only run
+      // if earlier queries returned 0 results. Capped at 3 variants to preserve rate budget.
+      const variants = [metaName];
+      if (cleanMetaName && cleanMetaName !== metaName) {
+        variants.push(cleanMetaName);
+      }
+      if (metaName.includes('&')) {
+        variants.push(metaName.replace(/&/g, 'and').replace(/\s+/g, ' ').trim());
+      } else if (/\band\b/i.test(metaName)) {
+        variants.push(metaName.replace(/\band\b/gi, '&').replace(/\s+/g, ' ').trim());
+      }
+      const primaryPrefix = metaName.split(/[:\-–—]/)[0]?.trim();
+      if (primaryPrefix && primaryPrefix.length >= 3 && primaryPrefix.toLowerCase() !== metaName.toLowerCase() && !variants.includes(primaryPrefix)) {
+        variants.push(primaryPrefix);
+      }
+      const queryVariants = variants.slice(0, 3);
       for (const q of queryVariants) {
         if (!q || tried.has(q) || abortSignal?.aborted) continue;
         tried.add(q);
@@ -1188,11 +1298,21 @@ export class ExtensionManager {
         if (streamType === 'series' && effectiveMeta.season && score > 0) {
           const sNum = Number(effectiveMeta.season);
           const sPad = String(sNum).padStart(2, '0');
-          const sRegex = new RegExp(`(\\bseason[\\s._-]*0?${sNum}\\b|\\bs0?${sNum}\\b|\\bs${sPad}\\b|complete|all\\s+seasons)`, 'i');
-          if (sRegex.test(t)) {
-            score += 40;
-          } else if (/\b(season\s*\d+|s\d{2})\b/i.test(t)) {
-            score = Math.max(1, score - 40);
+          const targetSeasonRegex = new RegExp(`(\\bseason[\\s._-]*0?${sNum}\\b|\\bs0?${sNum}\\b|\\bs${sPad}\\b)`, 'i');
+          const rangeMatch = t.match(/\b(?:s|season)[\s._-]*0?1\s*[-–to]+\s*(?:s|season)?0?(\d+)\b/i);
+          const packRegex = /\b(all\s+seasons|complete\s+series)\b/i;
+          const otherSeasonMatch = t.match(/\b(?:season|s)[\s._-]*0?(\d+)\b/i);
+
+          if (targetSeasonRegex.test(t)) {
+            score += 50;
+          } else if (rangeMatch && Number(rangeMatch[1]) >= sNum) {
+            score += 25;
+          } else if (packRegex.test(t) && !otherSeasonMatch) {
+            score += 20;
+          } else if (otherSeasonMatch && Number(otherSeasonMatch[1]) !== sNum) {
+            // Heavily penalize posts specifically made for another season
+            // (e.g. Season 1 release when querying for Season 2)
+            score = Math.max(1, score - 60);
           }
         }
 
@@ -1338,10 +1458,29 @@ export class ExtensionManager {
         const pad = String(n).padStart(2, '0');
         const ordinals = ['1st','2nd','3rd','4th','5th','6th','7th','8th','9th','10th'];
         const ord = ordinals[n - 1] || `${n}th`;
-        return new RegExp(
-          `(\\bseason[\\s._-]*0?${n}\\b|\\bs0?${n}\\b|\\bs${pad}\\b|\\b${ord}[\\s._-]*season\\b|\\bseason[\\s._-]*${ord}\\b|all\\s+seasons|complete\\s+series|complete\\s+season|\\bs01-s0?\\d+\\b|\\bs1-s?\\d+\\b)`,
+
+        // Direct season match (e.g. Season 2, S02, 2nd Season)
+        const directRegex = new RegExp(
+          `(\\bseason[\\s._-]*0?${n}\\b|\\bs0?${n}\\b|\\bs${pad}\\b|\\b${ord}[\\s._-]*season\\b|\\bseason[\\s._-]*${ord}\\b)`,
           'i'
-        ).test(title);
+        );
+        if (directRegex.test(title)) return true;
+
+        // Season range check: e.g. S01-S03, Season 1-4
+        const rangeMatch = title.match(/\b(?:s|season)[\s._-]*0?1\s*[-–to]+\s*(?:s|season)?0?(\d+)\b/i);
+        if (rangeMatch) {
+          const maxS = parseInt(rangeMatch[1], 10);
+          if (!isNaN(maxS) && n <= maxS) return true;
+        }
+
+        // Complete series / All seasons pack (only if no other single season is explicitly specified)
+        const hasOtherSeason = /\b(?:season|s)[\s._-]*0?(\d+)\b/i.exec(title);
+        if (hasOtherSeason) {
+          const foundS = parseInt(hasOtherSeason[1], 10);
+          if (foundS !== n) return false;
+        }
+
+        return /\b(all\s+seasons|complete\s+series)\b/i.test(title);
       };
 
       const matchEpisode = (title, e) => {
@@ -1401,7 +1540,13 @@ export class ExtensionManager {
           if (detailMeta?.linkList?.length > 0) {
             if (streamType === 'series') {
               const targetSeasons = detailMeta.linkList.filter(s => s && matchSeason(s.title || '', season));
-              const activeSeasons = targetSeasons.length > 0 ? targetSeasons : detailMeta.linkList;
+              const activeSeasons = targetSeasons;
+
+              const hasExplicitOtherEp = (t, ep) => {
+                if (!t || typeof t !== 'string') return false;
+                const m = t.match(/\b(?:episode|ep|e)[\s._-]*0?(\d+)\b/i);
+                return m ? parseInt(m[1], 10) !== Number(ep) : false;
+              };
 
               for (const seasonEntry of activeSeasons) {
                 const seasonTitle = seasonEntry.title || '';
@@ -1412,7 +1557,9 @@ export class ExtensionManager {
                   let targetEps = seasonEntry.directLinks.filter(e => e && matchEpisode(e.title || e.name || '', episode));
                   if (targetEps.length === 0 && Number(episode) > 0 && seasonEntry.directLinks.length >= Number(episode)) {
                     const indexedEp = seasonEntry.directLinks[Number(episode) - 1];
-                    if (indexedEp) targetEps = [indexedEp];
+                    if (indexedEp && !hasExplicitOtherEp(indexedEp.title || indexedEp.name || '', episode)) {
+                      targetEps = [indexedEp];
+                    }
                   }
                   for (const ep of targetEps) {
                     const epTitle = ep.title || ep.name || seasonTitle;
@@ -1438,7 +1585,9 @@ export class ExtensionManager {
                       let targetEps = episodesList.filter(e => e && matchEpisode(e.title || e.name || '', episode));
                       if (targetEps.length === 0 && Number(episode) > 0 && episodesList.length >= Number(episode)) {
                         const indexedEp = episodesList[Number(episode) - 1];
-                        if (indexedEp) targetEps = [indexedEp];
+                        if (indexedEp && !hasExplicitOtherEp(indexedEp.title || indexedEp.name || '', episode)) {
+                          targetEps = [indexedEp];
+                        }
                       }
                       for (const ep of targetEps) {
                         const epTitle = ep.title || ep.name || seasonTitle;
@@ -1476,12 +1625,9 @@ export class ExtensionManager {
           console.warn(`[ExtensionManager] ${provider.display_name} getMeta warning:`, metaErr?.message || metaErr);
         }
 
-        // Fallback: add postLink itself if no linkList targets were extracted.
-        // Skipped for providers whose stream modules JSON.parse the link
-        // (encoded-link contract) — a raw post URL there guarantees the
-        // "Unexpected token 'h', \"https://of\"..." failure seen for
-        // MovieBox Web.
-        if (streamTargets.length === 0 && absolutePostLink && !ENCODED_LINK_STREAM_PROVIDERS.has(pVal)) {
+        // Fallback: add postLink itself if no linkList targets were extracted for movies.
+        // Never fall back to postLink for series, to avoid playing the wrong season/episode.
+        if (streamTargets.length === 0 && streamType !== 'series' && absolutePostLink && !ENCODED_LINK_STREAM_PROVIDERS.has(pVal)) {
           const postDetails = parsePostTitleDetails(meta?.postTitle || metaName);
           addTarget({
             link: absolutePostLink,

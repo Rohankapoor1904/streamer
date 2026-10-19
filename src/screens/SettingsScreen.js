@@ -9,9 +9,9 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import ErrorLogsModal from '../components/ErrorLogsModal';
 import { clearContinueList } from '../utils/continueWatching';
 import * as FileSystem from 'expo-file-system/legacy';
+import Constants from 'expo-constants';
 
 import { Image } from 'expo-image';
-import Constants from 'expo-constants';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
@@ -65,6 +65,7 @@ const getDirectorySizeRecursive = async (dirUri) => {
 
 export default function SettingsScreen() {
   const { settings, updateSettings, clearCompleted } = useDownloads();
+  const safeSettings = settings || {};
   const { theme, themeMode, setThemeMode, accentColor, setAccentColor, accents } = useTheme();
   const navigation = useNavigation();
   const [cacheSize, setCacheSize] = useState(null);
@@ -352,7 +353,8 @@ export default function SettingsScreen() {
             <Text style={[styles.label, { color: theme.colors.text, marginBottom: 10 }]}>Accent Color</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, alignItems: 'center', paddingVertical: 4, marginBottom: 4 }}>
               {Object.keys(accents || {}).map((key) => {
-                const item = accents[key];
+                const item = accents?.[key];
+                if (!item) return null;
                 const isActive = accentColor === key;
                 return (
                   <TouchableOpacity
@@ -361,7 +363,7 @@ export default function SettingsScreen() {
                       styles.accentSwatchOuter,
                       { borderColor: isActive ? item.primary : 'transparent' },
                     ]}
-                    onPress={() => setAccentColor(key)}
+                    onPress={() => setAccentColor?.(key)}
                     activeOpacity={0.8}
                   >
                     <View
@@ -383,7 +385,7 @@ export default function SettingsScreen() {
                 );
               })}
             </View>
-            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontWeight: '600', marginTop: 2 }}>
+            <Text style={{ fontSize: 12, color: theme?.colors?.textSecondary || '#A1A8BA', fontWeight: '600', marginTop: 2 }}>
               {accents?.[accentColor]?.name || 'Custom'}
             </Text>
           </View>
@@ -397,31 +399,31 @@ export default function SettingsScreen() {
                 <Text style={[styles.label, { color: theme.colors.text }]}>Auto retry on failure</Text>
               </View>
               <Switch
-                value={settings.autoRetry}
-                onValueChange={(val) => updateSettings({ autoRetry: val })}
-                trackColor={{ false: theme.colors.border, true: theme.colors.primaryLight }}
-                thumbColor={settings.autoRetry ? theme.colors.primary : '#F4F4F5'}
+                value={safeSettings.autoRetry ?? true}
+                onValueChange={(val) => updateSettings?.({ autoRetry: val })}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }}
+                thumbColor={(safeSettings.autoRetry ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
               />
             </View>
 
             <View style={[styles.row, styles.rowNoBorder]}>
               <View style={styles.rowLabel}>
-                <Ionicons name="layers-outline" size={18} color={theme.colors.textSecondary} />
-                <Text style={[styles.label, { color: theme.colors.text }]}>Max concurrent</Text>
+                <Ionicons name="layers-outline" size={18} color={theme?.colors?.textSecondary || '#A1A8BA'} />
+                <Text style={[styles.label, { color: theme?.colors?.text || '#FFFFFF' }]}>Max concurrent</Text>
               </View>
               <View style={styles.counter}>
                 <TouchableOpacity
-                  style={[styles.countBtn, { backgroundColor: theme.colors.inputBackground }]}
-                  onPress={() => updateSettings({ maxConcurrent: Math.max(1, settings.maxConcurrent - 1) })}
+                  style={[styles.countBtn, { backgroundColor: theme?.colors?.inputBackground || 'rgba(20, 22, 29, 0.85)' }]}
+                  onPress={() => updateSettings?.({ maxConcurrent: Math.max(1, (safeSettings.maxConcurrent || 3) - 1) })}
                 >
-                  <Ionicons name="remove" size={16} color={theme.colors.text} />
+                  <Ionicons name="remove" size={16} color={theme?.colors?.text || '#FFFFFF'} />
                 </TouchableOpacity>
-                <Text style={[styles.countValue, { color: theme.colors.text }]}>{settings.maxConcurrent}</Text>
+                <Text style={[styles.countValue, { color: theme?.colors?.text || '#FFFFFF' }]}>{safeSettings.maxConcurrent ?? 3}</Text>
                 <TouchableOpacity
-                  style={[styles.countBtn, { backgroundColor: theme.colors.inputBackground }]}
-                  onPress={() => updateSettings({ maxConcurrent: Math.min(5, settings.maxConcurrent + 1) })}
+                  style={[styles.countBtn, { backgroundColor: theme?.colors?.inputBackground || 'rgba(20, 22, 29, 0.85)' }]}
+                  onPress={() => updateSettings?.({ maxConcurrent: Math.min(5, (safeSettings.maxConcurrent || 3) + 1) })}
                 >
-                  <Ionicons name="add" size={16} color={theme.colors.text} />
+                  <Ionicons name="add" size={16} color={theme?.colors?.text || '#FFFFFF'} />
                 </TouchableOpacity>
               </View>
             </View>
@@ -429,23 +431,23 @@ export default function SettingsScreen() {
 
           {/* Audio Preference */}
           <SectionHeader icon="volume-high-outline" title="Audio Preference" />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-            <Text style={[styles.hint, { color: theme.colors.textSecondary, marginBottom: 12 }]}>
+          <View style={[styles.card, { backgroundColor: theme?.colors?.surface || '#14161D', borderColor: theme?.colors?.border || '#1F2432' }]}>
+            <Text style={[styles.hint, { color: theme?.colors?.textSecondary || '#A1A8BA', marginBottom: 12 }]}>
               Prioritize torrent and stream sources matching your preferred language.
             </Text>
             <TouchableOpacity
-              style={[styles.selectBox, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border }]}
+              style={[styles.selectBox, { backgroundColor: theme?.colors?.inputBackground || 'rgba(20, 22, 29, 0.85)', borderColor: theme?.colors?.border || '#1F2432' }]}
               onPress={() => setShowLangModal(true)}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Text style={{ fontSize: 18 }}>
-                  {LANGUAGES.find(l => l.code === (settings.audioLanguage || 'None'))?.flag || '🎬'}
+                  {LANGUAGES.find(l => l.code === (safeSettings.audioLanguage || 'None'))?.flag || '🎬'}
                 </Text>
-                <Text style={[styles.selectValue, { color: theme.colors.text }]}>
-                  {LANGUAGES.find(l => l.code === (settings.audioLanguage || 'None'))?.name || 'None / Original'}
+                <Text style={[styles.selectValue, { color: theme?.colors?.text || '#FFFFFF' }]}>
+                  {LANGUAGES.find(l => l.code === (safeSettings.audioLanguage || 'None'))?.name || 'None / Original'}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
+              <Ionicons name="chevron-forward" size={16} color={theme?.colors?.textSecondary || '#A1A8BA'} />
             </TouchableOpacity>
           </View>
 
@@ -617,12 +619,12 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          <View style={[styles.footerWrap, { borderColor: theme.colors.border }]}>
-            <View style={[styles.footerLogo, { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }]}>
-              <Ionicons name="play-circle" size={16} color={theme.colors.primary} />
+          <View style={[styles.footerWrap, { borderColor: theme?.colors?.border || '#1F2432' }]}>
+            <View style={[styles.footerLogo, { backgroundColor: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)', borderColor: theme?.colors?.glassBorderGlow || 'rgba(139, 92, 246, 0.55)' }]}>
+              <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#8B5CF6'} />
             </View>
-            <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>
-              ADM Stream Downloader v{Constants.expoConfig?.version ?? Constants.manifest?.version ?? '1.2.4'}
+            <Text style={[styles.footer, { color: theme?.colors?.textSecondary || '#A1A8BA' }]}>
+              ADM Stream Downloader v{Constants?.expoConfig?.version ?? Constants?.manifest?.version ?? Constants?.nativeAppVersion ?? '1.2.41'}
             </Text>
           </View>
         </ScrollView>
@@ -645,17 +647,17 @@ export default function SettingsScreen() {
             </View>
             <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
               {LANGUAGES.map((lang) => {
-                const active = (settings.audioLanguage || 'None') === lang.code;
+                const active = (safeSettings.audioLanguage || 'None') === lang.code;
                 return (
                   <TouchableOpacity
                     key={lang.code}
                     style={[
                       styles.modalOptionRow,
-                      { borderBottomColor: theme.colors.border },
-                      active && { backgroundColor: theme.colors.primaryLight }
+                      { borderBottomColor: theme?.colors?.border || '#1F2432' },
+                      active && { backgroundColor: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }
                     ]}
                     onPress={() => {
-                      updateSettings({ audioLanguage: lang.code });
+                      updateSettings?.({ audioLanguage: lang.code });
                       setShowLangModal(false);
                     }}
                   >

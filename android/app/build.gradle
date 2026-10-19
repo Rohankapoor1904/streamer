@@ -103,8 +103,8 @@ android {
         applicationId 'com.rohan.admclone'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1235
-        versionName "1.2.35"
+        versionCode 1241
+        versionName "1.2.41"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
         
@@ -135,8 +135,14 @@ android {
         }
         release {
             def customKeystore = file('Your_Key.jks')
+            def cherrygramKeystore = file('D:/cherrygram/cherrygram-main/Your_Key.jks')
             if (customKeystore.exists()) {
                 storeFile customKeystore
+                storePassword 'Your_Password'
+                keyAlias 'your_alias'
+                keyPassword 'Your_Password'
+            } else if (cherrygramKeystore.exists()) {
+                storeFile cherrygramKeystore
                 storePassword 'Your_Password'
                 keyAlias 'your_alias'
                 keyPassword 'Your_Password'

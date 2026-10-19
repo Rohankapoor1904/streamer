@@ -1352,4 +1352,146 @@ npm run type-check  # Run compiler diagnostics check
     - `npm run type-check`: 0 compiler/type errors (`tsc --noEmit`).
     - `npm test`: All 33 test suites passed, 356 tests passed (0 failures).
 
+- **v1.2.41 — Vega-Referenced Search & Stream Resolution Overhaul, Poster TMDB-to-IMDb Fallback, and Multi-Title/Series Season Collision Elimination (Session 68 - 2026-10-15)**:
+  * **USER DIRECTIVE**:
+    - "read out how app seraches and load streams , hamre app poster m jo movie show karta h , uski streams show nahi ho rahi h and play karne another movie ya series play ho rahi h ..... check out how https://github.com/vega-org/vega-app , vega app solve this issue take refrence and fix it correctly ... "
+  * **ROOT CAUSE ANALYSIS**:
+    1. **Poster Streams Not Showing (0 Streams / 404 from Cinemeta)**:
+       - Home/Discover posters from `fetchNowPlaying` use `id: "tmdb:<id>"` and lack an IMDb ID (`tt...`).
+       - `fetchMetaDetail` requested Cinemeta (`https://v3-cinemeta.strem.io/meta/movie/tmdb:<id>.json`), which 404s because Cinemeta only indexes IMDb IDs.
+       - Without an IMDb ID, Stremio addons (Torrentio, MediaFusion, Comet, etc.) reject the request and return 0 streams.
+    2. **Playing Wrong Movie / Wrong Series Season ("Another Movie/Series Playing")**:
+       - *Season 1 beating Season 2 in series scoring*: In `ExtensionManager.js`, `sRegex` included an unanchored `complete|all\s+seasons`. When searching for Season 2, a post titled "Stranger Things Season 1 Complete" matched `complete` and received +40 bonus points, winning as `bestPost` for Season 2.
+       - *False positive season match in `matchSeason`*: `matchSeason` included `complete\s+season`, matching single-season releases like "Complete Season 1" for Season 2.
+       - *Fallback to Season 1*: In `getStreamForProvider`, `const activeSeasons = targetSeasons.length > 0 ? targetSeasons : detailMeta.linkList;` fell back to `detailMeta.linkList` (Season 1) when requested season links were missing.
+       - *Post-level fallback for series*: If no links matched for a series, `streamTargets` fell back to the whole post page link, playing Episode 1 of Season 1.
+       - *Positional episode index drift*: Positional indexing (`directLinks[episode - 1]`) lacked checks against conflicting explicit episode numbers.
+       - *Provider search zero results on punctuation/subtitles*: Provider WordPress search returned 0 results for queries with colons or dashes (e.g. `Avatar: The Way of Water`).
+       - *Base spread order in Screen components*: Spreading `item` or `meta` after normalized properties in `StreamListScreen` and `MovieDetailsScreen` overwrote `imdb_id`, `imdbId`, and `tmdbId` with `undefined`.
+  * **ARCHITECTURAL FIXES**:
+    1. **TMDB-to-IMDb Fallback & Direct TMDB Enrichment (`src/utils/cinemeta.js`)**:
+       - In `fetchMetaDetail`, detect `tmdb:` and numeric IDs. Query TMDB API (`/external_ids,credits`) with User-Agent header to resolve the IMDb ID (`tt...`).
+       - Query Cinemeta using the resolved IMDb ID and attach `imdb_id`, `imdbId`, and `tmdbId`.
+       - If Cinemeta lacks the entry, construct full metadata directly from the TMDB API response, including posters, backdrops, genres, cast, and season/episode video items.
+    2. **Multi-Pass Query Variants (`src/utils/ExtensionManager.js`)**:
+       - Added smart query variants: raw name, punctuation-stripped clean title, ampersand variant (`&` ↔ `and`), and primary prefix before colons/dashes (e.g., `"Avatar"` for `"Avatar: The Way of Water"`). Breaks immediately upon finding posts.
+    3. **Robust Series Season & Episode Discrimination (`src/utils/ExtensionManager.js`)**:
+       - Season score ranking gives +50 for target season match, +25 for valid ranges (e.g. S01-S03 for S2), +20 for complete series without conflicting season numbers, and heavily penalizes (-60) posts explicitly labeled with another season number.
+       - Updated `matchSeason`: removed `complete season`, added range detection, and rejected titles explicitly specifying other season numbers.
+       - Removed `detailMeta.linkList` fallback when `targetSeasons` is empty.
+       - Gated postLink fallback in `getStreamForProvider` to `streamType !== 'series'`.
+       - Added `hasExplicitOtherEp` to prevent 1-based index fallback from picking conflicting episode numbers.
+    4. **Safe Metadata Base Layering (`src/screens/StreamListScreen.js`, `src/screens/MovieDetailsScreen.js`)**:
+       - Ensured `meta` and `item` are spread as the base layer, preventing `undefined` values from overwriting normalized `imdb_id`, `imdbId`, and `tmdbId`.
+       - Resolved `effectiveStreamId` (`meta.imdb_id || meta.imdbId || id`) before querying addons like Torrentio, MediaFusion, and Comet.
+    5. **Test & Infrastructure Compatibility (`torrentio_addon/server.js`)**:
+       - Updated `torrentio_addon/server.js` to use `globalThis.fetch` with dynamic fallback to prevent CommonJS `require('node-fetch')` ESM syntax error during Jest execution.
+  * **VERIFICATION**:
+    - `npm test`: All 35 test suites passed, 369 tests passed (0 failures).
+    - `__tests__/unit/extensionTitleMatching.test.js`: Verified franchise sequels with colons, subtitles, Roman numerals ("Avatar: The Way of Water" ↔ "Avatar 2 The Way of Water", "Dune: Part Two" ↔ "Dune Part 2", "Deadpool & Wolverine" ↔ "Deadpool and Wolverine"), and predecessor rejection.
+
+- **v1.2.41 — Cherrygram Keystore Parity (Package Conflict Fix), Babel Runtime & Expo Constants Resolution, and Production APK Rebuild (Session 69 - 2026-10-15)**:
+  * **USER DIRECTIVE**:
+    - "app crash ho raha and packages conflict ka error bhi aa raha , project k bahar cherrygram project same key use karo and app crash fix karo"
+  * **ROOT CAUSE ANALYSIS**:
+    1. **Package Conflict / Signature Mismatch (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`)**:
+       - `android/app/build.gradle` previously had `def customKeystore = file('Your_Key.jks')` with a fallback to `debug.keystore`.
+       - Because `Your_Key.jks` did not exist in `android/app/`, release APKs were signed with the standard Android debug keystore.
+       - Existing installations were signed with the external Cherrygram keystore (`D:\cherrygram\cherrygram-main\Your_Key.jks`), causing Android's package manager to reject app updates with "Package conflicts with an existing package".
+       - Furthermore, `android/app/build.gradle` had `versionCode 1235` and `versionName "1.2.35"`, conflicting with `package.json` (`1.2.41`).
+    2. **Runtime App Crash on Launch**:
+       - `@babel/runtime` helper `asyncToGenerator` was missing from the root `node_modules` because it wasn't listed as a direct dependency in `package.json` (pnpm strict hoisting). As a result, async generator steps generated runtime exceptions on app startup.
+       - `expo-constants` was missing from `package.json` dependencies, and an unused `import Constants from 'expo-constants'` in `src/screens/SettingsScreen.js` triggered Metro DeltaBundler resolution failures during JS bundle compilation.
+  * **ARCHITECTURAL & SIGNING FIXES**:
+    1. **Cherrygram Keystore Synchronization**:
+       - Copied `D:\cherrygram\cherrygram-main\Your_Key.jks` to `android/app/Your_Key.jks`.
+       - Configured `android/app/build.gradle` with fallback resolution to `D:/cherrygram/cherrygram-main/Your_Key.jks` under `signingConfigs.release` with alias `your_alias` and password `Your_Password`.
+       - Verified certificate with `apksigner`: `CN=Cherrygram, OU=Development, O=Cherrygram, L=City, ST=State, C=US` with SHA-256 `1a:b7:a7:36:12:be:6f:5c:cc:0e:86:7c:37:1d:af:92:9a:f4:84:58:5a:81:df:ab:98:fc:b4:f3:df:dc:02:bb`.
+    2. **Version Code Alignment**:
+       - Bumped `versionCode` to `1241` and `versionName` to `"1.2.41"` in `android/app/build.gradle`.
+    3. **Crash Remediation & Dependency Fortification**:
+       - Added `@babel/runtime: "^7.25.0"` and `expo-constants: "~18.0.14"` explicitly to `package.json`.
+       - Removed unused `Constants` import from `src/screens/SettingsScreen.js`.
+       - Re-ran pnpm resolution to reconcile `pnpm-lock.yaml`.
+       - Verified Metro production bundler finishes with code 0 (`createBundleReleaseJsAndAssets` 3012 KB).
+  * **VERIFICATION & ARTIFACTS**:
+    - `npm test`: All 35 test suites passed, 369 tests passed (0 failures).
+    - `build_release.ps1`: Completed successfully in 2m 58s with 0 errors.
+    - Verified `apksigner verify --verbose --print-certs` for:
+      * `app-arm64-v8a-release.apk` (70.39 MB, signed with Cherrygram key, APK Signature Scheme v2)
+      * `app-universal-release.apk` (226.74 MB, signed with Cherrygram key, APK Signature Scheme v2)
+    - Verified `aapt2 dump badging`: `versionCode='1241'`, `versionName='1.2.41'`.
+    - Verified `assets/index.android.bundle` embedded inside APK.
+
+- **v1.2.41 — Emulator Crash Triage: Node.js 18 `rn_bridge` Linked Module Registration Repair & Live Emulator Verification (Session 70 - 2026-10-15)**:
+  * **USER DIRECTIVE**:
+    - "still app crah ho raha h , emulor active apk install karo logs capture karo and fix karo ... "
+  * **ROOT CAUSE ANALYSIS VIA ADB LOGCAT**:
+    - Connected to active emulator `emulator-5554` (x86_64 ABI) and installed `app-x86_64-release.apk`.
+    - Inspected PID 7404 logcat and isolated the exact runtime crash:
+      ```
+      E nodejs  : Error: No such binding was linked: rn_bridge
+      E nodejs  :     at process._linkedBinding (node:internal/bootstrap/realm:170:34)
+      E nodejs  :     at Object.<anonymous> (/data/data/com.rohan.admclone/files/nodejs-builtin_modules/rn-bridge/index.js:3:30)
+      ...
+      F libc    : FORTIFY: pthread_mutex_lock called on a destroyed mutex (0x7bc859e24000)
+      I ActivityManager: Process com.rohan.admclone (pid 7404) has died: fg TOP
+      ```
+    - **Mechanism**:
+      - `scripts/setup-16kb-libnode.js` replaced the original Node.js 12/16 mobile runtime headers with Node.js v18.20.4 headers.
+      - In Node.js 18, `NAPI_MODULE_X(rn_bridge, Init, NULL, NM_F_LINKED)` in `rn-bridge.cpp` expanded to `NAPI_MODULE_INIT() { return Init(env, exports); }` (which only exported symbol `napi_register_module_v1`).
+      - In stock Node 18, `NAPI_MODULE_X` was deprecated and no longer defined the `__attribute__((constructor))` that invoked `napi_module_register(&_module)`.
+      - Consequently, `rn_bridge` was never added to `modlist_linked` inside Node before `node::Start()`.
+      - When `rn-bridge/index.js` called `process._linkedBinding('rn_bridge')`, Node threw `ERR_INVALID_MODULE: No such binding was linked: rn_bridge`, tearing down the Node environment and causing mutex fortification crashes across background threads.
+  * **ARCHITECTURAL FIX (`scripts/patch-nodejs-mobile.js`)**:
+    1. **Linked Module Explicit Registration**:
+       - Patched `rn-bridge.h` with `extern "C" void rn_register_bridge_module(void);`.
+       - Patched `rn-bridge.cpp` to create static `napi_module` with `NM_F_LINKED`, register via `napi_module_register(&_rn_bridge_module)`, and wire `__attribute__((constructor))` for early initialization.
+       - Patched `native-lib.cpp` to explicitly call `rn_register_bridge_module()` right before `node::Start` (`callintoNode`), guaranteeing registration before Node boots even if native constructor ordering varies across Android NDKs.
+    2. **Automated Postinstall Persistence**:
+       - Enforced all C++ patches inside `scripts/patch-nodejs-mobile.js` so they persist through fresh dependency installs and CI pipelines.
+  * **LIVE EMULATOR VERIFICATION**:
+    - Recompiled production release APK via `build_release.ps1` (clean C++ build across all 4 ABIs: arm64-v8a, armeabi-v7a, x86, x86_64).
+    - Installed updated `app-x86_64-release.apk` onto `emulator-5554`.
+    - Cold-booted `MainActivity` (`LaunchState: COLD`, TotalTime: 1237ms, PID: 20914).
+    - Verified logcat: 0 crashes, Node runtime booted, `ExtensionManager` prefetch completed cleanly.
+    - Verified window manager focus: `mCurrentFocus=Window{a75a67a u0 com.rohan.admclone/com.rohan.admclone.MainActivity}`.
+    - Verified UI interactivity via ADB: tapped "Get Started" and captured live screenshot confirming seamless transition to the Discover feed.
+
+- **v1.2.41 — Search Quality Overhaul, Exact Movie Title/Sequel Matching & Stream Loading Resolution (Session 71 - 2026-10-16)**:
+  * **USER DIRECTIVE**:
+    - "search issue fix nahi hua h , still stream corrrect movie k liye load nahi ho rahi h"
+    - "hamre app poster m jo movie show karta h , uski streams show nahi ho rahi h and play karne another movie ya series play ho rahi h ..... check out how https://github.com/vega-org/vega-app , vega app solve this issue take refrence and fix it correctly ... "
+  * **ROOT CAUSES IDENTIFIED**:
+    1. **Cinemeta-Only Search & ECONNRESET on TMDB**:
+       - `searchMetas` in `src/utils/cinemeta.js` only queried Cinemeta's search endpoint (`/catalog/${type}/top/search=...`). For newly released or regional titles (e.g. "Stree 2"), Cinemeta returned unranked, irrelevant lists with `year: undefined` and missing posters.
+       - TMDB endpoints were using `https://api.themoviedb.org/3/` which encountered TLS `ECONNRESET` from Indian ISPs, whereas `https://api.tmdb.org/3/` responds in ~100ms with status 200.
+       - `fetchMetaDetail` was rejecting numeric TMDB IDs due to strict `typeof id !== 'string'` check, failing to resolve external IMDb IDs (`tt...`).
+    2. **Unresolved IMDb IDs Broke Torrentio Streams**:
+       - Torrentio endpoint `/stream/movie/${id}.json` returns 0 streams when queried with numeric TMDB IDs (e.g. `1112426`). It requires IMDb ID format (`tt27510174`), which returns all streams. Because TMDB external IDs failed to resolve, `effectiveStreamId` fell back to numeric, causing Torrentio to return 0 streams.
+    3. **Idle Stream Loading on Default Open**:
+       - In `StreamListScreen.js`, if neither `targetProvider` nor `targetAddon` was explicitly passed (e.g. when opening from "Stream Now" or tapping an episode), `priorityStreamPromise` was a no-op `Promise.resolve([])`. It only queried site scrapers for post links without extracting streams. As a result, no addon streams (Torrentio) loaded automatically.
+    4. **Critical Sequel Matching Bug in `ExtensionManager.js` (`isExactTitleAndYearMatch`)**:
+       - Line 340 permitted `normPostWithoutSequelNum === normQueryCore || normPostCore === normQueryWithoutSequelNum`. This caused "Stree 2" to match "Stree", "Avatar 2" to match "Avatar", etc.
+       - Furthermore, `hasPhrase` allowed arbitrary trailing words. A query for "Stree" matched "Stree 2", and "Alien" matched "Alien Romulus".
+       - Conversely, if a title had a subtitle like "Stree 2: Sarkate Ka Aatank", `normQueryCore` had 5 words while the scraper post "Stree 2" had only 2 words, causing the query to be longer than the post and failing `hasPhrase`.
+  * **COMPREHENSIVE ARCHITECTURAL FIXES**:
+    1. **Dual Parallel TMDB + Cinemeta Search (`src/utils/cinemeta.js`)**:
+       - `searchMetas` now searches both TMDB (`https://api.tmdb.org/3/search/...`) and Cinemeta in parallel.
+       - Top TMDB results resolve external IMDb IDs concurrently in ~1s.
+       - Merges results, prioritizing clean TMDB titles, release years, vote averages, and posters, deduplicated by IMDb ID.
+       - Fixed `fetchMetaDetail` to accept numeric IDs, query `api.tmdb.org/3`, and extract `external_ids.imdb_id`.
+    2. **Strict Title & Sequel Matching (`src/utils/ExtensionManager.js`)**:
+       - Split `meta.name` into full core title (`normQueryCore`) and main title before subtitle (`normQueryMain`), allowing "Stree 2: Sarkate Ka Aatank" to cleanly match "Stree 2" posts.
+       - Enforced strict sequel number equivalence: a standalone movie NEVER matches a numbered sequel (e.g. "Stree" rejects "Stree 2", "Avatar" rejects "Avatar 2").
+       - Trailing words in phrase matching must strictly belong to `ALLOWED_RELEASE_TAGS` or full query words; substantive sequel markers (e.g. `again`, `returns`, `romulus`, `covenant`, `evil`, `origins`, `prophecy`) reject the match.
+       - Enforced strict 1-year max difference tolerance.
+       - Switched TMDB external IDs endpoint to `api.tmdb.org`.
+    3. **Auto-Query Stream Addons & Robust ID Resolution (`src/screens/StreamListScreen.js`)**:
+       - When opening StreamList without a preselected provider or addon, all stream-capable addons (Torrentio, etc.) are automatically queried in parallel with scraper discovery, queueing streams immediately.
+       - Added fallback resolution to resolve `effectiveStreamId` to IMDb `tt...` from TMDB `external_ids` before calling addons.
+    4. **Smart Search Ranking in Discover Feed (`src/screens/DiscoverScreen.js`)**:
+       - Ranked results by exact title match, exact main title match, prefix match, poster availability, release year recency, and TMDB popularity.
+  * **VERIFICATION**:
+    - All 36 Jest test suites (373 tests) passed with 0 failures, including new regression tests in `__tests__/unit/extensionTitleMatching.test.js`.
 

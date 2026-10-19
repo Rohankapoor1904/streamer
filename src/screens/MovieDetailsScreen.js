@@ -221,10 +221,22 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    const rawId = meta?.id || item?.id || itemId;
+    const effectiveMeta = {
+      ...(typeof item === 'object' ? item : {}),
+      ...(typeof meta === 'object' ? meta : {}),
+      name: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Media',
+      title: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Media',
+      year: meta?.year || item?.year || meta?.releaseInfo || item?.release_date?.slice?.(0, 4) || '',
+      imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(rawId).startsWith('tt') ? rawId : ''),
+      imdb_id: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(rawId).startsWith('tt') ? rawId : ''),
+      tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || (String(rawId).startsWith('tmdb:') ? String(rawId).replace('tmdb:', '') : (/^\d+$/.test(String(rawId)) ? String(rawId) : '')),
+      id: rawId,
+    };
     navigation.navigate('StreamList', {
-      meta: meta,
+      meta: effectiveMeta,
       streamType: mediaType,
-      id: meta?.id || item.id,
+      id: rawId,
       season: season,
       episode: episode
     });
@@ -275,19 +287,20 @@ const MovieDetailsScreen = ({ route, navigation }) => {
         }));
       setSources(addonSources);
 
+      const rawId = meta?.id || item?.id || itemId;
       let queryMeta = {
+        ...(typeof item === 'object' ? item : {}),
+        ...(typeof meta === 'object' ? meta : {}),
         name: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Movie',
         title: meta?.name || meta?.title || item?.name || item?.title || route.params?.title || 'Movie',
         year: meta?.year || item?.year || meta?.releaseInfo || item?.release_date?.slice?.(0, 4) || '',
-        imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
-        imdb_id: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId).startsWith('tt') ? itemId : ''),
-        tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || '',
-        id: itemId,
+        imdbId: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(rawId).startsWith('tt') ? rawId : ''),
+        imdb_id: meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(rawId).startsWith('tt') ? rawId : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || item?.tmdb_id || item?.tmdbId || (String(rawId).startsWith('tmdb:') ? String(rawId).replace('tmdb:', '') : (/^\d+$/.test(String(rawId)) ? String(rawId) : '')),
+        id: rawId,
         type: mediaType || (isSeries ? 'series' : 'movie'),
         season: isSeries ? (selectedSeason || 1) : undefined,
         episode: isSeries ? 1 : undefined,
-        ...(typeof meta === 'object' ? meta : {}),
-        ...(typeof item === 'object' ? item : {}),
       };
 
       if (!queryMeta?.name || (queryMeta.name === 'Movie' || queryMeta.name === 'Media') && itemId) {

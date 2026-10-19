@@ -624,15 +624,37 @@ const DiscoverScreen = ({ navigation }) => {
             const rankResults = (list) => {
                 const lower = trimmed.toLowerCase();
                 return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
-                    const nameA = (a.name || a.title || '').toLowerCase();
-                    const nameB = (b.name || b.title || '').toLowerCase();
+                    const nameA = (a.name || a.title || '').toLowerCase().trim();
+                    const nameB = (b.name || b.title || '').toLowerCase().trim();
                     const exactA = nameA === lower ? 1 : 0;
                     const exactB = nameB === lower ? 1 : 0;
                     if (exactA !== exactB) return exactB - exactA;
+
+                    // Exact main title match before colon/dash (e.g. "Stree 2: Sarkate Ka Aatank" matches "stree 2")
+                    const cleanA = nameA.split(/[:\-–—]/)[0].trim();
+                    const cleanB = nameB.split(/[:\-–—]/)[0].trim();
+                    const exactCleanA = cleanA === lower ? 1 : 0;
+                    const exactCleanB = cleanB === lower ? 1 : 0;
+                    if (exactCleanA !== exactCleanB) return exactCleanB - exactCleanA;
+
                     const startsA = nameA.startsWith(lower) ? 1 : 0;
                     const startsB = nameB.startsWith(lower) ? 1 : 0;
                     if (startsA !== startsB) return startsB - startsA;
-                    return 0;
+
+                    // Items with valid poster image first
+                    const hasPosterA = a.poster ? 1 : 0;
+                    const hasPosterB = b.poster ? 1 : 0;
+                    if (hasPosterA !== hasPosterB) return hasPosterB - hasPosterA;
+
+                    // Newer release year first
+                    const yearA = parseInt(a.year || a.releaseInfo || '0', 10) || 0;
+                    const yearB = parseInt(b.year || b.releaseInfo || '0', 10) || 0;
+                    if (yearA !== yearB) return yearB - yearA;
+
+                    // TMDB popularity score
+                    const popA = a.popularity || 0;
+                    const popB = b.popularity || 0;
+                    return popB - popA;
                 });
             };
 

@@ -1,5 +1,5 @@
 const express = require('express');
-const fetch = require('node-fetch');
+const fetch = globalThis.fetch || ((...args) => import('node-fetch').then(({ default: f }) => f(...args)));
 
 const PORT = Number(process.env.PORT || 4000);
 const STREAMER_BASE = process.env.STREAMER_BASE || 'http://127.0.0.1:9999/api/stream';

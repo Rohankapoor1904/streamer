@@ -120,6 +120,37 @@ jest.mock('expo-image', () => ({
   Image: 'Image',
 }));
 
+jest.mock('expo-constants', () => ({
+  __esModule: true,
+  default: {
+    expoConfig: {
+      version: '1.2.41',
+      name: 'Streamer',
+      slug: 'react-native-adm-clone',
+    },
+    manifest: {
+      version: '1.2.41',
+    },
+    nativeAppVersion: '1.2.41',
+  },
+  expoConfig: {
+    version: '1.2.41',
+    name: 'Streamer',
+    slug: 'react-native-adm-clone',
+  },
+  manifest: {
+    version: '1.2.41',
+  },
+  nativeAppVersion: '1.2.41',
+}));
+
+jest.mock('expo-media-library', () => ({
+  requestPermissionsAsync: jest.fn(() => Promise.resolve({ status: 'granted' })),
+  getPermissionsAsync: jest.fn(() => Promise.resolve({ status: 'granted' })),
+  saveToLibraryAsync: jest.fn(() => Promise.resolve()),
+  createAssetAsync: jest.fn(() => Promise.resolve({ uri: 'mock_asset_uri' })),
+}));
+
 jest.mock('@shopify/flash-list', () => {
   const React = require('react');
   const { FlatList } = require('react-native');

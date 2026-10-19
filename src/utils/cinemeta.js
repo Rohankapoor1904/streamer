@@ -108,11 +108,18 @@ export const setCache = (key, data) => {
   cache.set(key, { data, ts: Date.now() });
 };
 
-const fetchWithTimeout = async (url, timeoutMs = FETCH_TIMEOUT_MS) => {
+const fetchWithTimeout = async (url, timeoutMs = FETCH_TIMEOUT_MS, options = {}) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, {
+      ...options,
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        ...(options.headers || {}),
+      },
+      signal: controller.signal,
+    });
     return response;
   } finally {
     clearTimeout(timer);
@@ -121,16 +128,16 @@ const fetchWithTimeout = async (url, timeoutMs = FETCH_TIMEOUT_MS) => {
 
 // Wraps fetchWithTimeout with one automatic retry so a single dropped cellular
 // packet does not result in an empty catalog screen.
-const fetchWithRetry = async (url, timeoutMs = FETCH_TIMEOUT_MS) => {
+const fetchWithRetry = async (url, timeoutMs = FETCH_TIMEOUT_MS, options = {}) => {
   try {
-    return await fetchWithTimeout(url, timeoutMs);
+    return await fetchWithTimeout(url, timeoutMs, options);
   } catch (firstErr) {
     // Only retry on abort (timeout) or network errors, not HTTP error codes.
     if (firstErr && firstErr.name !== 'AbortError' && firstErr.name !== 'TypeError') {
       throw firstErr;
     }
     // Give the retry 5 extra seconds of patience.
-    return fetchWithTimeout(url, timeoutMs + 5000);
+    return fetchWithTimeout(url, timeoutMs + 5000, options);
   }
 };
 
@@ -248,7 +255,7 @@ export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
     try {
       const endpoint = type === 'series' ? 'tv/on_the_air' : 'movie/now_playing';
       const tmdbRes = await fetchWithTimeout(
-        `https://api.themoviedb.org/3/${endpoint}?api_key=4ef0d7355d9ffb5151e987764708ce96&page=1`,
+        `https://api.tmdb.org/3/${endpoint}?api_key=4ef0d7355d9ffb5151e987764708ce96&page=1`,
         7000
       );
       const tmdbData = await tmdbRes.json();
@@ -299,30 +306,215 @@ export const fetchCatalog = async (type = 'movie', catalogId = 'top', genre = nu
 
 export const searchMetas = async (type = 'movie', query) => {
   if (!query) return [];
-  const key = `search:${type}:${query.trim().toLowerCase()}`;
+  const trimmed = query.trim();
+  const key = `search:${type}:${trimmed.toLowerCase()}`;
   const result = await swrFetch(key, async () => {
-    const response = await fetchWithRetry(
-      `${BASE_URL}/catalog/${type}/top/search=${encodeURIComponent(query)}.json`
-    );
-    const data = await response.json();
-    return (data.metas || []).map(sanitizeMetaImages);
+    const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
+    const tmdbPromise = fetchWithTimeout(
+      `https://api.tmdb.org/3/search/${tmdbEndpoint}?api_key=4ef0d7355d9ffb5151e987764708ce96&query=${encodeURIComponent(trimmed)}`,
+      7000
+    )
+      .then(res => (res.ok ? res.json() : null))
+      .then(async data => {
+        const results = Array.isArray(data?.results) ? data.results : [];
+        if (!results.length) return [];
+        // For top 5 TMDB matches, resolve their external IMDb ID in parallel
+        const topSlice = results.slice(0, 5);
+        await Promise.allSettled(
+          topSlice.map(async item => {
+            try {
+              const extRes = await fetchWithTimeout(
+                `https://api.tmdb.org/3/${tmdbEndpoint}/${item.id}/external_ids?api_key=4ef0d7355d9ffb5151e987764708ce96`,
+                4000
+              );
+              if (extRes.ok) {
+                const extData = await extRes.json();
+                if (extData?.imdb_id && typeof extData.imdb_id === 'string' && extData.imdb_id.startsWith('tt')) {
+                  item.imdb_id = extData.imdb_id;
+                }
+              }
+            } catch (_) {}
+          })
+        );
+
+        return results.slice(0, 15).map(item => {
+          const year = (item.release_date || item.first_air_date || '').slice(0, 4);
+          const extImdb = item.imdb_id || (item.external_ids?.imdb_id);
+          const hasImdb = extImdb && typeof extImdb === 'string' && extImdb.startsWith('tt');
+          return sanitizeMetaImages({
+            id: hasImdb ? extImdb : `tmdb:${item.id}`,
+            imdb_id: hasImdb ? extImdb : undefined,
+            imdbId: hasImdb ? extImdb : undefined,
+            tmdbId: item.id,
+            tmdb_id: item.id,
+            name: item.title || item.name || 'Title',
+            title: item.title || item.name || 'Title',
+            poster: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '',
+            background: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : '',
+            description: item.overview || '',
+            year,
+            releaseInfo: year,
+            imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
+            type: type === 'series' ? 'series' : 'movie',
+            popularity: item.popularity || 0,
+          });
+        });
+      })
+      .catch(err => {
+        console.warn('[cinemeta] TMDB search error:', err?.message || err);
+        return [];
+      });
+
+    const cinemetaPromise = fetchWithRetry(
+      `${BASE_URL}/catalog/${type}/top/search=${encodeURIComponent(trimmed)}.json`,
+      8000
+    )
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => (Array.isArray(data?.metas) ? data.metas.map(sanitizeMetaImages) : []))
+      .catch(err => {
+        console.warn('[cinemeta] Cinemeta search error:', err?.message || err);
+        return [];
+      });
+
+    const [tmdbList, cinemetaList] = await Promise.all([tmdbPromise, cinemetaPromise]);
+
+    // Merge results: prioritize high quality TMDB items with poster and release year,
+    // deduplicating by IMDb ID or exact title & year.
+    const merged = [];
+    const seenIds = new Set();
+    const seenTitles = new Set();
+
+    (tmdbList || []).forEach(m => {
+      if (!m) return;
+      const keyId = m.imdb_id || m.id;
+      const keyTitle = `${(m.name || '').toLowerCase()}_${m.year || ''}`;
+      seenIds.add(keyId);
+      seenTitles.add(keyTitle);
+      merged.push(m);
+    });
+
+    (cinemetaList || []).forEach(m => {
+      if (!m) return;
+      const keyId = m.imdb_id || m.id;
+      const keyTitle = `${(m.name || '').toLowerCase()}_${m.year || m.releaseInfo || ''}`;
+      if (seenIds.has(keyId) || seenTitles.has(keyTitle)) return;
+      seenIds.add(keyId);
+      seenTitles.add(keyTitle);
+      merged.push(m);
+    });
+
+    return merged;
   });
   return result || [];
 };
 
 export const fetchMetaDetail = async (type = 'movie', id) => {
-  if (!id || typeof id !== 'string' || (!id.startsWith('tt') && !id.startsWith('tmdb:'))) {
+  const stringId = String(id || '').trim();
+  if (!stringId || (!stringId.startsWith('tt') && !stringId.startsWith('tmdb:') && !/^\d+$/.test(stringId))) {
     return null;
   }
-  const key = `meta:${type}:${id}`;
+  const key = `meta:${type}:${stringId}`;
   const result = await swrFetch(key, async () => {
     try {
-      const response = await fetchWithRetry(`${BASE_URL}/meta/${type}/${id}.json`);
-      const data = await response.json();
-      let meta = data.meta ? sanitizeMetaImages(data.meta) : null;
+      const isTmdb = stringId.startsWith('tmdb:') || /^\d+$/.test(stringId);
+      const tmdbNumericId = stringId.startsWith('tmdb:') ? stringId.replace('tmdb:', '') : (isTmdb ? stringId : null);
+
+      let effectiveImdbId = stringId.startsWith('tt') ? stringId : null;
+      let tmdbData = null;
+
+      if (isTmdb && tmdbNumericId) {
+        try {
+          const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
+          const tmdbRes = await fetchWithTimeout(
+            `https://api.tmdb.org/3/${tmdbEndpoint}/${tmdbNumericId}?api_key=4ef0d7355d9ffb5151e987764708ce96&append_to_response=external_ids,credits`,
+            8000
+          );
+          if (tmdbRes.ok) {
+            tmdbData = await tmdbRes.json();
+            const extImdb = tmdbData?.external_ids?.imdb_id || tmdbData?.imdb_id;
+            if (extImdb && typeof extImdb === 'string' && extImdb.startsWith('tt')) {
+              effectiveImdbId = extImdb;
+            }
+          }
+        } catch (tmdbErr) {
+          console.warn('[cinemeta] TMDB external_ids fetch failed:', tmdbErr?.message);
+        }
+      }
+
+      let meta = null;
+      if (effectiveImdbId) {
+        try {
+          const response = await fetchWithRetry(`${BASE_URL}/meta/${type}/${effectiveImdbId}.json`);
+          if (response.ok) {
+            const data = await response.json();
+            meta = data.meta ? sanitizeMetaImages(data.meta) : null;
+          }
+        } catch (_) {}
+      }
+
+      if (meta) {
+        if (effectiveImdbId) {
+          meta.imdb_id = effectiveImdbId;
+          meta.imdbId = effectiveImdbId;
+        }
+        if (tmdbNumericId) {
+          meta.tmdbId = Number(tmdbNumericId);
+          meta.tmdb_id = Number(tmdbNumericId);
+        }
+      } else if (tmdbData) {
+        // Fallback: construct full meta directly from TMDB response if Cinemeta didn't have it
+        const releaseDate = tmdbData.release_date || tmdbData.first_air_date || '';
+        const yearStr = releaseDate ? releaseDate.slice(0, 4) : '';
+        const castList = Array.isArray(tmdbData.credits?.cast)
+          ? tmdbData.credits.cast.slice(0, 8).map(c => c.name)
+          : [];
+        const genresList = Array.isArray(tmdbData.genres)
+          ? tmdbData.genres.map(g => g.name)
+          : [];
+
+        meta = sanitizeMetaImages({
+          id: effectiveImdbId || `tmdb:${tmdbNumericId}`,
+          imdb_id: effectiveImdbId || undefined,
+          imdbId: effectiveImdbId || undefined,
+          tmdbId: Number(tmdbNumericId),
+          tmdb_id: Number(tmdbNumericId),
+          name: tmdbData.title || tmdbData.name || 'Title',
+          title: tmdbData.title || tmdbData.name || 'Title',
+          type: type === 'series' ? 'series' : 'movie',
+          poster: tmdbData.poster_path ? `https://image.tmdb.org/t/p/w342${tmdbData.poster_path}` : '',
+          background: tmdbData.backdrop_path ? `https://image.tmdb.org/t/p/w780${tmdbData.backdrop_path}` : '',
+          description: tmdbData.overview || '',
+          year: yearStr,
+          releaseInfo: yearStr,
+          imdbRating: tmdbData.vote_average ? tmdbData.vote_average.toFixed(1) : undefined,
+          genres: genresList,
+          cast: castList,
+          runtime: tmdbData.runtime ? `${tmdbData.runtime} min` : undefined,
+          videos: type === 'series' && Array.isArray(tmdbData.seasons)
+            ? tmdbData.seasons
+                .filter(s => s && (s.season_number > 0 || tmdbData.seasons.length === 1))
+                .flatMap(s => {
+                  const count = s.episode_count || 0;
+                  const eps = [];
+                  for (let ep = 1; ep <= count; ep++) {
+                    eps.push({
+                      id: `${effectiveImdbId || `tmdb:${tmdbNumericId}`}:${s.season_number}:${ep}`,
+                      season: s.season_number,
+                      episode: ep,
+                      name: `Episode ${ep}`,
+                      title: `Episode ${ep}`,
+                      released: s.air_date,
+                    });
+                  }
+                  return eps;
+                })
+            : undefined,
+        });
+      }
 
       if (meta) {
         // Check if we need TMDB fallback for main show description or episode details
+        const lookupId = effectiveImdbId || id;
         const needsMainFallback = !meta.description || meta.description.includes('No description available');
         const needsEpisodeFallback = meta.videos && meta.videos.some(v => 
           !v.overview || 
@@ -332,17 +524,17 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
           v.name === 'TBA'
         );
 
-        if (needsMainFallback || needsEpisodeFallback) {
+        if ((needsMainFallback || needsEpisodeFallback) && lookupId.startsWith('tt')) {
           try {
-            const tmdbRes = await fetchWithTimeout(`https://94c8cb9f702d-tmdb-addon.baby-beamup.club/meta/${type}/${id}.json`, 6000);
-            const tmdbData = await tmdbRes.json();
-            if (tmdbData?.meta) {
+            const tmdbRes = await fetchWithTimeout(`https://94c8cb9f702d-tmdb-addon.baby-beamup.club/meta/${type}/${lookupId}.json`, 6000);
+            const tmdbDataFallback = await tmdbRes.json();
+            if (tmdbDataFallback?.meta) {
               if (needsMainFallback) {
-                meta.description = tmdbData.meta.description || meta.description;
+                meta.description = tmdbDataFallback.meta.description || meta.description;
               }
-              if (meta.videos && tmdbData.meta.videos) {
+              if (meta.videos && tmdbDataFallback.meta.videos) {
                 meta.videos.forEach(v => {
-                  const tmdbVideo = tmdbData.meta.videos.find(tv => tv.episode === v.episode && tv.season === v.season);
+                  const tmdbVideo = tmdbDataFallback.meta.videos.find(tv => tv.episode === v.episode && tv.season === v.season);
                   if (tmdbVideo) {
                     if (!v.overview || v.overview.trim() === '' || v.overview.includes('No description available')) {
                       v.overview = tmdbVideo.overview || tmdbVideo.description || v.overview;

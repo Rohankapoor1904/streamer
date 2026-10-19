@@ -1,6 +1,6 @@
 {
   "name": "adm",
-  "version": "1.2.40",
+  "version": "1.2.41",
   "main": "index.js",
   "scripts": {
     "start": "expo start --tunnel",
@@ -33,6 +33,7 @@
     "clean:cache": "rm -rf node_modules/.cache && npm start -- --reset-cache"
   },
   "dependencies": {
+    "@babel/runtime": "^7.25.0",
     "@expo-google-fonts/inter": "^0.4.2",
     "@expo/vector-icons": "^15.0.3",
     "@notifee/react-native": "^9.1.8",
@@ -52,6 +53,7 @@
     "expo-brightness": "~14.0.8",
     "expo-build-properties": "~1.0.10",
     "expo-clipboard": "~8.0.8",
+    "expo-constants": "~18.0.14",
     "expo-crypto": "~15.0.8",
     "expo-document-picker": "~14.0.8",
     "expo-file-system": "~19.0.21",

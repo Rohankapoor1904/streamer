@@ -500,6 +500,12 @@ const StreamListScreen = ({ route, navigation }) => {
   useEffect(() => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    // Reset stream/source state immediately so stale results from a
+    // previous navigation (different provider/post for the same id) never
+    // bleed through.
+    setStreams([]);
+    setSources([]);
+    setProviderStatuses({});
     void loadStreams(controller.signal);
     return () => {
       controller.abort();
@@ -509,7 +515,10 @@ const StreamListScreen = ({ route, navigation }) => {
       }
       pendingStreamBatchRef.current = [];
     };
-  }, [id, season, episode]);
+    // Include targetProvider and targetPostLink so the loader re-fires when
+    // the user picks a different source card for the same id (same movie/episode).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, season, episode, targetProvider, targetPostLink, targetAddonId]);
 
   const sortStreams = useCallback((arr) => [...arr].sort((a, b) => {
     const rankMap = (typeof QUALITY_RANK !== 'undefined' && QUALITY_RANK) || { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
@@ -569,6 +578,7 @@ const StreamListScreen = ({ route, navigation }) => {
     setLoadingStreams(true);
     setStreams([]);
     setSources([]);
+    setProviderStatuses({});
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
     const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
     (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -597,24 +607,49 @@ const StreamListScreen = ({ route, navigation }) => {
 
     try {
       let effectiveMeta = {
+        ...(typeof meta === 'object' ? meta : {}),
         name: meta?.name || meta?.title || 'Media',
         year: meta?.year || meta?.releaseInfo || '',
         imdbId: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
-        tmdbId: meta?.tmdb_id || meta?.tmdbId || '',
+        imdb_id: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || (String(id).startsWith('tmdb:') ? String(id).replace('tmdb:', '') : (/^\d+$/.test(String(id)) ? String(id) : '')),
         id,
         type: streamType,
         season,
         episode,
-        ...(typeof meta === 'object' ? meta : {}),
       };
 
-      if (!effectiveMeta?.name || effectiveMeta.name === 'Media' && id) {
+      if (!effectiveMeta?.name || effectiveMeta.name === 'Media' || !effectiveMeta.imdb_id) {
         try {
           const resolved = await fetchMetaDetail(streamType || 'movie', id);
           if (resolved?.name || resolved?.title) {
             effectiveMeta = { ...effectiveMeta, ...resolved };
           }
         } catch (_) {}
+      }
+
+      let effectiveStreamId = effectiveMeta?.imdb_id || effectiveMeta?.imdbId || (String(id).startsWith('tt') ? id : '') || id;
+
+      // Fallback: If effectiveStreamId still does not have 'tt...', resolve via TMDB external_ids
+      if (!String(effectiveStreamId).startsWith('tt')) {
+        const rawId = String(id || effectiveMeta?.tmdbId || '');
+        const numericId = effectiveMeta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
+        if (numericId) {
+          try {
+            const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
+            const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=4ef0d7355d9ffb5151e987764708ce96`, {
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.imdb_id && typeof data.imdb_id === 'string' && data.imdb_id.startsWith('tt')) {
+                effectiveStreamId = data.imdb_id;
+                effectiveMeta.imdb_id = data.imdb_id;
+                effectiveMeta.imdbId = data.imdb_id;
+              }
+            }
+          } catch (_) {}
+        }
       }
 
       // PHASE 1A: Priority stream resolution if user specifically arrived with a selected provider or addon
@@ -644,7 +679,7 @@ const StreamListScreen = ({ route, navigation }) => {
           priorityStreamPromise = fetchStreamsFromAddon(
             foundAddon,
             streamType,
-            id,
+            effectiveStreamId,
             season,
             episode,
             signal
@@ -659,6 +694,29 @@ const StreamListScreen = ({ route, navigation }) => {
             return [];
           });
         }
+      } else {
+        // Auto-query all stream-capable addons (Torrentio, etc.) so streams load immediately
+        const streamAddons = effectiveAddons.filter(a => isStreamCapableAddon(a.resources));
+        priorityStreamPromise = Promise.allSettled(
+          streamAddons.map(addon =>
+            fetchStreamsFromAddon(
+              addon,
+              streamType,
+              effectiveStreamId,
+              season,
+              episode,
+              signal
+            ).then(fetched => {
+              if (Array.isArray(fetched) && fetched.length > 0) {
+                queueStreams(fetched, signal);
+              }
+              return fetched;
+            }).catch(err => {
+              console.warn('[StreamListScreen] Addon auto-stream fetch error:', addon.name, err?.message);
+              return [];
+            })
+          )
+        );
       }
 
       // PHASE 1B: Site scraper fast discovery (getSearchPosts only, on-demand without auto-extracting streams)
@@ -710,11 +768,31 @@ const StreamListScreen = ({ route, navigation }) => {
     if (loadingSourceIds.has(source.providerValue)) return;
     setLoadingSourceIds(prev => new Set(prev).add(source.providerValue));
     try {
+      let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '') || id;
+      if (!String(effectiveStreamId).startsWith('tt')) {
+        const rawId = String(id || meta?.tmdbId || '');
+        const numericId = meta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
+        if (numericId) {
+          try {
+            const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
+            const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=4ef0d7355d9ffb5151e987764708ce96`, {
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.imdb_id && typeof data.imdb_id === 'string' && data.imdb_id.startsWith('tt')) {
+                effectiveStreamId = data.imdb_id;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
       if (source.isAddon) {
         const fetchedStreams = await fetchStreamsFromAddon(
           source.addon,
           streamType,
-          id,
+          effectiveStreamId,
           season,
           episode,
           null
@@ -732,11 +810,16 @@ const StreamListScreen = ({ route, navigation }) => {
         return;
       }
 
+      // Start from raw meta as the base layer, then override with explicitly
+      // resolved/normalized fields — so we always pass the correct IDs even
+      // when raw meta uses snake_case (imdb_id) vs camelCase (imdbId).
       let effectiveMeta = {
+        ...(typeof meta === 'object' ? meta : {}),
         name: meta?.name || meta?.title || 'Media',
         year: meta?.year || meta?.releaseInfo || '',
         imdbId: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
-        tmdbId: meta?.tmdb_id || meta?.tmdbId || '',
+        imdb_id: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || (String(id).startsWith('tmdb:') ? String(id).replace('tmdb:', '') : (/^\d+$/.test(String(id)) ? String(id) : '')),
         id,
         type: streamType,
         season,
@@ -744,8 +827,8 @@ const StreamListScreen = ({ route, navigation }) => {
         targetProvider: source.providerValue,
         targetPostLink: source.postLink,
         targetPostTitle: source.postTitle,
-        ...(typeof meta === 'object' ? meta : {}),
       };
+
 
       const fetchedStreams = await extensionManager.getStreamForProvider(
         source.providerValue,
