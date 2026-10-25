@@ -7,6 +7,8 @@ import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
+import { settingsLanguageToCode, languageLabels } from '../utils/languages';
+import LanguagePill from './LanguagePill';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
@@ -135,7 +137,12 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
       : `${stream.seeders}`
     : null;
 
+  const numSeeds = Number(stream.seeders || 0);
+  const isHighSeeds = numSeeds >= 50;
+  const isMediumSeeds = numSeeds >= 10 && numSeeds < 50;
+
   const handlePress = useCallback(() => {
+    try { Vibration.vibrate(12); } catch (_) {}
     onPlay(stream);
   }, [onPlay, stream]);
 
@@ -156,8 +163,25 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
         </View>
         <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>{stream.name || stream.addonName}</Text>
         {stream.quality && stream.quality !== 'Unknown' && (
-          <View style={[localStyles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '55' } : { backgroundColor: theme.colors.chipNeutral }]}>
-            <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>{stream.quality}</Text>
+          <View style={[
+            localStyles.qualityBadge,
+            stream.quality === '4K' || stream.quality === '2160p'
+              ? { backgroundColor: 'rgba(167, 139, 250, 0.22)', borderColor: 'rgba(167, 139, 250, 0.65)', borderWidth: 1.2, flexDirection: 'row', alignItems: 'center' }
+              : qColor
+                ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
+                : { backgroundColor: theme.colors.chipNeutral }
+          ]}>
+            {(stream.quality === '4K' || stream.quality === '2160p') && (
+              <Ionicons name="sparkles" size={9} color="#A78BFA" style={{ marginRight: 3 }} />
+            )}
+            <Text style={[
+              localStyles.qualityText,
+              (stream.quality === '4K' || stream.quality === '2160p')
+                ? { color: '#A78BFA', fontWeight: '900', letterSpacing: 0.4 }
+                : qColor ? { color: qColor } : { color: theme.colors.textSecondary }
+            ]}>
+              {stream.quality}
+            </Text>
           </View>
         )}
         {stream.debridTag && (
@@ -166,9 +190,9 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
           </View>
         )}
         {isCachedDebrid && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.18)', borderColor: '#10B981', borderWidth: 1 }]}>
-            <Ionicons name="flash" size={9} color="#10B981" />
-            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '800' }]}>Cached</Text>
+          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.22)', borderColor: '#10B981', borderWidth: 1.2 }]}>
+            <Ionicons name="flash" size={10} color="#10B981" />
+            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '900', letterSpacing: 0.3 }]}>CACHED</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
@@ -199,25 +223,60 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
           </View>
         ) : null}
         {seederLabel && (
-          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="people-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[localStyles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel} seeds</Text>
+          <View style={[
+            localStyles.metaPill,
+            isHighSeeds
+              ? { backgroundColor: 'rgba(16, 185, 129, 0.16)', borderColor: 'rgba(16, 185, 129, 0.38)', borderWidth: 1 }
+              : isMediumSeeds
+                ? { backgroundColor: 'rgba(56, 189, 248, 0.14)', borderColor: 'rgba(56, 189, 248, 0.35)', borderWidth: 1 }
+                : { backgroundColor: theme.colors.inputBackground }
+          ]}>
+            <Ionicons
+              name={isHighSeeds ? "flame" : isMediumSeeds ? "people" : "people-outline"}
+              size={11}
+              color={isHighSeeds ? "#10B981" : isMediumSeeds ? "#38BDF8" : theme.colors.textSecondary}
+            />
+            <Text style={[
+              localStyles.metaPillText,
+              {
+                color: isHighSeeds ? "#10B981" : isMediumSeeds ? "#38BDF8" : theme.colors.textSecondary,
+                fontWeight: isHighSeeds ? '800' : '700',
+              }
+            ]}>
+              {seederLabel} seeds
+            </Text>
           </View>
         )}
-        {stream.languages && stream.languages.length > 0 && (
-          <View style={{ flexDirection: 'row', gap: 4 }}>
-            {stream.languages.slice(0, 3).map((flag, idx) => (
-              <View key={`flag-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
-              </View>
-            ))}
-          </View>
-        )}
-        {specs.map((spec, idx) => (
-          <View key={`stream-spec-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
-          </View>
-        ))}
+        <LanguagePill languages={stream.languages} theme={theme} />
+        {specs.map((spec, idx) => {
+          const isHdrOrDv = spec === 'DV' || spec === 'HDR';
+          const isAtmos = spec === 'Atmos';
+          return (
+            <View
+              key={`stream-spec-${idx}`}
+              style={[
+                localStyles.metaPill,
+                isHdrOrDv
+                  ? { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.4)', borderWidth: 1 }
+                  : isAtmos
+                    ? { backgroundColor: 'rgba(167, 139, 250, 0.16)', borderColor: 'rgba(167, 139, 250, 0.4)', borderWidth: 1 }
+                    : { backgroundColor: theme.colors.inputBackground },
+                { marginRight: 0 }
+              ]}
+            >
+              <Text
+                style={{
+                  fontSize: 10,
+                  fontWeight: '800',
+                  color: isHdrOrDv ? '#F59E0B' : isAtmos ? '#A78BFA' : theme.colors.textSecondary,
+                  letterSpacing: 0.2,
+                }}
+              >
+                {spec}
+              </Text>
+            </View>
+          );
+        })}
         {stream.addonName && (
           <View style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
             <Ionicons name="extension-puzzle-outline" size={11} color={theme.colors.textSecondary} />
@@ -297,15 +356,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
             <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{source.size}</Text>
           </View>
         ) : null}
-        {Array.isArray(source.languages) && source.languages.length > 0 && (
-          <View style={{ flexDirection: 'row', gap: 4 }}>
-            {source.languages.slice(0, 3).map((flag, idx) => (
-              <View key={`srcflag-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
-              </View>
-            ))}
-          </View>
-        )}
+        <LanguagePill languages={source.languages} theme={theme} />
         {specs.map((spec, idx) => (
           <View key={`spec-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
             <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
@@ -450,6 +501,7 @@ const InlineStreamList = ({
               <Text style={[localStyles.modalValue, { color: theme.colors.text }]}>{stream.addonName || 'Unknown'}</Text>
               <Text style={[localStyles.modalValue, { color: theme.colors.text }]} selectable={true}>{stream.title || stream.name || 'Untitled'}</Text>
               {stream.size && (<><Text style={[localStyles.modalLabel, { color: theme.colors.textSecondary }]}>Size</Text><Text style={[localStyles.modalValue, { color: theme.colors.text }]}>{stream.size}</Text></>)}
+              {Array.isArray(stream.languages) && stream.languages.length > 0 && (<><Text style={[localStyles.modalLabel, { color: theme.colors.textSecondary }]}>Languages</Text><Text style={[localStyles.modalValue, { color: theme.colors.text }]}>{languageLabels(stream.languages).join(', ')}</Text></>)}
               {stream.infoHash && (<><Text style={[localStyles.modalLabel, { color: theme.colors.textSecondary }]}>Info Hash</Text><Text style={[localStyles.modalValue, { color: theme.colors.text }]} selectable>{stream.infoHash}</Text></>)}
             </ScrollView>
             <View style={localStyles.modalActions}>
@@ -480,19 +532,6 @@ const InlineStreamList = ({
   const sortedStreams = React.useMemo(() => {
     const rankMap = (typeof QUALITY_RANK !== 'undefined' && QUALITY_RANK) || { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
     const LOOPBACK_RE = /^(127\.0\.0\.1|localhost|::1)/i;
-    const LANGUAGE_FLAGS = {
-      English: 'EN',
-      Spanish: 'ES',
-      French: 'FR',
-      German: 'DE',
-      Italian: 'IT',
-      Portuguese: 'PT',
-      Russian: 'RU',
-      Hindi: 'HI',
-      Japanese: 'JA',
-      Korean: 'KO',
-      Chinese: 'ZH',
-    };
 
     const mapped = [...streams].map(s => {
       let hostname = '';
@@ -511,10 +550,12 @@ const InlineStreamList = ({
     });
 
     return mapped.sort((a, b) => {
-      const prefLang = settings?.audioLanguage && settings.audioLanguage !== 'None' ? LANGUAGE_FLAGS[settings.audioLanguage] : null;
+      const prefLang = settingsLanguageToCode(settings?.audioLanguage);
       if (prefLang) {
-        const hasA = a.languages && (a.languages.includes(prefLang) || a.languages.includes('MULTI'));
-        const hasB = b.languages && (b.languages.includes(prefLang) || b.languages.includes('MULTI'));
+        const matches = (s) => Array.isArray(s?.languages)
+          && (s.languages.includes(prefLang) || s.languages.includes('MULTI') || s.languages.includes('DUAL'));
+        const hasA = matches(a);
+        const hasB = matches(b);
         if (hasA && !hasB) return -1;
         if (!hasA && hasB) return 1;
       }

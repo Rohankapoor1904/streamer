@@ -1495,3 +1495,231 @@ npm run type-check  # Run compiler diagnostics check
   * **VERIFICATION**:
     - All 36 Jest test suites (373 tests) passed with 0 failures, including new regression tests in `__tests__/unit/extensionTitleMatching.test.js`.
 
+
+- **v1.2.42 — Curated Default Addons, Stream Auto-Resolution & Alt-Post Retry, Language Labels & Global UI Smoothness (Session 72 - 2026-10-25)**:
+  * **USER DIRECTIVE**:
+    - "app ui polish karo", "add more smothness in app"
+    - "remove default addons, now when user install the app some default addon are preset make it to manual media fussion, commet, peerflix, easynews"
+    - "kisi search k liye kaafi providers show karta h but jab streams load karte h tab error ata not streams available"
+    - "streams se nahi pata chalta ki ye kis language m h"
+    - "references vega-app se lena (local vega-app is outdated)" — verified against upstream `vega-org/vega-app` (shallow-cloned to /tmp/vega-ref; ADM already mirrors its Phase1/Phase2 sandbox architecture, ProviderSandboxHost & WafWebViewDialog).
+  * **CHANGES**:
+    1. **Curated Default Addon Presets (`src/utils/addons.js`, `src/context/DownloadContext.js`)**:
+       - `DEFAULT_ADDONS` trimmed from 11 preset manifests to exactly 4: **MediaFusion, Comet, Peerflix, EasyNews**.
+       - Added `LEGACY_DEFAULT_ADDONS` export + a one-time AsyncStorage-gated migration (`@adm_addon_presets_v2_migrated`) in `DownloadContext.loadData()` that strips old preset URLs from existing installs while preserving addons the user added themselves; the missing-defaults refetch then installs the new 4 presets.
+    2. **Stream Auto-Resolution & "No Streams Found" Fix (`src/utils/ExtensionManager.js`)**:
+       - `getProviderPosts` gained an `autoExtractLimit` (7th) param: when an `onStreamFound` callback is passed, the first N (screens use 3) matched providers resolve streams automatically and progressively — playable streams appear without tapping source cards, while the rest remain tap-to-load as a bandwidth guard (sandbox rate-limiter headroom preserved).
+       - Phase 1 now attaches `altPostLinks` (up to 2 next-best matched posts) to every source card; `getStreamForProvider` was refactored into an orchestrator + `_resolveStreamsForPost` helper that retries the full meta→episodes→stream ladder across candidate posts when the primary post page is dead/renamed/WAF-blocked. This eliminates the empty-result "No Streams Found" dead end for site scrapers.
+       - `parsePostTitleDetails` languages switched from emoji flags to shared detector codes.
+    3. **Language Detection & Display (`src/utils/languages.js` new, `src/utils/addons.js`)**:
+       - New shared module: 24-language word-boundary detector (`detectLanguages`), display labels (`languageLabels`), settings-language→code mapper (`settingsLanguageToCode`). Fixes the old `extractLanguages` regex bug where `/eng?/` matched any "en" substring (e.g. "Scene").
+       - Addon stream mapper now scans `title + description + name` (MediaFusion/Comet put language metadata in `description`).
+       - Stream cards, source cards and both Stream-Details long-press modals render readable chips ("English • Hindi", "Multi Audio", "Dual Audio") via the new `LanguagePill` component instead of cryptic 2-letter codes; PlayerScreen's Available-Streams switcher shows language labels too; preferred-audio sorting now understands DUAL + native-script titles.
+    4. **UI Polish & Smoothness (`src/components/AnimatedCard.js`, `src/navigation/AppNavigator.js`, `src/screens/StreamListScreen.js`)**:
+       - `AnimatedCard` gained a subtle 220ms entrance fade + 10px rise (native-driven, TV-safe, opt-out via `animateEntrance`) applied app-wide to remove the harsh card "pop".
+       - Native-stack transitions set to a snappier `animationDuration: 280`; DevTorrent pushes with `slide_from_right`.
+       - StreamList header chip now reads "X streams • Y sources" instead of a conflated total.
+       - Failed source-card taps no longer throw blocking Alerts — the card flips to an inline red "No streams — tap to retry" state and tap re-runs extraction (with alt posts).
+       - MovieDetailsScreen inline stream list now fills with auto-resolved provider streams (deduped) instead of staying permanently empty.
+  * **FILES CHANGED**: `src/utils/languages.js` (new), `src/components/LanguagePill.js` (new), `src/utils/addons.js`, `src/utils/ExtensionManager.js`, `src/context/DownloadContext.js`, `src/screens/StreamListScreen.js`, `src/screens/MovieDetailsScreen.js`, `src/screens/PlayerScreen.js`, `src/components/InlineStreamList.js`, `src/components/AnimatedCard.js`, `src/navigation/AppNavigator.js`, `package.json` + `app.json` (v1.2.42).
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 errors.
+    - `npm test`: 36 suites, 373 tests passed.
+    - `eslint` on all touched files: 0 errors (remaining warnings pre-existing `no-console`/`no-void`).
+    - Language detector sanity-tested against real release names (Hindi/Dual-Audio/MULTI/ESub/Telugu/🇯🇵 flags; "Multiverse" correctly NOT matched).
+  * **TELEGRAM POST (ready to paste after release build)**:
+    ```
+    📢 ADM / Streamer — Version v1.2.42 Update
+
+    ✨ What's New
+    • 🧩 Curated default addons — fresh installs now come with exactly MediaFusion, Comet, Peerflix & EasyNews (old presets auto-cleaned on update)
+    • ⚡ Streams now start loading automatically from the top matched providers — no more tapping cards one by one
+    • 🔁 Dead provider page? Streams auto-retry on the next best matched post — far fewer "No Streams Found" errors
+    • 🗣️ Every stream card now shows its languages in plain text (English • Hindi • Multi Audio…) — detected from titles, descriptions & flags
+    • 🎬 Smoother feel: soft card entrance animations, snappier screen transitions, inline "tap to retry" instead of popup alerts
+
+    📦 APK: app-universal-release.apk (+ arm64-v8a / armeabi-v7a)
+    ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
+    ```
+
+- **v1.2.43 — Fully Manual Addons (Zero Presets), Recommended One-Tap Installs & Preset Scraper Providers Only (Session 73 - 2026-10-25)**:
+  * **USER DIRECTIVE**:
+    - "jitne provider (scrapers) h unhe preset rakho and baki sabhi addons ko manual pr, age user chahe toh apne ap kar lega"
+  * **CHANGES**:
+    1. **Zero Auto-Installed Addons (`src/utils/addons.js`, `src/context/DownloadContext.js`)**:
+       - `DEFAULT_ADDONS` is now empty — no Stremio manifest addon is auto-installed on fresh installs or upgrades. Out-of-the-box sources = in-app "Streamer" aggregator + preset scraper providers (provider system untouched, as directed).
+       - New one-time migration (`@adm_addon_presets_v3_manual_addons`) strips ALL previously-preset manifest addons (the legacy 11 + the short-lived v1.2.42 curated four) from existing installs; user-added addons (URLs outside the legacy list) are preserved.
+       - `installDefaultAddons()` now installs nothing (inbuilt only); startup background manifest fetch no longer re-installs missing defaults (it only refreshes legacy stored manifests missing the `resources` field); `refreshAddons()` no longer re-adds presets and returns the count of refreshed user addons.
+    2. **Recommended Addons Section (`src/screens/AddonsScreen.js`)**:
+       - New `RECOMMENDED_ADDONS` export (MediaFusion, Comet, Peerflix, EasyNews with descriptions) + a "Recommended Addons" card group above the custom-manifest installer: one-tap Install buttons (spinner while fetching), "Added" state when installed, offline-partial handling — nothing installs without an explicit tap.
+  * **FILES CHANGED**: `src/utils/addons.js`, `src/context/DownloadContext.js`, `src/screens/AddonsScreen.js`, `package.json` + `app.json` + `android/app/build.gradle` (v1.2.43 / versionCode 1243).
+  * **VERIFICATION**: `npm run type-check` 0 errors • `npm test` 36 suites / 373 tests passed • eslint on touched files 0 errors.
+
+- **v1.2.44 — Player Fixes: Torrent Stream Switching, Auto-Next Episode Countdown & Gateway Session Cleanup (Session 74 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "kya tumhe app k player m koi issue dikh raha h?" → review findings; "ye sabhi issues fix karo".
+  * **FIXES (all in `src/screens/PlayerScreen.js`)**:
+    1. **Streams Modal: Torrent Streams Were Silent No-Ops** — `handleSwitchStream` only read `newStream.url || newStream.link`; torrent entries have `url: null` (infoHash only), so tapping them in "Available Streams & Servers" did nothing. Now it builds the embedded gateway URL from `infoHash + fileIdx + trackers` via `buildGatewayTorrentUrl` (same ladder as stream-list play and `refreshCurrentStream`).
+    2. **Auto-Next Episode on Natural End** — `onEnd` previously just stopped playback (black paused screen unless the user caught the late "Next Ep" floating button). New `onVlcEnd`: removes the finished episode from Continue Watching (no more lingering ~95% entries) and, for series, starts an 8-second auto-next countdown banner (Cancel button + auto-cancels on play/pause toggle, timeline drag, or any mid-video progress tick — i.e. the user seeked back to rewatch). Countdown then triggers `handlePlayNextEpisode`.
+    3. **Stale Torrent Session on Stream Switch** — `handleSwitchStream` never called `destroyGatewaySession`, so switching away from a torrent left the background Node.js WebTorrent session pulling data until the 10-minute inactivity timer. Now the old session is destroyed on every switch, and playback continues at the current position on the new source (`route.params.startTime` carry-over).
+  * **VERIFICATION**: `npm run type-check` 0 errors • `npm test` 36 suites / 373 tests passed • eslint PlayerScreen 0 errors (117 pre-existing warnings) • babel parse OK.
+  * **FILES CHANGED**: `src/screens/PlayerScreen.js`, `package.json` + `app.json` + `android/app/build.gradle` (v1.2.44 / versionCode 1244).
+
+- **v1.2.45 — Player Interface Modernization: Icon-First Dock, Accent-Glow Transport, Cinematic Error Card & Live Torrent Telemetry (Session 75 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "player kaafi basic feel ho raha, player ko refactor karo... interface ko better, modern, attractive".
+  * **UI REDESIGN (all in `src/screens/PlayerScreen.js`, zero playback-logic changes)**:
+    1. **Icon-First Bottom Dock** — the old all-text flat pills (BottomMenuRow) are replaced by a `DockButton` component: 46px glass circles (border + translucent fill) with a 21px icon and a 10px label underneath (Vega/MX style). Active actions tint to the user's accent color; Mute turns red when muted; Trim/External get their own rose/sky tints; truncated track labels ("Subs", "Audio") keep the dock uncluttered. All original handlers preserved 1:1.
+    2. **Accent-Glow Hero Transport** — the center play/pause button now tints its glass circle and glow ring with the app accent (inline style from `accentColor`); rewind/forward circles enlarged to 56px with deeper glass + shadows.
+    3. **Modern Error Card** — red-tinted icon circle, 19px title, muted description, one full-width accent primary button + ghost secondary buttons (bordered translucent) replacing the stack of four loud colored pills. (Guard screens keep the legacy `retryButton` style.)
+    4. **Live Torrent Telemetry on the Cinematic Loader** — when the gateway reports stats, the loading screen shows three glass chips under the title-fill animation: download speed (`formatTransferSpeed` helper), peer count, and downloaded %. Makes the wait feel informed instead of stuck.
+    5. **Polish Pass** — timeline track thickened to 4px (6px while scrubbing) with an accent-ringed glowing thumb by default; volume/brightness HUD capsule got rounder glass (22px radius, 34px icon circle, larger padding); modal shells bumped to 26px radius with neutral hairline borders; track rows restyled as subtle cards; top-bar buttons are now uniform 40px glass circles.
+  * **VERIFICATION**: babel parse OK • eslint 0 errors (111 pre-existing inline-style warnings) • `npm run type-check` 0 errors • `npm test` 36 suites / 373 tests passed.
+  * **FILES CHANGED**: `src/screens/PlayerScreen.js`, `package.json` + `app.json` + `android/app/build.gradle` (v1.2.45 / versionCode 1245). NOTE: v1.2.44 (player functional fixes: torrent stream switching, auto-next countdown, gateway session cleanup) was never built/published — it ships together with this release.
+
+- **v1.2.46 — Player UI Refactor Reverted (User Feedback), Functional Fixes Retained (Session 76 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "tumne pahle se jada kharab kar diya h ui ko revert back karo".
+  * **REVERTED (v1.2.45 UI modernization, `src/screens/PlayerScreen.js` only)**: icon-first DockButton bottom dock → back to the original text-pill `BottomMenuRow` (with `subtitleLabel`); accent-glow center play button → original `centerBtnPrimary`; cinematic error card (errorIconWrap/errorPrimaryBtn/errorGhostBtn) → original compact card with retryButton pills; loader torrent telemetry chips + `formatTransferSpeed` helper removed; all style values restored (progressTrack 3px + plain white dot, indicator HUD 999-radius 30px icon, modalCard 22px violet border, trackButton, centerBtnSecondary 52px, headerBtn pill).
+  * **RETAINED (v1.2.44 functional fixes)**: torrent stream switching in the player's server list (gateway URL from infoHash + position carry-over + `destroyGatewaySession` on switch), auto-next episode 8s countdown (banner + cancel hooks + Continue Watching cleanup), because these are bug fixes, not visual changes.
+  * **VERIFICATION**: grep 0 refactor traces • babel parse OK • eslint 0 errors • `npm run type-check` 0 errors • `npm test` 36 suites / 373 tests passed.
+  * **FILES CHANGED**: `src/screens/PlayerScreen.js`, `package.json` + `app.json` + `android/app/build.gradle` (v1.2.46 / versionCode 1246). NOTE: published v1.2.45 still carries the rejected UI — v1.2.46 supersedes it once built & released.
+
+- **v1.2.47 — Player Modernization & Ergonomic Refactoring (Session 77 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "app player ko refactor karo , plyaer ko kaafi basic feeel ho raha h , sabhi skills use karo and ek attractive player banao".
+  * **DESIGN INVARIANTS & LESSONS FROM REVERT**:
+    - Avoid tall vertical button docks in landscape mobile that consume screen height and cover the video. Keep the low-profile horizontal pill layout, but give it world-class frosted glass styling, tactile feedback, and visual indicators.
+    - Preserve the pure cinematic Stremio title wipe during initial load without messy telemetry clutter.
+  * **CHANGES (all in `src/screens/PlayerScreen.js` & documented in `docs/features/PLAYER_REDESIGN.md`)**:
+    1. **Dynamic Cumulative Double-Tap Seek (YouTube/Netflix style)**:
+       - Tracks rapid chained taps (`doubleTapAmountRef.current += SEEK_STEP_S` within `DOUBLE_TAP_WINDOW_MS`), dynamically displaying `±10s`, `±20s`, `±30s`...
+       - Upgraded ripple into a 120x120 frosted glass curved pill with multi-arrow chevron icons, tabular bold seconds, and uppercase "Rewind" / "Forward" sublabels. Auto-resets on animation completion.
+    2. **Live Clock HUD & Symmetrical Top Bar**:
+       - Added live `clockTime` state (updates every 10s) with a sleek frosted glass `clockPill` capsule in the top-right header, letting users check real time in full-screen landscape without pulling down the status bar.
+       - Standardized all top-bar buttons (Back, Episodes, Lock, Orientation) into uniform 38x38 circular frosted glass buttons.
+       - Polished metadata badges for `S1 • E3`, active resolution (`4K` / `1080p` with accent tint), `CC` subtitle tag, and aspect ratio.
+    3. **Center Transport Controls with Halo Glow**:
+       - Upgraded Hero Play/Pause button to 76x76 dual-layer glass circle with theme accent-tinted glowing halo shadow (`shadowColor: accentColor`, `shadowRadius: 14`) and optical centering.
+       - Upgraded 10s Rewind and 10s Fast-Forward buttons to 54x54 frosted glass circles with balanced 36px margins for natural thumb reach.
+    4. **High-Precision Timeline & Double-Ring Scrubber**:
+       - 4px base track expanding smoothly to 6px during drag scrubbing.
+       - 14px dual-ring scrubber thumb (white core + translucent outer ring), expanding to 18px with accent glow ring during drag.
+       - Floating time preview tooltip above the scrubber thumb during drag with tabular figures (`12:45 / 45:00`).
+       - Tabular figures on both left and right time labels, with interactive tap toggle for remaining time.
+    5. **Frosted Bottom Quick Action Bar with Active Indicator Dots**:
+       - Retained low-profile horizontal pill scroll layout (never overlaps video height in landscape).
+       - Added dynamic 5px illuminated active indicator dot (`renderActiveDot`) next to active settings (Subtitles ON, Speed != 1x, Quality != Auto, Streams > 1, Files > 1).
+       - Mute button turns red (`rgba(239, 68, 68, 0.18)` + red border + red active dot).
+       - Trim clip features rose tint (`#f43f5e`), External player features sky blue tint (`#38bdf8`).
+  * **VERIFICATION**:
+    - Babel AST compile: **PASS** (`BABEL_PARSE_SUCCESS`).
+    - ESLint: **PASS** (0 errors, 120 pre-existing inline-styles warnings).
+    - TypeScript Type Check: **PASS** (`npm run type-check` exited with code 0).
+    - Unit Tests: **PASS** (`npm test` 36/36 suites passed, 373/373 tests passed).
+  * **FILES CHANGED**: `src/screens/PlayerScreen.js`, `docs/features/PLAYER_REDESIGN.md`, `package.json`, `app.json`, `android/app/build.gradle` (v1.2.47 / versionCode 1247).
+  * **TELEGRAM POST**:
+    ```
+    📢 ADM / Streamer — Version v1.2.47 Update
+
+    🎬 Modern & Attractive Video Player
+    • ⏱️ Live Clock HUD — check current time right inside full-screen landscape without exiting or pulling down notifications
+    • ⏩ YouTube/Netflix Style Double-Tap Seek — chained double-taps now dynamically accumulate (+10s, +20s, +30s...) with sleek multi-chevron ripple badges
+    • 🔘 Illuminated Hero Controls — Play/Pause button now features an accent-glow halo with perfectly balanced replay/forward controls
+    • 🎚️ Precision Timeline Scrubber — dual-ring glowing scrubber thumb with floating preview time tooltip and tabular font
+    • 💡 Active Feature Indicators — bottom menu pills now show glowing dots for active subtitles, custom speed, and server lists
+    • 📱 Landscape Mobile Ergonomics — ultra-clean, frosted glass layout optimized for one-hand thumb reach
+
+    📦 APK: app-universal-release.apk (+ arm64-v8a / armeabi-v7a)
+    ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
+    ```
+
+- **v1.2.48 — Modern Video Player Evolution & Power-User Features (Session 78 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "web pr research bew styles find karo and new fetures jo players m hote h and add it in player ....".
+  * **WEB RESEARCH & INSPIRATION (Infuse, MX Player, VLC, Apple TV, YouTube, Netflix)**:
+    - Researched leading player UX/UI patterns: dual-edge vertical volume/brightness sliders (MX Player), real-time "Ends At [Time]" calculation (Apple TV / Infuse), quick confirmation toasts, native frame snapshots (VLC), sleep timers with countdown badges, and anamorphic 2.35:1 cinema aspect ratio.
+  * **NEW FEATURES & STYLES (all in `src/screens/PlayerScreen.js` & documented in `docs/features/PLAYER_MODERNIZATION_V2.md`)**:
+    1. **Dual-Edge Vertical Gesture HUDs (MX Player / Infuse style)**:
+       - Swiping left edge displays a vertical brightness slider right under the left thumb with moon/sun icon and vertical level meter (bottom-to-top fill).
+       - Swiping right edge displays a vertical volume slider right under the right thumb with volume/mute icon and vertical meter. Red accent when 0%/muted.
+       - Center floating capsule reserved for horizontal seek gesture.
+    2. **Auto-Sleep Timer (Off, 15m, 30m, 45m, 60m, 90m, End of Video)**:
+       - Configurable via bottom pill bar or More Options sheet.
+       - Glowing countdown badge in header (`15m`, `End of Video`).
+       - Auto-pauses playback when timer expires or video naturally finishes (`onVlcEnd`).
+    3. **Intelligent "Ends At [Time]" HUD (Apple TV / Infuse style)**:
+       - Calculates exact completion wall-clock time in real-time, accounting for current playback speed: `Ends 2:45 PM`.
+       - Interactive top bar clock pill: tap to cycle modes (Full `1:15 PM • Ends 2:45 PM`, Clock Only `1:15 PM`, Ends Only `Ends 2:45 PM`).
+    4. **Expanded Aspect Ratio Modes & Quick Toast**:
+       - Fit, Fill (Zoom), Stretch (16:9), and Cinema (2.35:1 Anamorphic).
+       - Tapping Aspect Ratio announces active mode via modern floating toast (`Aspect: Fill (Zoom)`).
+       - Glowing indicator dot when in any non-contain mode.
+    5. **Native Frame Snapshot (VLC Native Engine Capture)**:
+       - Captures uncompressed frame directly from VLC hardware decoder via `vlcPlayerRef.current.snapshot(targetPath)` without HUD overlays.
+       - Realistic camera shutter flash animation and confirmation toast.
+    6. **Single Video Repeat Mode (A-B Looping)**:
+       - Toggle repeat mode from bottom pill bar or More Options sheet.
+       - Automatically rewinds and replays current stream on `onVlcEnd` with replaying toast.
+    7. **Modern Floating Quick Toast**:
+       - Non-intrusive spring-animated frosted glass pill for instant tactile feedback on quick actions.
+  * **VERIFICATION**:
+    - Babel AST compile: **PASS** (`BABEL_PARSE_SUCCESS`).
+    - TypeScript Type Check: **PASS** (`npm run type-check` exited with code 0).
+    - Unit Tests: **PASS** (`npm test` 36/36 suites passed, 373/373 tests passed in 7.546 s).
+  * **FILES CHANGED**: `src/screens/PlayerScreen.js`, `docs/features/PLAYER_MODERNIZATION_V2.md`, `package.json`, `app.json`, `android/app/build.gradle` (v1.2.48 / versionCode 1248).
+  * **TELEGRAM POST**:
+    ```
+    📢 ADM / Streamer — Version v1.2.48 Update
+
+    ✨ Power-User Features & Modern Video Player
+    • 🌓 Dual-Edge Gesture HUDs — MX Player style vertical brightness slider on the left screen edge and vertical volume slider on the right edge under your thumbs!
+    • ⏱️ Intelligent "Ends At" Time — Apple TV/Infuse style real-time calculation showing exact finish time (e.g. 1:15 PM • Ends 2:45 PM) adjusted for playback speed! Tap to cycle clock modes!
+    • 🌙 Sleep Timer — set timer for 15m, 30m, 45m, 60m, 90m, or End of Video with countdown badge in top header!
+    • 📷 Native Frame Snapshot — VLC hardware decoder snapshot with camera flash animation to save watermark-free frames!
+    • 🔁 Single Video Repeat Mode — seamless loop toggle for music, guides, or clips!
+    • ⛶ 2.35:1 Cinema Aspect Ratio — expanded aspect ratio options with instant floating toast feedback!
+
+    📦 APK: app-universal-release.apk (+ arm64-v8a / armeabi-v7a)
+    ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
+    ```
+
+- **v1.2.49 — Kinetic 10s Seek, Curved Acoustic Double-Tap Waves & Stream Card Polish (Session 79 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "10 sec forward and backward ko enhance karo and app ander other places find karo jaha tumhe lagta enhacnement ki need h ......".
+  * **ENHANCEMENTS IMPLEMENTED**:
+    1. **Kinetic 10-Second Center Transport Buttons**:
+       - Replaced flat buttons with animated spring bounce (`scale: 0.82 -> 1.0` with friction 4 / tension 160) and tactile micro-tilt rotation (`-24deg` on Rewind, `+24deg` on Forward).
+       - Mechanical haptic pulse on press (`Vibration.vibrate(15)`).
+       - Elevated icon size (32px) and glowing accent border (`${accentColor}33`).
+    2. **Curved Acoustic Double-Tap Seek Wave (YouTube / Netflix Style)**:
+       - Full-screen height curved arc backdrops (`borderTopRightRadius: 120, borderBottomRightRadius: 120`) pinned to left and right screen edges with frosted dark violet glow (`rgba(12, 14, 26, 0.82)`).
+       - Sequential 3-chevron cascading light wave (`chevron1 -> chevron2 -> chevron3`) using `Animated.stagger(55, [...])` for authentic forward/rewind motion.
+       - Spring scale punch bounce on accumulated delta seconds badge (`scale: 1.35 -> 1.0`).
+       - Tactile haptic pulse on every registered double tap (`Vibration.vibrate(16)`).
+    3. **App-Wide Stream Card & Swarm Health Polish (`InlineStreamList.js` & `StreamListScreen.js`)**:
+       - **Seeder Health Tiers**: 50+ seeds shows glowing emerald flame pill (`🔥 150 seeds`); 10-49 seeds shows cyan swarm pill (`⚡ 24 seeds`); <10 seeds shows neutral pill.
+       - **Luminous 4K Sparkles Badge**: High-fidelity 4K/2160p streams highlighted with gold/violet aura and sparkles icon (`✨ 4K`).
+       - **Instant Cached Debrid Indicator**: High-contrast Emerald `⚡ CACHED` badge for instant cloud streaming.
+       - **High-Visibility Specs Chips**: Dolby Vision and HDR highlighted in Amber (`#F59E0B`), Dolby Atmos highlighted in Violet (`#A78BFA`).
+       - **Haptic Card Press**: Tactile 12ms haptic vibration when tapping a stream.
+    4. **App-Wide Opportunity Audit Conducted**:
+       - Documented audit findings across `MovieDetailsScreen.js`, `SettingsScreen.js` (Storage manager), and `DiscoverScreen.js` (Continue watching) in `docs/features/SEEK_ENHANCEMENT_AND_STREAM_POLISH.md`.
+  * **VERIFICATION**:
+    - Babel AST compile: **PASS** (`BABEL_PARSE_SUCCESS` across all modified files).
+    - TypeScript Type Check: **PASS** (`npm run type-check` exited with 0 errors).
+    - Unit Tests: **PASS** (`npm test` 36/36 suites passed, 373/373 tests passed).
+    - Release APK Build: **PASS** (`gradlew assembleRelease` completed in 6m 24s).
+    - GitHub Release Published: **PASS** (`v1.2.49` on `Rohankapoor1904/streamer-releases` with arm64-v8a, armeabi-v7a, and universal APKs).
+  * **FILES CHANGED**: `src/screens/PlayerScreen.js`, `src/components/InlineStreamList.js`, `src/screens/StreamListScreen.js`, `docs/features/SEEK_ENHANCEMENT_AND_STREAM_POLISH.md`, `package.json`, `app.json`, `android/app/build.gradle` (v1.2.49 / versionCode 1249).
+  * **TELEGRAM POST**:
+    ```
+    📢 ADM / Streamer — Version v1.2.49 Update
+
+    ⚡ Enhanced 10s Forward/Backward & Stream Card Polish!
+    • ⏩ Kinetic 10s Controls — center Rewind and Forward buttons now feature mechanical spring bounce, micro-tilt rotation (-24°/+24°), and tactile haptics!
+    • 🌊 Curved Double-Tap Wave — YouTube/Netflix style curved acoustic wave overlay on screen edges with cascading 3-chevron light waves and animated delta pill (+10s, +20s, +30s...)!
+    • 🔥 Seeder Health Indicators — streams now show real-time swarm health: High Health (🔥 50+ seeds emerald pill), Good Health (⚡ 10-49 seeds cyan pill), and Low Health tags!
+    • ✨ Luminous 4K & Spec Badges — sparkling 4K Ultra HD badges, Dolby Vision/HDR chips in vibrant amber, and Dolby Atmos in violet!
+    • ⚡ Instant Cached Debrid Badges — guaranteed instant playback indicators with high-contrast emerald glow!
+
+    📦 APK: app-universal-release.apk (+ arm64-v8a / armeabi-v7a)
+    ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
+    ```
+
+
+

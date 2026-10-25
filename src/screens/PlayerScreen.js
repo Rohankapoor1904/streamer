@@ -44,9 +44,11 @@ import {
     Text,
     TouchableOpacity,
     TVEventHandler,
+    Vibration,
     View,
     StatusBar,
     findNodeHandle,
+    UIManager,
 } from 'react-native';
 import * as NavigationBar from 'expo-navigation-bar';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
@@ -54,6 +56,7 @@ import * as Brightness from 'expo-brightness';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Network from 'expo-network';
 import * as ScreenOrientation from 'expo-screen-orientation';
+import * as FileSystem from 'expo-file-system';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -63,6 +66,7 @@ import ContinueWatching from '../utils/continueWatching';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import { extensionManager } from '../utils/ExtensionManager';
 import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon } from '../utils/addons';
+import { languageLabels } from '../utils/languages';
 import { useDownloads } from '../context/DownloadContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
@@ -97,8 +101,8 @@ const MOBILE_PROGRESS_THROTTLE_MS = 250;
 // rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
 const TV_INTERACTION_DEBOUNCE_MS = 300;
 const QUALITY_OPTIONS = ['Auto', '4K', '1080p', '720p', '480p'];
-const CONTENT_FIT_MODES = ['contain', 'cover', 'fill'];
-const CONTENT_FIT_LABELS = { contain: 'Fit', cover: 'Fill', fill: 'Stretch' };
+const CONTENT_FIT_MODES = ['contain', 'cover', 'fill', 'cinema'];
+const CONTENT_FIT_LABELS = { contain: 'Fit', cover: 'Fill', fill: 'Stretch', cinema: '2.35:1' };
 const EXTERNAL_PLAYER_PACKAGES = [
     'org.videolan.vlc',
     'com.mxtech.videoplayer.pro',
@@ -500,6 +504,12 @@ const BottomMenuRow = React.memo(({
     onCycleContentFit, onToggleMute, onExternalPlay, onTrimOpen,
     audioLabel, activeQualityLabel, qualityIconName = 'help-circle-outline', activeVideoHeight = 0,
     accentColor = '#8B5CF6',
+    sleepTimerMinutes = null,
+    sleepRemainingSec = null,
+    onSleepOpen,
+    isRepeat = false,
+    onToggleRepeat,
+    onSnapshot,
 }) => {
     const subtitleLabel = selectedTextTrack === -1
         ? 'Subtitles'
@@ -511,6 +521,11 @@ const BottomMenuRow = React.memo(({
 
     const isQualityCustom = QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0;
     const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
+    const isAspectCustom = contentFit !== 'contain';
+
+    const renderActiveDot = (color = accentColor) => (
+        <View style={[styles.activeDotIndicator, { backgroundColor: color }]} />
+    );
 
     return (
         <ScrollView
@@ -521,48 +536,54 @@ const BottomMenuRow = React.memo(({
             {/* Streams Switcher (if > 1) */}
             {streamsCount > 1 && (
                 <TouchableOpacity
-                    style={[styles.menuButton, styles.menuButtonActive]}
+                    style={[styles.menuButton, styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]}
                     onPress={onStreamsOpen}
                     activeOpacity={0.7}
                     accessibilityLabel={`Streams (${streamsCount})`}
                 >
-                    <Ionicons name="server-outline" size={16} color={accentColor} />
+                    <Ionicons name="server-outline" size={15} color={accentColor} />
                     <Text style={[styles.menuButtonText, { color: accentColor }]}>
                         {`Streams (${streamsCount})`}
                     </Text>
+                    {renderActiveDot(accentColor)}
                 </TouchableOpacity>
             )}
 
             {/* Torrent Files (if > 1) */}
             {torrentFilesCount > 1 && (
                 <TouchableOpacity
-                    style={[styles.menuButton, styles.menuButtonActive]}
+                    style={[styles.menuButton, styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]}
                     onPress={onFilesOpen}
                     activeOpacity={0.7}
                     accessibilityLabel={`Files (${torrentFilesCount})`}
                 >
-                    <Ionicons name="list-outline" size={16} color={accentColor} />
+                    <Ionicons name="list-outline" size={15} color={accentColor} />
                     <Text style={[styles.menuButtonText, { color: accentColor }]}>
                         {`Files (${torrentFilesCount})`}
                     </Text>
+                    {renderActiveDot(accentColor)}
                 </TouchableOpacity>
             )}
 
             {/* Subtitles selector */}
             <TouchableOpacity
-                style={[styles.menuButton, selectedTextTrack !== -1 && styles.menuButtonActive]}
+                style={[
+                    styles.menuButton,
+                    selectedTextTrack !== -1 && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
                 onPress={onSubtitleOpen}
                 activeOpacity={0.7}
                 accessibilityLabel="Subtitles"
             >
                 <Ionicons
                     name="chatbubble-ellipses-outline"
-                    size={16}
+                    size={15}
                     color={selectedTextTrack !== -1 ? accentColor : '#fff'}
                 />
                 <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]}>
                     {subtitleLabel}
                 </Text>
+                {selectedTextTrack !== -1 && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Audio track selector */}
@@ -572,7 +593,7 @@ const BottomMenuRow = React.memo(({
                 activeOpacity={0.7}
                 accessibilityLabel="Audio Track"
             >
-                <Ionicons name="musical-notes-outline" size={16} color="#fff" />
+                <Ionicons name="musical-notes-outline" size={15} color="#fff" />
                 <Text style={styles.menuButtonText}>{audioLabel}</Text>
             </TouchableOpacity>
 
@@ -584,71 +605,141 @@ const BottomMenuRow = React.memo(({
                     activeOpacity={0.7}
                     accessibilityLabel="Series Episodes"
                 >
-                    <Ionicons name="albums-outline" size={16} color="#fff" />
+                    <Ionicons name="albums-outline" size={15} color="#fff" />
                     <Text style={styles.menuButtonText}>Episodes</Text>
                 </TouchableOpacity>
             )}
 
             {/* Quality selector */}
             <TouchableOpacity
-                style={[styles.menuButton, isQualityCustom && styles.menuButtonActive]}
+                style={[
+                    styles.menuButton,
+                    isQualityCustom && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
                 onPress={onQualityOpen}
                 activeOpacity={0.7}
                 accessibilityLabel="Quality"
             >
                 <Ionicons
                     name={qualityIconName}
-                    size={16}
+                    size={15}
                     color={isQualityCustom ? accentColor : '#fff'}
                 />
                 <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]}>
                     {activeQualityLabel}
                 </Text>
+                {isQualityCustom && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Playback Speed */}
             <TouchableOpacity
-                style={[styles.menuButton, isSpeedCustom && styles.menuButtonActive]}
+                style={[
+                    styles.menuButton,
+                    isSpeedCustom && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
                 onPress={onSpeedOpen}
                 activeOpacity={0.7}
                 accessibilityLabel="Playback Speed"
             >
                 <Ionicons
                     name="speedometer-outline"
-                    size={16}
+                    size={15}
                     color={isSpeedCustom ? accentColor : '#fff'}
                 />
                 <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]}>
                     {`${SPEED_OPTIONS[speedIndex]}x`}
                 </Text>
+                {isSpeedCustom && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Aspect Ratio / Content Fit */}
             <TouchableOpacity
-                style={styles.menuButton}
+                style={[
+                    styles.menuButton,
+                    isAspectCustom && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
                 onPress={onCycleContentFit}
                 activeOpacity={0.7}
                 accessibilityLabel="Aspect Ratio"
             >
-                <Ionicons name="expand-outline" size={16} color="#fff" />
-                <Text style={styles.menuButtonText}>{CONTENT_FIT_LABELS[contentFit]}</Text>
+                <Ionicons name="expand-outline" size={15} color={isAspectCustom ? accentColor : '#fff'} />
+                <Text style={[styles.menuButtonText, isAspectCustom && { color: accentColor }]}>
+                    {CONTENT_FIT_LABELS[contentFit]}
+                </Text>
+                {isAspectCustom && renderActiveDot(accentColor)}
+            </TouchableOpacity>
+
+            {/* Sleep Timer */}
+            <TouchableOpacity
+                style={[
+                    styles.menuButton,
+                    Boolean(sleepTimerMinutes) && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
+                onPress={onSleepOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Sleep Timer"
+            >
+                <Ionicons
+                    name="moon-outline"
+                    size={15}
+                    color={Boolean(sleepTimerMinutes) ? accentColor : '#fff'}
+                />
+                <Text style={[styles.menuButtonText, Boolean(sleepTimerMinutes) && { color: accentColor }]}>
+                    {sleepTimerMinutes
+                        ? (sleepTimerMinutes === 'end' ? 'Sleep: End' : `Sleep: ${Math.ceil((sleepRemainingSec || 0) / 60)}m`)
+                        : 'Sleep'}
+                </Text>
+                {Boolean(sleepTimerMinutes) && renderActiveDot(accentColor)}
+            </TouchableOpacity>
+
+            {/* Repeat Mode */}
+            <TouchableOpacity
+                style={[
+                    styles.menuButton,
+                    isRepeat && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
+                onPress={onToggleRepeat}
+                activeOpacity={0.7}
+                accessibilityLabel="Repeat Video"
+            >
+                <Ionicons
+                    name="repeat-outline"
+                    size={15}
+                    color={isRepeat ? accentColor : '#fff'}
+                />
+                <Text style={[styles.menuButtonText, isRepeat && { color: accentColor }]}>
+                    {isRepeat ? 'Repeat: On' : 'Repeat'}
+                </Text>
+                {isRepeat && renderActiveDot(accentColor)}
+            </TouchableOpacity>
+
+            {/* Frame Snapshot */}
+            <TouchableOpacity
+                style={styles.menuButton}
+                onPress={onSnapshot}
+                activeOpacity={0.7}
+                accessibilityLabel="Capture Frame"
+            >
+                <Ionicons name="camera-outline" size={15} color="#fff" />
+                <Text style={styles.menuButtonText}>Snapshot</Text>
             </TouchableOpacity>
 
             {/* Mute / Unmute */}
             <TouchableOpacity
-                style={[styles.menuButton, muted && { backgroundColor: 'rgba(239, 68, 68, 0.2)', borderColor: 'rgba(239, 68, 68, 0.5)' }]}
+                style={[styles.menuButton, muted && styles.menuButtonMuted]}
                 onPress={onToggleMute}
                 activeOpacity={0.7}
                 accessibilityLabel={muted ? "Unmute" : "Mute"}
             >
                 <Ionicons
                     name={muted ? "volume-mute-outline" : "volume-high-outline"}
-                    size={16}
+                    size={15}
                     color={muted ? "#ef4444" : "#fff"}
                 />
                 <Text style={[styles.menuButtonText, muted && { color: "#ef4444" }]}>
-                    {muted ? 'Unmute' : 'Mute'}
+                    {muted ? 'Muted' : 'Mute'}
                 </Text>
+                {muted && renderActiveDot('#ef4444')}
             </TouchableOpacity>
 
             {/* Trim Clip */}
@@ -658,8 +749,8 @@ const BottomMenuRow = React.memo(({
                 activeOpacity={0.7}
                 accessibilityLabel="Trim Clip"
             >
-                <Ionicons name="cut-outline" size={16} color="#f43f5e" />
-                <Text style={[styles.menuButtonText, { color: '#f43f5e' }]}>Trim Clip</Text>
+                <Ionicons name="cut-outline" size={15} color="#f43f5e" />
+                <Text style={[styles.menuButtonText, { color: '#f43f5e' }]}>Trim</Text>
             </TouchableOpacity>
 
             {/* External Player */}
@@ -671,11 +762,11 @@ const BottomMenuRow = React.memo(({
                 accessibilityLabel="External Player"
             >
                 {isExternalLoading ? (
-                    <ActivityIndicator size="small" color="#A9DFFF" />
+                    <ActivityIndicator size="small" color="#38bdf8" />
                 ) : (
-                    <Ionicons name="open-outline" size={16} color="#A9DFFF" />
+                    <Ionicons name="open-outline" size={15} color="#38bdf8" />
                 )}
-                <Text style={[styles.menuButtonText, { color: '#A9DFFF' }]}>External</Text>
+                <Text style={[styles.menuButtonText, { color: '#38bdf8' }]}>External</Text>
             </TouchableOpacity>
         </ScrollView>
     );
@@ -750,6 +841,23 @@ export default function PlayerScreen() {
     const [introSkipped, setIntroSkipped] = useState(hasResumedPastIntro);
     const [canSkipMoreIntro, setCanSkipMoreIntro] = useState(false);
     const skipMoreTimerRef = useRef(null);
+
+    // Live Clock HUD (HH:MM AM/PM) for landscape immersion
+    const [clockTime, setClockTime] = useState(() => {
+        const d = new Date();
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    });
+    useEffect(() => {
+        const timer = setInterval(() => {
+            const d = new Date();
+            setClockTime(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        }, 10000);
+        return () => clearInterval(timer);
+    }, []);
+
+    // Dynamic cumulative double-tap seek seconds tracking
+    const [doubleTapAmount, setDoubleTapAmount] = useState(SEEK_STEP_S);
+    const doubleTapAmountRef = useRef(SEEK_STEP_S);
 
     // Detect if media is anime or animated (which typically have 85-90s intro songs)
     // vs regular TV/web series (which typically have 25-40s intro cards/sequences).
@@ -1182,9 +1290,22 @@ export default function PlayerScreen() {
         }, delay);
     }, [indicatorFadeAnim, indicatorScaleAnim]);
 
-    // Double-tap seek animations
+    // 10s seek button animations (spring physics + micro-rotation)
+    const rewindBtnScale = useRef(new Animated.Value(1)).current;
+    const rewindBtnRotate = useRef(new Animated.Value(0)).current;
+    const forwardBtnScale = useRef(new Animated.Value(1)).current;
+    const forwardBtnRotate = useRef(new Animated.Value(0)).current;
+
+    // Double-tap seek cascading wave animations (YouTube/Netflix style)
     const doubleTapLeftAnim = useRef(new Animated.Value(0)).current;
     const doubleTapRightAnim = useRef(new Animated.Value(0)).current;
+    const chevronLeft1Anim = useRef(new Animated.Value(0.3)).current;
+    const chevronLeft2Anim = useRef(new Animated.Value(0.3)).current;
+    const chevronLeft3Anim = useRef(new Animated.Value(0.3)).current;
+    const chevronRight1Anim = useRef(new Animated.Value(0.3)).current;
+    const chevronRight2Anim = useRef(new Animated.Value(0.3)).current;
+    const chevronRight3Anim = useRef(new Animated.Value(0.3)).current;
+    const doubleTapDeltaScale = useRef(new Animated.Value(1)).current;
     const lastTapRef = useRef({ side: null, time: 0, isDoubleTap: false });
     const singleTapTimerRef = useRef(null);
 
@@ -1312,6 +1433,10 @@ export default function PlayerScreen() {
     // Incremented on retry to force VLC remount
     const [retryKey, setRetryKey] = useState(0);
     const [isReadyToPlay, setIsReadyToPlay] = useState(true);
+    // Late-bound cancel handle for the end-of-episode auto-next countdown.
+    // Defined as a ref so code declared earlier (togglePlayPause, onVlcProgress,
+    // timeline drag) can cancel the countdown without hook-ordering hazards.
+    const autoNextCancelRef = useRef(null);
 
     const progressRatio = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
 
@@ -1928,6 +2053,158 @@ export default function PlayerScreen() {
 
     const displayTitle = mediaTitle || cleanTitle(title) || 'Streaming Video';
 
+    // VLC Player ref for native screenshot & player inspection
+    const vlcPlayerRef = useRef(null);
+
+    // Modern Player HUD: Clock display mode ('full' = Time • Ends, 'clock' = Time only, 'ends' = Ends only)
+    const [clockMode, setClockMode] = useState('full');
+    const cycleClockMode = useCallback(() => {
+        setClockMode((m) => (m === 'full' ? 'clock' : m === 'clock' ? 'ends' : 'full'));
+    }, []);
+
+    // Estimated completion time ("Ends 2:45 PM") based on remaining duration & current speed
+    const endsAtText = useMemo(() => {
+        if (!duration || duration <= 0 || currentTime >= duration) return '';
+        const currentSpeed = SPEED_OPTIONS[speedIndex] || 1;
+        const remainingSeconds = Math.max(0, (duration - currentTime) / currentSpeed);
+        if (remainingSeconds <= 0) return '';
+        const targetDate = new Date(Date.now() + remainingSeconds * 1000);
+        const timeStr = targetDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return `Ends ${timeStr}`;
+    }, [duration, currentTime, speedIndex]);
+
+    // Floating Quick Toast (Aspect ratio, snapshot, sleep timer, repeat mode)
+    const [quickToastMsg, setQuickToastMsg] = useState('');
+    const [quickToastIcon, setQuickToastIcon] = useState('information-circle-outline');
+    const quickToastAnim = useRef(new Animated.Value(0)).current;
+    const quickToastTimerRef = useRef(null);
+
+    const showQuickToast = useCallback((msg, icon = 'information-circle-outline') => {
+        if (quickToastTimerRef.current) {
+            clearTimeout(quickToastTimerRef.current);
+            quickToastTimerRef.current = null;
+        }
+        setQuickToastMsg(msg);
+        setQuickToastIcon(icon);
+        quickToastAnim.setValue(0);
+        Animated.spring(quickToastAnim, {
+            toValue: 1,
+            friction: 8,
+            tension: 80,
+            useNativeDriver: true,
+        }).start();
+
+        quickToastTimerRef.current = setTimeout(() => {
+            Animated.timing(quickToastAnim, {
+                toValue: 0,
+                duration: 250,
+                easing: Easing.in(Easing.quad),
+                useNativeDriver: true,
+            }).start(() => {
+                setQuickToastMsg('');
+            });
+        }, 1800);
+    }, [quickToastAnim]);
+
+    // Snapshot camera flash animation & trigger
+    const snapshotFlashAnim = useRef(new Animated.Value(0)).current;
+    const handleTakeSnapshot = useCallback(async () => {
+        if (!vlcPlayerRef.current) {
+            showQuickToast('Player not ready for snapshot', 'camera-outline');
+            return;
+        }
+        try {
+            const fileName = `streamer_snapshot_${Date.now()}.png`;
+            const dir = FileSystem.cacheDirectory || '';
+            const targetPath = `${dir}${fileName}`;
+
+            // Trigger camera flash animation
+            snapshotFlashAnim.setValue(1);
+            Animated.timing(snapshotFlashAnim, {
+                toValue: 0,
+                duration: 450,
+                useNativeDriver: true,
+            }).start();
+
+            if (typeof vlcPlayerRef.current.snapshot === 'function') {
+                vlcPlayerRef.current.snapshot(targetPath);
+            }
+            showQuickToast('Snapshot captured', 'camera');
+        } catch (err) {
+            console.warn('[PlayerScreen] snapshot failed:', err);
+            showQuickToast('Snapshot failed', 'warning-outline');
+        }
+    }, [showQuickToast, snapshotFlashAnim]);
+
+    // A-B / Single video repeat mode
+    const [isRepeat, setIsRepeat] = useState(false);
+    const toggleRepeat = useCallback(() => {
+        setIsRepeat((prev) => {
+            const next = !prev;
+            showQuickToast(next ? 'Repeat Mode: ON' : 'Repeat Mode: OFF', next ? 'repeat' : 'repeat-outline');
+            return next;
+        });
+    }, [showQuickToast]);
+
+    // Sleep Timer (Off, 15m, 30m, 45m, 60m, 90m, 'end')
+    const [sleepTimerMinutes, setSleepTimerMinutes] = useState(null);
+    const [sleepRemainingSec, setSleepRemainingSec] = useState(null);
+    const [sleepModalOpen, setSleepModalOpen] = useState(false);
+    const sleepTimerIntervalRef = useRef(null);
+
+    const handleSetSleepTimer = useCallback((min) => {
+        setSleepModalOpen(false);
+        if (sleepTimerIntervalRef.current) {
+            clearInterval(sleepTimerIntervalRef.current);
+            sleepTimerIntervalRef.current = null;
+        }
+        if (!min) {
+            setSleepTimerMinutes(null);
+            setSleepRemainingSec(null);
+            showQuickToast('Sleep timer turned off', 'moon-outline');
+            return;
+        }
+        if (min === 'end') {
+            setSleepTimerMinutes('end');
+            setSleepRemainingSec('end');
+            showQuickToast('Sleep timer: End of video', 'moon');
+            return;
+        }
+        const totalSec = min * 60;
+        setSleepTimerMinutes(min);
+        setSleepRemainingSec(totalSec);
+        showQuickToast(`Sleep timer: ${min} min`, 'moon');
+
+        sleepTimerIntervalRef.current = setInterval(() => {
+            setSleepRemainingSec((prev) => {
+                if (typeof prev !== 'number' || prev <= 1) {
+                    if (sleepTimerIntervalRef.current) {
+                        clearInterval(sleepTimerIntervalRef.current);
+                        sleepTimerIntervalRef.current = null;
+                    }
+                    setIsPlaying(false);
+                    setSleepTimerMinutes(null);
+                    showQuickToast('Sleep timer: Playback paused', 'bed-outline');
+                    return null;
+                }
+                return prev - 1;
+            });
+        }, 1000);
+    }, [showQuickToast]);
+
+    useEffect(() => {
+        return () => {
+            if (sleepTimerIntervalRef.current) {
+                clearInterval(sleepTimerIntervalRef.current);
+                sleepTimerIntervalRef.current = null;
+            }
+            if (quickToastTimerRef.current) {
+                clearTimeout(quickToastTimerRef.current);
+                quickToastTimerRef.current = null;
+            }
+        };
+    }, []);
+
     // Derived loading flags — declared BEFORE the animation effects below that
     // read `isLoadingActive` (reading it earlier was a temporal-dead-zone
     // ReferenceError). They are now driven purely by state, not by refs read
@@ -2266,6 +2543,13 @@ export default function PlayerScreen() {
         // Stream is delivering data — cancel any pending error debounce.
         cancelErrorDebounce();
         progressTicksRef.current += 1;
+
+        // If playback is clearly running mid-video again (user seeked back
+        // after the episode ended), abort any pending auto-next countdown.
+        const liveDurSec = (data?.duration || (vlcDurationRef.current * 1000)) / 1000;
+        if (autoNextCancelRef.current && liveDurSec > 0 && (data?.currentTime || 0) / 1000 < liveDurSec - 10) {
+            autoNextCancelRef.current();
+        }
 
         const ctMs = data?.currentTime || 0;
         const durMs = data?.duration || (vlcDurationRef.current * 1000);
@@ -2827,6 +3111,7 @@ export default function PlayerScreen() {
     }, [handleResumeStall]);
 
     const togglePlayPause = useCallback(() => {
+        autoNextCancelRef.current?.();
         setIsPlaying((s) => {
             const next = !s;
             if (!next) {
@@ -2915,6 +3200,53 @@ export default function PlayerScreen() {
             setIsControlsVisible(true);
         }
     }, [isPlaying, startErrorDebounce]);
+
+    // Enhanced 10s seek button press triggers with tactile spring physics and haptics
+    const triggerRewindBtnPress = useCallback(() => {
+        if (Platform.OS === 'android') {
+            try { Vibration.vibrate(15); } catch (_) {}
+        }
+        rewindBtnScale.setValue(0.82);
+        rewindBtnRotate.setValue(-1);
+        Animated.parallel([
+            Animated.spring(rewindBtnScale, {
+                toValue: 1,
+                friction: 4,
+                tension: 160,
+                useNativeDriver: true,
+            }),
+            Animated.spring(rewindBtnRotate, {
+                toValue: 0,
+                friction: 5,
+                tension: 120,
+                useNativeDriver: true,
+            }),
+        ]).start();
+        seekBy(-SEEK_STEP_S);
+    }, [rewindBtnScale, rewindBtnRotate, seekBy]);
+
+    const triggerForwardBtnPress = useCallback(() => {
+        if (Platform.OS === 'android') {
+            try { Vibration.vibrate(15); } catch (_) {}
+        }
+        forwardBtnScale.setValue(0.82);
+        forwardBtnRotate.setValue(1);
+        Animated.parallel([
+            Animated.spring(forwardBtnScale, {
+                toValue: 1,
+                friction: 4,
+                tension: 160,
+                useNativeDriver: true,
+            }),
+            Animated.spring(forwardBtnRotate, {
+                toValue: 0,
+                friction: 5,
+                tension: 120,
+                useNativeDriver: true,
+            }),
+        ]).start();
+        seekBy(SEEK_STEP_S);
+    }, [forwardBtnScale, forwardBtnRotate, seekBy]);
 
     // Android TV remote control event handler. Declared here (after seekBy and
     // togglePlayPause) because its dependency array is evaluated during render.
@@ -3024,8 +3356,11 @@ export default function PlayerScreen() {
 
     const cycleContentFit = useCallback(() => {
         const next = (CONTENT_FIT_MODES.indexOf(contentFit) + 1) % CONTENT_FIT_MODES.length;
-        setContentFit(CONTENT_FIT_MODES[next]);
-    }, [contentFit]);
+        const nextMode = CONTENT_FIT_MODES[next];
+        setContentFit(nextMode);
+        const label = CONTENT_FIT_LABELS[nextMode] || nextMode;
+        showQuickToast(`Aspect: ${label}`, 'expand');
+    }, [contentFit, showQuickToast]);
 
     // Double-tap seek
     // When the user double presses, seek/forward/rewind 10s WITHOUT showing player buttons/controls.
@@ -3046,15 +3381,62 @@ export default function PlayerScreen() {
             // Immediately ensure controls remain hidden during double-tap seek
             setIsControlsVisible(false);
 
+            if (isInitialDoubleTap) {
+                doubleTapAmountRef.current = SEEK_STEP_S;
+                setDoubleTapAmount(SEEK_STEP_S);
+            } else {
+                doubleTapAmountRef.current += SEEK_STEP_S;
+                setDoubleTapAmount(doubleTapAmountRef.current);
+            }
+
+            // Tactile haptic pulse
+            if (Platform.OS === 'android') {
+                try { Vibration.vibrate(16); } catch (_) {}
+            }
+
+            // Spring scale punch on accumulated delta seconds badge
+            doubleTapDeltaScale.setValue(1.35);
+            Animated.spring(doubleTapDeltaScale, {
+                toValue: 1,
+                friction: 4,
+                tension: 140,
+                useNativeDriver: true,
+            }).start();
+
+            // Cascading 3-chevron light wave ripple
+            const c1 = side === 'left' ? chevronLeft1Anim : chevronRight1Anim;
+            const c2 = side === 'left' ? chevronLeft2Anim : chevronRight2Anim;
+            const c3 = side === 'left' ? chevronLeft3Anim : chevronRight3Anim;
+            c1.setValue(0.25);
+            c2.setValue(0.25);
+            c3.setValue(0.25);
+
+            Animated.stagger(55, [
+                Animated.sequence([
+                    Animated.timing(c1, { toValue: 1, duration: 80, useNativeDriver: true }),
+                    Animated.timing(c1, { toValue: 0.35, duration: 160, useNativeDriver: true }),
+                ]),
+                Animated.sequence([
+                    Animated.timing(c2, { toValue: 1, duration: 80, useNativeDriver: true }),
+                    Animated.timing(c2, { toValue: 0.35, duration: 160, useNativeDriver: true }),
+                ]),
+                Animated.sequence([
+                    Animated.timing(c3, { toValue: 1, duration: 80, useNativeDriver: true }),
+                    Animated.timing(c3, { toValue: 0.35, duration: 160, useNativeDriver: true }),
+                ]),
+            ]).start();
+
             const delta = side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S;
             seekBy(delta, false);
 
             const anim = side === 'left' ? doubleTapLeftAnim : doubleTapRightAnim;
             anim.setValue(0);
             Animated.sequence([
-                Animated.timing(anim, { toValue: 1, duration: 180, useNativeDriver: true }),
-                Animated.timing(anim, { toValue: 0, duration: 300, useNativeDriver: true }),
-            ]).start();
+                Animated.timing(anim, { toValue: 1, duration: 160, useNativeDriver: true }),
+                Animated.timing(anim, { toValue: 0, duration: 280, delay: 240, useNativeDriver: true }),
+            ]).start(() => {
+                doubleTapAmountRef.current = SEEK_STEP_S;
+            });
 
             // Retain double-tap state so subsequent taps (triple/quadruple tap) continue seeking without toggling controls
             lastTapRef.current = { side, time: now, isDoubleTap: true };
@@ -3078,7 +3460,20 @@ export default function PlayerScreen() {
                 }
             }, DOUBLE_TAP_DELAY_MS + 40);
         }
-    }, [seekBy, doubleTapLeftAnim, doubleTapRightAnim, isLocked, flashUnlockHint]);
+    }, [
+        seekBy,
+        doubleTapLeftAnim,
+        doubleTapRightAnim,
+        chevronLeft1Anim,
+        chevronLeft2Anim,
+        chevronLeft3Anim,
+        chevronRight1Anim,
+        chevronRight2Anim,
+        chevronRight3Anim,
+        doubleTapDeltaScale,
+        isLocked,
+        flashUnlockHint,
+    ]);
 
     // Close / back
     const handleClose = useCallback(() => {
@@ -3360,6 +3755,9 @@ export default function PlayerScreen() {
         if (isPlaying) {
             setIsPlaying(false);
         }
+        // Scrubbing after the credits rolled means the user wants to rewatch —
+        // never auto-advance while they're dragging the timeline.
+        autoNextCancelRef.current?.();
 
         if (vlcDurationRef.current > 0 && progressWidthRef.current > 0) {
             const ratio = startX / progressWidthRef.current;
@@ -3514,9 +3912,32 @@ export default function PlayerScreen() {
         }, 6000);
     }, [seekBy, canSkipMoreIntro, introSkipSeconds]);
 
-    const handleSwitchStream = useCallback((newStream, idx) => {
-        const streamUrl = newStream.url || newStream.link;
+    const handleSwitchStream = useCallback(async (newStream, idx) => {
+        let streamUrl = newStream.url || newStream.link || null;
+        // Torrent entries carry no direct URL (only an infoHash) — build the
+        // embedded gateway URL for them exactly like the stream list screen
+        // does on play. Without this they were silent no-ops in the modal.
+        if (!streamUrl && newStream.isTorrent && newStream.infoHash) {
+            try {
+                const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+                const target = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_HOST);
+                streamUrl = buildGatewayTorrentUrl(target, newStream.infoHash, newStream.fileIdx, newStream.trackers || []);
+            } catch (_) {
+                streamUrl = null;
+            }
+        }
         if (!streamUrl) return;
+        // Tear down the old torrent gateway session so switching sources stops
+        // the background WebTorrent session from pulling data until timeout.
+        if (safeUrl && safeUrl !== streamUrl) {
+            destroyGatewaySession(safeUrl);
+        }
+        // Continue at roughly the current playback position on the new source.
+        const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);
+        if (route.params && Number.isFinite(carryPos) && carryPos > 10) {
+            route.params.startTime = carryPos;
+        }
+        autoRetryCountRef.current = 0; // new source = fresh auto-retry budget
         setSelectedStreamIndex(idx);
         setActiveStreamUrl(streamUrl);
         setActiveHeaders(newStream.headers || null);
@@ -3525,7 +3946,7 @@ export default function PlayerScreen() {
         setIsPlaying(true);
         setIsBuffering(true);
         setRetryKey(k => k + 1);
-    }, [resetInitialLoadState]);
+    }, [resetInitialLoadState, safeUrl, currentTime, route.params]);
 
     const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle) => {
         if (isClosingRef.current || isResolvingNextEpRef.current) return;
@@ -3827,6 +4248,76 @@ export default function PlayerScreen() {
         playTargetEpisode(nextS, nextE, nextTitle);
     }, [nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, playTargetEpisode]);
 
+    // ── Auto-next on episode end (Vega AutoNextOverlay parity) ─────────────
+    // When an episode finishes, show a short countdown; the next episode
+    // starts automatically unless the user cancels.
+    const AUTO_NEXT_SECONDS = 8;
+    const [autoNextCountdown, setAutoNextCountdown] = useState(null);
+    const autoNextIntervalRef = useRef(null);
+
+    const cancelAutoNext = useCallback(() => {
+        if (autoNextIntervalRef.current) {
+            clearInterval(autoNextIntervalRef.current);
+            autoNextIntervalRef.current = null;
+        }
+        setAutoNextCountdown(null);
+    }, []);
+    autoNextCancelRef.current = cancelAutoNext;
+
+    useEffect(() => () => {
+        if (autoNextIntervalRef.current) clearInterval(autoNextIntervalRef.current);
+    }, []);
+
+    const beginAutoNext = useCallback(() => {
+        if (!nextEpisodeObj || isResolvingNextEpRef.current || autoNextIntervalRef.current) return;
+        setAutoNextCountdown(AUTO_NEXT_SECONDS);
+        autoNextIntervalRef.current = setInterval(() => {
+            setAutoNextCountdown((prev) => {
+                const next = (prev ?? 1) - 1;
+                if (next <= 0) {
+                    if (autoNextIntervalRef.current) {
+                        clearInterval(autoNextIntervalRef.current);
+                        autoNextIntervalRef.current = null;
+                    }
+                    handlePlayNextEpisode();
+                    return null;
+                }
+                return next;
+            });
+        }, 1000);
+    }, [nextEpisodeObj, handlePlayNextEpisode]);
+
+    // Natural end of playback: handle repeat mode, sleep timer at end,
+    // drop finished episode from Continue Watching, and auto-advance.
+    const onVlcEnd = useCallback(() => {
+        if (isRepeat) {
+            // Replay from beginning
+            setVlcSeek(1e-8);
+            seekPositionRef.current = 0;
+            setCurrentTime(0);
+            setIsPlaying(true);
+            showQuickToast('Replaying video (Repeat mode)', 'repeat');
+            return;
+        }
+        if (sleepTimerMinutes === 'end') {
+            setIsPlaying(false);
+            setSleepTimerMinutes(null);
+            setSleepRemainingSec(null);
+            showQuickToast('Sleep timer: End of video reached', 'bed-outline');
+            return;
+        }
+        setIsPlaying(false);
+        setIsControlsVisible(true);
+        try {
+            if (routeId) {
+                void ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
+            }
+        } catch (_) {}
+        if (isSeries && nextEpisodeObj) {
+            beginAutoNext();
+        }
+    }, [isRepeat, sleepTimerMinutes, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast]);
+
     // No URL guard
     if (!url) {
         return (
@@ -3883,6 +4374,7 @@ export default function PlayerScreen() {
                 styles.videoWrap,
                 contentFit === 'cover' && styles.videoWrapCover,
                 contentFit === 'fill' && styles.videoWrapFill,
+                contentFit === 'cinema' && styles.videoWrapCinema,
             ]} pointerEvents="none">
                 {/* Poster backdrop behind surface to eliminate any momentary black-screen flashes */}
                 {Boolean(finalBackground || poster) && (
@@ -3895,6 +4387,7 @@ export default function PlayerScreen() {
                 )}
                 {isReadyToPlay && (
                     <VlcPlayer
+                        ref={vlcPlayerRef}
                         key={audioUrl + '::' + retryKey}
                         source={{
                             uri: audioUrl,
@@ -3912,12 +4405,12 @@ export default function PlayerScreen() {
                         audioTrack={availableAudioTracks.length > 0 && selectedVlcAudioTrack !== -1 ? selectedVlcAudioTrack : undefined}
                         subtitleUri={externalSubtitleUri || undefined}
                         autoplay
-                        resizeMode={contentFit === 'fill' ? 'fill' : contentFit}
+                        resizeMode={contentFit === 'fill' ? 'fill' : contentFit === 'cinema' ? 'cover' : contentFit}
                         onPlaying={onVlcPlaying}
                         onLoad={onVlcLoad}
                         onProgress={onVlcProgress}
                         onBuffering={onVlcBuffer}
-                        onEnd={() => { setIsPlaying(false); setIsControlsVisible(true); }}
+                        onEnd={onVlcEnd}
                         onError={onVlcError}
                     />
                 )}
@@ -3942,117 +4435,179 @@ export default function PlayerScreen() {
                     <Pressable style={{ flex: 1 }} onPress={() => handleVideoTap('right')} />
                 </View>
 
-                {/* Double-tap ripple left */}
+                {/* Double-tap ripple left (Modern curved acoustic wave & cascading chevrons) */}
                 <Animated.View 
                     pointerEvents="none"
-                    style={[styles.doubleTapRipple, styles.doubleTapLeft, {
+                    style={[styles.doubleTapRippleContainer, styles.doubleTapLeftContainer, {
                         opacity: doubleTapLeftAnim,
-                        transform: [{ scale: doubleTapLeftAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1.3] }) }],
+                        transform: [{ scale: doubleTapLeftAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.0] }) }],
                     }]}
                 >
-                    <Ionicons name="play-back" size={32} color="#fff" />
-                    <Text style={styles.doubleTapLabel}>-10s</Text>
+                    <View style={[styles.doubleTapWaveArc, styles.doubleTapWaveArcLeft, { borderColor: `${accentColor}40` }]}>
+                        <View style={styles.doubleTapContent}>
+                            {/* 3-Chevron cascading wave (<<<) */}
+                            <View style={styles.doubleTapChevronRow}>
+                                <Animated.View style={{ opacity: chevronLeft3Anim }}>
+                                    <Ionicons name="chevron-back" size={26} color="#FFFFFF" />
+                                </Animated.View>
+                                <Animated.View style={{ opacity: chevronLeft2Anim, marginHorizontal: -10 }}>
+                                    <Ionicons name="chevron-back" size={26} color="#FFFFFF" />
+                                </Animated.View>
+                                <Animated.View style={{ opacity: chevronLeft1Anim }}>
+                                    <Ionicons name="chevron-back" size={26} color="#FFFFFF" />
+                                </Animated.View>
+                            </View>
+                            {/* Luminous Delta Pill */}
+                            <Animated.View style={[styles.doubleTapDeltaPill, { transform: [{ scale: doubleTapDeltaScale }] }]}>
+                                <Text style={styles.doubleTapLabel}>{`-${doubleTapAmount}s`}</Text>
+                            </Animated.View>
+                            <Text style={styles.doubleTapSubLabel}>Rewind</Text>
+                        </View>
+                    </View>
                 </Animated.View>
 
-                {/* Double-tap ripple right */}
+                {/* Double-tap ripple right (Modern curved acoustic wave & cascading chevrons) */}
                 <Animated.View 
                     pointerEvents="none"
-                    style={[styles.doubleTapRipple, styles.doubleTapRight, {
+                    style={[styles.doubleTapRippleContainer, styles.doubleTapRightContainer, {
                         opacity: doubleTapRightAnim,
-                        transform: [{ scale: doubleTapRightAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1.3] }) }],
+                        transform: [{ scale: doubleTapRightAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.0] }) }],
                     }]}
                 >
-                    <Ionicons name="play-forward" size={32} color="#fff" />
-                    <Text style={styles.doubleTapLabel}>+10s</Text>
+                    <View style={[styles.doubleTapWaveArc, styles.doubleTapWaveArcRight, { borderColor: `${accentColor}40` }]}>
+                        <View style={styles.doubleTapContent}>
+                            {/* 3-Chevron cascading wave (>>>) */}
+                            <View style={styles.doubleTapChevronRow}>
+                                <Animated.View style={{ opacity: chevronRight1Anim }}>
+                                    <Ionicons name="chevron-forward" size={26} color="#FFFFFF" />
+                                </Animated.View>
+                                <Animated.View style={{ opacity: chevronRight2Anim, marginHorizontal: -10 }}>
+                                    <Ionicons name="chevron-forward" size={26} color="#FFFFFF" />
+                                </Animated.View>
+                                <Animated.View style={{ opacity: chevronRight3Anim }}>
+                                    <Ionicons name="chevron-forward" size={26} color="#FFFFFF" />
+                                </Animated.View>
+                            </View>
+                            {/* Luminous Delta Pill */}
+                            <Animated.View style={[styles.doubleTapDeltaPill, { transform: [{ scale: doubleTapDeltaScale }] }]}>
+                                <Text style={styles.doubleTapLabel}>{`+${doubleTapAmount}s`}</Text>
+                            </Animated.View>
+                            <Text style={styles.doubleTapSubLabel}>Forward</Text>
+                        </View>
+                    </View>
                 </Animated.View>
 
-                {/* Brightness/volume/seek indicator HUD */}
+                {/* Brightness / volume dual-edge vertical HUD & seek HUD */}
                 {indicator && (
-                    <Animated.View
-                        style={[
-                            styles.indicatorContainer,
-                            {
-                                opacity: indicatorFadeAnim,
-                                transform: [{ scale: indicatorScaleAnim }],
-                            },
-                        ]}
-                        pointerEvents="none"
-                    >
+                    <>
                         {indicator.type === 'seek' ? (
-                            <View style={styles.seekHudInner}>
-                                <Ionicons
-                                    name={indicator.delta >= 0 ? "play-forward" : "play-back"}
-                                    size={22}
-                                    color={accentColor}
-                                />
-                                <View style={styles.seekHudTextWrap}>
-                                    <Text style={styles.seekHudTime}>{formatTime(indicator.targetTime)}</Text>
-                                    <Text style={styles.seekHudDelta}>
-                                        {indicator.delta >= 0 ? `+${Math.round(indicator.delta)}s` : `${Math.round(indicator.delta)}s`}
+                            <Animated.View
+                                style={[
+                                    styles.seekCenterContainer,
+                                    {
+                                        opacity: indicatorFadeAnim,
+                                        transform: [{ scale: indicatorScaleAnim }],
+                                    },
+                                ]}
+                                pointerEvents="none"
+                            >
+                                <View style={styles.seekHudInner}>
+                                    <Ionicons
+                                        name={indicator.delta >= 0 ? "play-forward" : "play-back"}
+                                        size={22}
+                                        color={accentColor}
+                                    />
+                                    <View style={styles.seekHudTextWrap}>
+                                        <Text style={styles.seekHudTime}>{formatTime(indicator.targetTime)}</Text>
+                                        <Text style={styles.seekHudDelta}>
+                                            {indicator.delta >= 0 ? `+${Math.round(indicator.delta)}s` : `${Math.round(indicator.delta)}s`}
+                                        </Text>
+                                    </View>
+                                </View>
+                            </Animated.View>
+                        ) : indicator.type === 'brightness-denied' ? (
+                            <Animated.View
+                                style={[
+                                    styles.indicatorContainer,
+                                    {
+                                        opacity: indicatorFadeAnim,
+                                        transform: [{ scale: indicatorScaleAnim }],
+                                    },
+                                ]}
+                                pointerEvents="none"
+                            >
+                                <View style={styles.indicatorHudInner}>
+                                    <View style={[styles.indicatorIconWrap, { backgroundColor: 'rgba(239, 68, 68, 0.18)' }]}>
+                                        <Ionicons name="lock-closed" size={18} color="#EF4444" />
+                                    </View>
+                                    <Text style={styles.indicatorText}>Brightness permission required</Text>
+                                </View>
+                            </Animated.View>
+                        ) : (
+                            <Animated.View
+                                style={[
+                                    indicator.type === 'brightness' ? styles.verticalIndicatorLeft : styles.verticalIndicatorRight,
+                                    {
+                                        opacity: indicatorFadeAnim,
+                                        transform: [{ scale: indicatorScaleAnim }],
+                                    },
+                                ]}
+                                pointerEvents="none"
+                            >
+                                <View style={styles.verticalHudInner}>
+                                    <View style={styles.verticalIconCircle}>
+                                        {indicator.type === 'brightness' ? (
+                                            <Ionicons
+                                                name={
+                                                    indicator.value <= 0.05
+                                                        ? 'moon'
+                                                        : indicator.value < 0.45
+                                                            ? 'sunny-outline'
+                                                            : 'sunny'
+                                                }
+                                                size={18}
+                                                color={accentColor}
+                                            />
+                                        ) : (
+                                            <Ionicons
+                                                name={
+                                                    indicator.value <= 0.01
+                                                        ? 'volume-mute'
+                                                        : indicator.value < 0.35
+                                                            ? 'volume-low'
+                                                            : indicator.value < 0.70
+                                                                ? 'volume-medium'
+                                                                : 'volume-high'
+                                                }
+                                                size={18}
+                                                color={indicator.value <= 0.01 ? '#EF4444' : accentColor}
+                                            />
+                                        )}
+                                    </View>
+                                    <View style={styles.verticalBarTrack}>
+                                        <Animated.View
+                                            style={[
+                                                styles.verticalBarFill,
+                                                {
+                                                    height: indicatorProgressAnim.interpolate({
+                                                        inputRange: [0, 1],
+                                                        outputRange: ['0%', '100%'],
+                                                    }),
+                                                    backgroundColor:
+                                                        indicator.type === 'volume' && indicator.value <= 0.01
+                                                            ? '#EF4444'
+                                                            : accentColor,
+                                                },
+                                            ]}
+                                        />
+                                    </View>
+                                    <Text style={styles.verticalPercentage}>
+                                        {Math.round(clamp(indicator.value || 0, 0, 1) * 100)}%
                                     </Text>
                                 </View>
-                            </View>
-                        ) : indicator.type === 'brightness-denied' ? (
-                            <View style={styles.indicatorHudInner}>
-                                <View style={[styles.indicatorIconWrap, { backgroundColor: 'rgba(239, 68, 68, 0.18)' }]}>
-                                    <Ionicons name="lock-closed" size={18} color="#EF4444" />
-                                </View>
-                                <Text style={styles.indicatorText}>Brightness permission required</Text>
-                            </View>
-                        ) : (
-                            <View style={styles.indicatorHudInner}>
-                                <View style={styles.indicatorIconWrap}>
-                                    {indicator.type === 'brightness' ? (
-                                        <Ionicons
-                                            name={
-                                                indicator.value <= 0.05
-                                                    ? 'moon'
-                                                    : indicator.value < 0.45
-                                                        ? 'sunny-outline'
-                                                        : 'sunny'
-                                            }
-                                            size={18}
-                                            color={accentColor}
-                                        />
-                                    ) : (
-                                        <Ionicons
-                                            name={
-                                                indicator.value <= 0.01
-                                                    ? 'volume-mute'
-                                                    : indicator.value < 0.35
-                                                        ? 'volume-low'
-                                                        : indicator.value < 0.70
-                                                            ? 'volume-medium'
-                                                            : 'volume-high'
-                                            }
-                                            size={18}
-                                            color={indicator.value <= 0.01 ? '#EF4444' : accentColor}
-                                        />
-                                    )}
-                                </View>
-                                <View style={styles.indicatorBar}>
-                                    <Animated.View
-                                        style={[
-                                            styles.indicatorFill,
-                                            {
-                                                width: indicatorProgressAnim.interpolate({
-                                                    inputRange: [0, 1],
-                                                    outputRange: ['0%', '100%'],
-                                                }),
-                                                backgroundColor:
-                                                    indicator.type === 'volume' && indicator.value <= 0.01
-                                                        ? '#EF4444'
-                                                        : accentColor,
-                                            },
-                                        ]}
-                                    />
-                                </View>
-                                <Text style={styles.indicatorPercentage}>
-                                    {Math.round(clamp(indicator.value || 0, 0, 1) * 100)}%
-                                </Text>
-                            </View>
+                            </Animated.View>
                         )}
-                    </Animated.View>
+                    </>
                 )}
 
                 {/* 2x boost toast (long-press centre button) */}
@@ -4089,7 +4644,7 @@ export default function PlayerScreen() {
                 >
                         {/* Top bar (Immersive full-bleed gradient) */}
                         <LinearGradient
-                            colors={['rgba(0,0,0,0.85)', 'rgba(0,0,0,0.4)', 'rgba(0,0,0,0.1)', 'transparent']}
+                            colors={['rgba(0,0,0,0.88)', 'rgba(0,0,0,0.50)', 'rgba(0,0,0,0.15)', 'transparent']}
                             pointerEvents="box-none"
                             style={[styles.topBar, {
                                 paddingTop: Math.max(16, insets.top),
@@ -4099,61 +4654,104 @@ export default function PlayerScreen() {
                         >
                             <View style={styles.topLeft}>
                                 <TouchableOpacity
-                                    style={styles.headerBtn}
+                                    style={styles.headerCircleBtn}
                                     onPress={handleClose}
-                                    hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                    hitSlop={{ top: 12, left: 12, right: 12, bottom: 12 }}
+                                    activeOpacity={0.7}
                                     accessibilityLabel="Go back"
                                 >
-                                    <Ionicons name="chevron-back" size={26} color="#fff" />
+                                    <Ionicons name="chevron-back" size={24} color="#fff" />
                                 </TouchableOpacity>
                                 <View style={styles.titleWrap}>
                                     <Text style={styles.title} numberOfLines={1}>{displayTitle}</Text>
                                     <View style={styles.metaChipRow} pointerEvents="none">
-                                        {isSeries ? (
-                                            <View style={styles.metaChipClean}>
-                                                <Text style={styles.metaChipTextClean}>{`S${currentSeason || 1} • E${currentEpisode || 1}`}</Text>
-                                                {activeQualityLabel && activeQualityLabel !== 'Auto' && (
-                                                    <>
-                                                        <Text style={styles.metaChipDot}>•</Text>
-                                                        <Text style={styles.metaChipTextClean}>{activeQualityLabel}</Text>
-                                                    </>
-                                                )}
+                                        {isSeries && (
+                                            <View style={styles.metaChip}>
+                                                <Ionicons name="film-outline" size={11} color="rgba(255, 255, 255, 0.7)" />
+                                                <Text style={styles.metaChipText}>{`S${currentSeason || 1} • E${currentEpisode || 1}`}</Text>
                                             </View>
-                                        ) : (
-                                            <View style={styles.metaChipClean}>
-                                                <Text style={styles.metaChipTextClean}>{activeQualityLabel || 'HD'}</Text>
+                                        )}
+                                        {activeQualityLabel && activeQualityLabel !== 'Auto' && (
+                                            <View style={[styles.metaChip, { borderColor: `${accentColor}55`, backgroundColor: `${accentColor}20` }]}>
+                                                <Ionicons name="sparkles" size={10} color={accentColor} />
+                                                <Text style={[styles.metaChipText, { color: accentColor }]}>{activeQualityLabel}</Text>
+                                            </View>
+                                        )}
+                                        {selectedTextTrack !== -1 && (
+                                            <View style={[styles.metaChip, { borderColor: 'rgba(255, 255, 255, 0.22)' }]}>
+                                                <Ionicons name="chatbubble-ellipses" size={10} color="#fff" />
+                                                <Text style={styles.metaChipText}>CC</Text>
+                                            </View>
+                                        )}
+                                        {contentFit !== 'contain' && (
+                                            <View style={[styles.metaChip, { borderColor: 'rgba(255, 255, 255, 0.22)' }]}>
+                                                <Ionicons name="expand" size={10} color="#fff" />
+                                                <Text style={styles.metaChipText}>{CONTENT_FIT_LABELS[contentFit]}</Text>
                                             </View>
                                         )}
                                     </View>
                                 </View>
                             </View>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                {/* Sleep Timer Badge if active */}
+                                {sleepRemainingSec !== null && (
+                                    <TouchableOpacity
+                                        style={[styles.clockPill, { borderColor: `${accentColor}66`, backgroundColor: `${accentColor}25` }]}
+                                        onPress={() => setSleepModalOpen(true)}
+                                        activeOpacity={0.75}
+                                        accessibilityLabel="Sleep timer active"
+                                    >
+                                        <Ionicons name="moon" size={11} color={accentColor} />
+                                        <Text style={[styles.clockPillText, { color: accentColor }]}>
+                                            {sleepTimerMinutes === 'end' ? 'End of Video' : `${Math.ceil(sleepRemainingSec / 60)}m`}
+                                        </Text>
+                                    </TouchableOpacity>
+                                )}
+                                {/* Live Clock & Ends-At Pill */}
+                                <TouchableOpacity
+                                    style={styles.clockPill}
+                                    onPress={cycleClockMode}
+                                    activeOpacity={0.75}
+                                    accessibilityLabel="Toggle clock display"
+                                >
+                                    <Ionicons name="time-outline" size={12} color="rgba(255, 255, 255, 0.7)" />
+                                    <Text style={styles.clockPillText}>
+                                        {clockMode === 'clock'
+                                            ? clockTime
+                                            : clockMode === 'ends' && endsAtText
+                                                ? endsAtText
+                                                : `${clockTime}${endsAtText ? ` • ${endsAtText}` : ''}`}
+                                    </Text>
+                                </TouchableOpacity>
                                 {hasEpisodes && (
                                     <TouchableOpacity
-                                        style={styles.headerBtn}
+                                        style={styles.headerCircleBtn}
                                         onPress={onEpisodesOpenCb}
                                         hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                        activeOpacity={0.7}
                                         accessibilityLabel="Episodes List"
                                     >
-                                        <Ionicons name="albums-outline" size={20} color="#fff" />
+                                        <Ionicons name="albums-outline" size={18} color="#fff" />
                                     </TouchableOpacity>
                                 )}
                                 <TouchableOpacity
-                                    style={styles.headerBtn}
+                                    style={styles.headerCircleBtn}
                                     onPress={() => { setIsLocked(true); setIsControlsVisible(false); }}
                                     hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                    activeOpacity={0.7}
                                     accessibilityLabel="Lock screen"
                                 >
-                                    <Ionicons name="lock-open-outline" size={20} color="#fff" />
+                                    <Ionicons name="lock-open-outline" size={18} color="#fff" />
                                 </TouchableOpacity>
                                 {!Platform.isTV && (
                                     <TouchableOpacity
-                                        style={styles.headerBtn}
+                                        style={styles.headerCircleBtn}
                                         onPress={() => ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE)}
                                         hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
+                                        activeOpacity={0.7}
                                         accessibilityLabel="Orientation"
                                     >
-                                        <Ionicons name="sync-outline" size={20} color="#fff" />
+                                        <Ionicons name="sync-outline" size={18} color="#fff" />
                                     </TouchableOpacity>
                                 )}
                             </View>
@@ -4162,20 +4760,34 @@ export default function PlayerScreen() {
                         {/* Center play/pause & 10s seek controls */}
                         {!isBuffering && (
                             <View style={styles.centerControls} pointerEvents="box-none">
-                                {/* Rewind 10s */}
-                                <TouchableOpacity
-                                    style={styles.centerBtnSecondary}
-                                    onPress={() => seekBy(-SEEK_STEP_S)}
-                                    hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                    activeOpacity={0.7}
-                                    accessibilityLabel="Rewind 10 seconds"
+                                {/* Rewind 10s (Tactile spring bounce + tilt) */}
+                                <Animated.View
+                                    style={{
+                                        transform: [
+                                            { scale: rewindBtnScale },
+                                            {
+                                                rotate: rewindBtnRotate.interpolate({
+                                                    inputRange: [-1, 0, 1],
+                                                    outputRange: ['-24deg', '0deg', '24deg'],
+                                                }),
+                                            },
+                                        ],
+                                    }}
                                 >
-                                    <MaterialIcons name="replay-10" size={32} color="#fff" />
-                                </TouchableOpacity>
+                                    <TouchableOpacity
+                                        style={[styles.centerBtnSecondary, { borderColor: `${accentColor}33` }]}
+                                        onPress={triggerRewindBtnPress}
+                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                        activeOpacity={0.7}
+                                        accessibilityLabel="Rewind 10 seconds"
+                                    >
+                                        <MaterialIcons name="replay-10" size={32} color="#fff" />
+                                    </TouchableOpacity>
+                                </Animated.View>
 
                                 {/* Hero Play / Pause */}
                                 <TouchableOpacity
-                                    style={styles.centerBtnPrimary}
+                                    style={[styles.centerBtnPrimary, { borderColor: `${accentColor}55`, shadowColor: accentColor }]}
                                     onPress={togglePlayPause}
                                     onPressIn={startBoost}
                                     onPressOut={endBoost}
@@ -4186,22 +4798,36 @@ export default function PlayerScreen() {
                                 >
                                     <Ionicons
                                         name={isPlaying ? 'pause' : 'play'}
-                                        size={44}
+                                        size={42}
                                         color="#fff"
                                         style={isPlaying ? undefined : { marginLeft: 3 }}
                                     />
                                 </TouchableOpacity>
 
-                                {/* Forward 10s */}
-                                <TouchableOpacity
-                                    style={styles.centerBtnSecondary}
-                                    onPress={() => seekBy(SEEK_STEP_S)}
-                                    hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                    activeOpacity={0.7}
-                                    accessibilityLabel="Fast forward 10 seconds"
+                                {/* Forward 10s (Tactile spring bounce + tilt) */}
+                                <Animated.View
+                                    style={{
+                                        transform: [
+                                            { scale: forwardBtnScale },
+                                            {
+                                                rotate: forwardBtnRotate.interpolate({
+                                                    inputRange: [-1, 0, 1],
+                                                    outputRange: ['-24deg', '0deg', '24deg'],
+                                                }),
+                                            },
+                                        ],
+                                    }}
                                 >
-                                    <MaterialIcons name="forward-10" size={32} color="#fff" />
-                                </TouchableOpacity>
+                                    <TouchableOpacity
+                                        style={[styles.centerBtnSecondary, { borderColor: `${accentColor}33` }]}
+                                        onPress={triggerForwardBtnPress}
+                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
+                                        activeOpacity={0.7}
+                                        accessibilityLabel="Fast forward 10 seconds"
+                                    >
+                                        <MaterialIcons name="forward-10" size={32} color="#fff" />
+                                    </TouchableOpacity>
+                                </Animated.View>
                             </View>
                         )}
 
@@ -4288,13 +4914,13 @@ export default function PlayerScreen() {
                                             style={[
                                                 styles.progressDot,
                                                 isProgressBarFocused && styles.progressDotFocused,
-                                                isDraggingTimeline && styles.progressDotDragging,
+                                                isDraggingTimeline && [styles.progressDotDragging, { borderColor: accentColor }],
                                                 {
                                                     left: progressWidth > 0
                                                         ? clamp(
-                                                            progressWidth * progressRatio - (isDraggingTimeline ? 9 : isProgressBarFocused ? 8 : 6),
+                                                            progressWidth * progressRatio - (isDraggingTimeline ? 9 : isProgressBarFocused ? 8 : 7),
                                                             0,
-                                                            progressWidth - (isDraggingTimeline ? 18 : isProgressBarFocused ? 16 : 12)
+                                                            progressWidth - (isDraggingTimeline ? 18 : isProgressBarFocused ? 16 : 14)
                                                         )
                                                         : 0,
                                                 }
@@ -4303,7 +4929,7 @@ export default function PlayerScreen() {
                                         >
                                             {/* Floating time bubble above the scrubber dot — visible during drag */}
                                             {isDraggingTimeline && (
-                                                <View style={styles.scrubTimeBubble} pointerEvents="none">
+                                                <View style={[styles.scrubTimeBubble, { borderColor: `${accentColor}88` }]} pointerEvents="none">
                                                     <Text style={styles.scrubTimeBubbleText}>
                                                         {`${formatTime(dragPreviewTime)} / ${formatTime(duration)}`}
                                                     </Text>
@@ -4312,9 +4938,15 @@ export default function PlayerScreen() {
                                         </View>
                                     </View>
                                 </View>
-                                <Text style={styles.timeText}>
-                                    {timeMode === 'remaining' ? `-${formatTime(duration - currentTime)}` : formatTime(duration)}
-                                </Text>
+                                <TouchableOpacity
+                                    onPress={() => setTimeMode(m => m === 'elapsed' ? 'remaining' : 'elapsed')}
+                                    hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
+                                    activeOpacity={0.6}
+                                >
+                                    <Text style={styles.timeText}>
+                                        {timeMode === 'remaining' ? `-${formatTime(duration - currentTime)}` : formatTime(duration)}
+                                    </Text>
+                                </TouchableOpacity>
                             </View>
 
                             <BottomMenuRow
@@ -4344,6 +4976,11 @@ export default function PlayerScreen() {
                                 qualityIconName={qualityIconName}
                                 activeVideoHeight={activeVideoHeight}
                                 accentColor={accentColor}
+                                isRepeat={isRepeat}
+                                onToggleRepeat={toggleRepeat}
+                                sleepRemainingSec={sleepRemainingSec}
+                                onSleepOpen={() => setSleepModalOpen(true)}
+                                onTakeSnapshot={handleTakeSnapshot}
                             />
                         </LinearGradient>
                 </Animated.View>
@@ -4526,6 +5163,24 @@ export default function PlayerScreen() {
                             Loading next episode…
                         </Text>
                     </Animated.View>
+                )}
+
+                {/* Auto-next countdown banner — shown while the finished
+                    episode's countdown runs. Cancel keeps the user on screen. */}
+                {autoNextCountdown !== null && !isLocked && !isResolvingNextEp && (
+                    <View style={[styles.autoNextBanner, { bottom: isControlsVisible ? 150 : 44 }]}>
+                        <Ionicons name="play-skip-forward-circle" size={17} color="#fff" />
+                        <Text style={styles.autoNextBannerText}>
+                            Next episode in {autoNextCountdown}s
+                        </Text>
+                        <TouchableOpacity
+                            style={styles.autoNextCancelBtn}
+                            activeOpacity={0.8}
+                            onPress={cancelAutoNext}
+                        >
+                            <Text style={styles.autoNextCancelText}>Cancel</Text>
+                        </TouchableOpacity>
+                    </View>
                 )}
 
                 {/* Error card */}
@@ -4766,6 +5421,60 @@ export default function PlayerScreen() {
                                         <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
                                     </TouchableOpacity>
                                 )}
+
+                                {/* Sleep Timer */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); setSleepModalOpen(true); }}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: sleepRemainingSec !== null ? 'rgba(167, 139, 250, 0.25)' : 'rgba(255, 255, 255, 0.08)' }]}>
+                                        <Ionicons name="moon-outline" size={20} color={sleepRemainingSec !== null ? accentColor : '#fff'} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Sleep Timer</Text>
+                                        <Text style={[styles.moreOptionValue, sleepRemainingSec !== null && { color: accentColor }]}>
+                                            {sleepRemainingSec !== null
+                                                ? (sleepTimerMinutes === 'end' ? 'Active: End of video' : `Active: ${Math.ceil(sleepRemainingSec / 60)}m left`)
+                                                : 'Off'}
+                                        </Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* Repeat Mode */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={toggleRepeat}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: isRepeat ? 'rgba(167, 139, 250, 0.25)' : 'rgba(255, 255, 255, 0.08)' }]}>
+                                        <Ionicons name="repeat" size={20} color={isRepeat ? accentColor : '#fff'} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Repeat Playback</Text>
+                                        <Text style={[styles.moreOptionValue, isRepeat && { color: accentColor }]}>
+                                            {isRepeat ? 'Looping current video' : 'Play once'}
+                                        </Text>
+                                    </View>
+                                    <View style={[styles.activeDotIndicator, { backgroundColor: isRepeat ? accentColor : 'transparent' }]} />
+                                </TouchableOpacity>
+
+                                {/* Frame Snapshot */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); handleTakeSnapshot(); }}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.15)' }]}>
+                                        <Ionicons name="camera-outline" size={20} color="#38bdf8" />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Frame Snapshot</Text>
+                                        <Text style={styles.moreOptionValue}>Save current frame to photos</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
                             </View>
                         </ScrollView>
                     </Pressable>
@@ -5070,6 +5779,11 @@ export default function PlayerScreen() {
                                                         <Text style={{ color: '#A78BFA', fontSize: 10, fontWeight: '800' }}>{q}</Text>
                                                     </View>
                                                 )}
+                                                {Array.isArray(st.languages) && st.languages.length > 0 && (
+                                                    <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 10, fontWeight: '700' }} numberOfLines={1}>
+                                                        {languageLabels(st.languages.slice(0, 2)).join(' • ')}
+                                                    </Text>
+                                                )}
                                             </View>
                                             <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
                                                 {st.title || st.name || ''}
@@ -5207,6 +5921,86 @@ export default function PlayerScreen() {
                     }
                 }}
             />
+
+            {/* Sleep Timer Modal */}
+            <Modal visible={sleepModalOpen} transparent animationType="fade" onRequestClose={() => setSleepModalOpen(false)}>
+                <Pressable style={styles.modalBackdrop} onPress={() => setSleepModalOpen(false)}>
+                    <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <Text style={styles.modalTitle}>Sleep Timer</Text>
+                        <View style={styles.modalHeaderBar} />
+                        <Text style={styles.modalDescription}>
+                            Automatically pause video playback and let the screen sleep.
+                        </Text>
+                        <View style={styles.chipGrid}>
+                            <ChipButton
+                                icon="close-circle-outline"
+                                label="Off"
+                                accent={sleepTimerMinutes === null}
+                                onPress={() => handleSetSleepTimer(null)}
+                            />
+                            {[15, 30, 45, 60, 90].map((min) => (
+                                <ChipButton
+                                    key={`sleep-${min}`}
+                                    icon="moon-outline"
+                                    label={`${min} min`}
+                                    accent={sleepTimerMinutes === min}
+                                    onPress={() => handleSetSleepTimer(min)}
+                                />
+                            ))}
+                            <ChipButton
+                                icon="stop-circle-outline"
+                                label="End of Video"
+                                accent={sleepTimerMinutes === 'end'}
+                                onPress={() => handleSetSleepTimer('end')}
+                            />
+                        </View>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Camera Snapshot Flash Effect */}
+            <Animated.View
+                pointerEvents="none"
+                style={[
+                    StyleSheet.absoluteFillObject,
+                    {
+                        backgroundColor: '#FFFFFF',
+                        opacity: snapshotFlashAnim,
+                        zIndex: 99998,
+                    },
+                ]}
+            />
+
+            {/* Modern Floating Quick Toast */}
+            {Boolean(quickToastMsg) && (
+                <Animated.View
+                    pointerEvents="none"
+                    style={[
+                        styles.quickToastPill,
+                        {
+                            opacity: quickToastAnim,
+                            transform: [
+                                {
+                                    translateY: quickToastAnim.interpolate({
+                                        inputRange: [0, 1],
+                                        outputRange: [-18, 0],
+                                    }),
+                                },
+                                {
+                                    scale: quickToastAnim.interpolate({
+                                        inputRange: [0, 1],
+                                        outputRange: [0.92, 1],
+                                    }),
+                                },
+                            ],
+                        },
+                    ]}
+                >
+                    <Ionicons name={quickToastIcon} size={15} color={accentColor} />
+                    <Text style={styles.quickToastText}>{quickToastMsg}</Text>
+                </Animated.View>
+            )}
+
             {isExiting && (
                 <Animated.View
                     style={[
@@ -5226,14 +6020,87 @@ const styles = StyleSheet.create({
     videoWrap: { flex: 1 },
     videoWrapCover: { transform: [{ scale: 1.35 }] },
     videoWrapFill: { transform: [{ scaleX: 1.6 }, { scaleY: 1.15 }] },
+    videoWrapCinema: { transform: [{ scaleX: 1.32 }, { scaleY: 0.88 }] },
     video: { width: '100%', height: '100%' },
     lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },
     lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 12, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(167,139,250,0.4)' },
     lockBadgeText: { color: '#A78BFA', fontSize: 13, fontWeight: '700' },
-    doubleTapRipple: { position: 'absolute', top: '35%', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.38)', borderRadius: 72, width: 100, height: 100, gap: 4 },
-    doubleTapLeft: { left: 24 },
-    doubleTapRight: { right: 24 },
-    doubleTapLabel: { color: '#fff', fontSize: 12, fontWeight: '800' },
+    doubleTapRippleContainer: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        width: '45%',
+        justifyContent: 'center',
+        zIndex: 40,
+    },
+    doubleTapLeftContainer: {
+        left: 0,
+        alignItems: 'flex-start',
+    },
+    doubleTapRightContainer: {
+        right: 0,
+        alignItems: 'flex-end',
+    },
+    doubleTapWaveArc: {
+        width: 175,
+        height: 220,
+        backgroundColor: 'rgba(12, 14, 26, 0.82)',
+        borderWidth: 1.5,
+        justifyContent: 'center',
+        alignItems: 'center',
+        elevation: 12,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+    },
+    doubleTapWaveArcLeft: {
+        borderTopRightRadius: 120,
+        borderBottomRightRadius: 120,
+        borderLeftWidth: 0,
+        paddingLeft: 22,
+        paddingRight: 10,
+    },
+    doubleTapWaveArcRight: {
+        borderTopLeftRadius: 120,
+        borderBottomLeftRadius: 120,
+        borderRightWidth: 0,
+        paddingRight: 22,
+        paddingLeft: 10,
+    },
+    doubleTapContent: {
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    doubleTapChevronRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginBottom: 6,
+    },
+    doubleTapDeltaPill: {
+        backgroundColor: 'rgba(255, 255, 255, 0.14)',
+        paddingHorizontal: 12,
+        paddingVertical: 3,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.25)',
+        marginBottom: 4,
+    },
+    doubleTapLabel: {
+        color: '#FFFFFF',
+        fontSize: 16,
+        fontWeight: '900',
+        fontVariant: ['tabular-nums'],
+        letterSpacing: 0.5,
+    },
+    doubleTapSubLabel: {
+        color: 'rgba(255, 255, 255, 0.70)',
+        fontSize: 10.5,
+        fontWeight: '800',
+        textTransform: 'uppercase',
+        letterSpacing: 1.2,
+    },
     boostToast: {
         position: 'absolute',
         top: 84,
@@ -5303,21 +6170,49 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.12)',
     },
+    headerCircleBtn: {
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+    },
+    clockPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingVertical: 5,
+        paddingHorizontal: 10,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+    },
+    clockPillText: {
+        color: 'rgba(255, 255, 255, 0.85)',
+        fontSize: 12,
+        fontWeight: '600',
+        fontVariant: ['tabular-nums'],
+        letterSpacing: 0.3,
+    },
     titleWrap: { flex: 1, minWidth: 0 },
     title: { color: '#fff', fontSize: 16, fontWeight: '700', letterSpacing: 0.2 },
-    metaChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 5, flexWrap: 'wrap' },
+    metaChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
     metaChip: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 4,
         paddingHorizontal: 8,
-        paddingVertical: 3,
+        paddingVertical: 2.5,
         borderRadius: 999,
-        backgroundColor: 'rgba(10, 12, 20, 0.55)',
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.14)',
     },
-    metaChipText: { color: '#A9DFFF', fontSize: 10.5, fontWeight: '700', letterSpacing: 0.4 },
+    metaChipText: { color: 'rgba(255, 255, 255, 0.85)', fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
     metaChipClean: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -5336,30 +6231,35 @@ const styles = StyleSheet.create({
     },
     centerControls: { position: 'absolute', top: '44%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
     centerBtnPrimary: {
-        width: 72,
-        height: 72,
-        borderRadius: 36,
+        width: 76,
+        height: 76,
+        borderRadius: 38,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(255, 255, 255, 0.16)',
-        borderWidth: 1.5,
-        borderColor: 'rgba(255, 255, 255, 0.28)',
-        elevation: 6,
+        backgroundColor: 'rgba(20, 22, 34, 0.70)',
+        borderWidth: 2,
+        borderColor: 'rgba(255, 255, 255, 0.35)',
+        elevation: 8,
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.35,
-        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.45,
+        shadowRadius: 14,
     },
     centerBtnSecondary: {
-        width: 52,
-        height: 52,
-        borderRadius: 26,
+        width: 54,
+        height: 54,
+        borderRadius: 27,
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: 'rgba(255, 255, 255, 0.10)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-        marginHorizontal: 32,
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.18)',
+        marginHorizontal: 36,
+        elevation: 4,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.3,
+        shadowRadius: 6,
     },
     bottomDock: {
         position: 'absolute',
@@ -5370,68 +6270,118 @@ const styles = StyleSheet.create({
         paddingTop: 32,
         paddingBottom: Platform.OS === 'ios' ? 24 : 12,
     },
-    trackRow: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 6, gap: 14 },
+    trackRow: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 10, gap: 14 },
     trackCenter: { flex: 1, justifyContent: 'center', paddingVertical: 10 },
-    timeText: { color: '#fff', fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'] },
+    timeText: { color: 'rgba(255, 255, 255, 0.88)', fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.3 },
     // During scrub the left time label turns cyan to signal drag mode
-    timeTextDragging: { color: '#A78BFA', fontWeight: '700', fontSize: 14 },
+    timeTextDragging: { color: '#fff', fontWeight: '700', fontSize: 13.5 },
     progressHitArea: { height: 44, justifyContent: 'center', width: '100%', overflow: 'visible' },
     // Taller hit area during drag so fast finger movements still register
     progressHitAreaDragging: { height: 56 },
-    progressTrack: { height: 3, borderRadius: 1.5, backgroundColor: 'rgba(255, 255, 255, 0.20)', overflow: 'hidden', width: '100%' },
-    progressTrackFocused: { height: 5, borderRadius: 2.5, backgroundColor: 'rgba(255, 255, 255, 0.35)' },
+    progressTrack: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255, 255, 255, 0.18)', overflow: 'hidden', width: '100%' },
+    progressTrackFocused: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255, 255, 255, 0.32)' },
     // Track becomes brighter and taller during scrub for visual affordance
-    progressTrackDragging: { height: 5, borderRadius: 2.5, backgroundColor: 'rgba(255, 255, 255, 0.30)' },
-    progressBuffer: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.35)', borderRadius: 999 },
+    progressTrackDragging: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255, 255, 255, 0.28)' },
+    progressBuffer: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.38)', borderRadius: 999 },
     progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#8B5CF6' },
-    progressDot: { position: 'absolute', top: 16, width: 12, height: 12, borderRadius: 6, backgroundColor: '#FFFFFF', elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.35, shadowRadius: 3 },
-    progressDotFocused: { top: 14, width: 16, height: 16, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 2, borderColor: '#8B5CF6', shadowColor: '#8B5CF6', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.8, shadowRadius: 6, elevation: 6 },
-    // Dot grows and glows white during scrub
-    progressDotDragging: { top: 13, width: 18, height: 18, borderRadius: 9, backgroundColor: '#FFFFFF', borderWidth: 2.5, borderColor: '#8B5CF6', shadowColor: '#8B5CF6', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.9, shadowRadius: 8, elevation: 8 },
+    progressDot: {
+        position: 'absolute',
+        top: 15,
+        width: 14,
+        height: 14,
+        borderRadius: 7,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 2,
+        borderColor: 'rgba(255, 255, 255, 0.5)',
+        elevation: 4,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.4,
+        shadowRadius: 3,
+    },
+    progressDotFocused: {
+        top: 14,
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 2,
+        borderColor: '#fff',
+        shadowColor: '#8B5CF6',
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.8,
+        shadowRadius: 6,
+        elevation: 6,
+    },
+    // Dot grows and glows during scrub
+    progressDotDragging: {
+        top: 13,
+        width: 18,
+        height: 18,
+        borderRadius: 9,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 2.5,
+        borderColor: '#8B5CF6',
+        shadowColor: '#8B5CF6',
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.9,
+        shadowRadius: 8,
+        elevation: 8,
+    },
     // Floating bubble that shows the seek preview time above the dot during drag
     scrubTimeBubble: {
         position: 'absolute',
         bottom: 34,
         left: '50%',
-        transform: [{ translateX: -48 }],
-        backgroundColor: 'rgba(12, 14, 22, 0.94)',
-        borderRadius: 8,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
+        transform: [{ translateX: -54 }],
+        backgroundColor: 'rgba(12, 14, 24, 0.96)',
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 5,
         alignItems: 'center',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.18)',
+        borderColor: 'rgba(255, 255, 255, 0.20)',
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
+        shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.5,
-        shadowRadius: 4,
-        elevation: 6,
+        shadowRadius: 8,
+        elevation: 8,
     },
     scrubTimeBubbleText: {
         color: '#fff',
         fontSize: 12,
-        fontWeight: '600',
+        fontWeight: '700',
         fontVariant: ['tabular-nums'],
         letterSpacing: 0.3,
     },
-    bottomMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 6 },
+    bottomMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingBottom: 4 },
 
     menuButton: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        paddingVertical: 8,
-        paddingHorizontal: 14,
+        gap: 6.5,
+        paddingVertical: 7,
+        paddingHorizontal: 13,
         borderRadius: 999,
-        backgroundColor: 'rgba(255, 255, 255, 0.12)',
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.16)',
     },
     menuButtonActive: {
         backgroundColor: 'rgba(139, 92, 246, 0.22)',
-        borderColor: 'rgba(139, 92, 246, 0.5)',
+        borderColor: 'rgba(139, 92, 246, 0.55)',
     },
-    menuButtonText: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 12.5, fontWeight: '600' },
+    menuButtonMuted: {
+        backgroundColor: 'rgba(239, 68, 68, 0.18)',
+        borderColor: 'rgba(239, 68, 68, 0.45)',
+    },
+    menuButtonText: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 12.5, fontWeight: '600', letterSpacing: 0.2 },
+    activeDotIndicator: {
+        width: 5,
+        height: 5,
+        borderRadius: 2.5,
+        marginLeft: 2,
+    },
 
     moreOptionsCard: {
         width: 480,
@@ -5607,6 +6557,114 @@ const styles = StyleSheet.create({
         fontSize: 12,
         fontWeight: '600',
     },
+    seekCenterContainer: {
+        position: 'absolute',
+        top: 32,
+        alignSelf: 'center',
+        borderRadius: 999,
+        backgroundColor: 'rgba(12, 14, 24, 0.92)',
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+        elevation: 14,
+        overflow: 'hidden',
+        zIndex: 999,
+    },
+    verticalIndicatorLeft: {
+        position: 'absolute',
+        left: 28,
+        top: '32%',
+        borderRadius: 999,
+        backgroundColor: 'rgba(12, 14, 24, 0.88)',
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+        elevation: 14,
+        overflow: 'hidden',
+        zIndex: 999,
+    },
+    verticalIndicatorRight: {
+        position: 'absolute',
+        right: 28,
+        top: '32%',
+        borderRadius: 999,
+        backgroundColor: 'rgba(12, 14, 24, 0.88)',
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+        elevation: 14,
+        overflow: 'hidden',
+        zIndex: 999,
+    },
+    verticalHudInner: {
+        alignItems: 'center',
+        paddingVertical: 14,
+        paddingHorizontal: 8,
+        width: 44,
+        gap: 8,
+    },
+    verticalIconCircle: {
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    verticalBarTrack: {
+        width: 5,
+        height: 85,
+        borderRadius: 2.5,
+        backgroundColor: 'rgba(255, 255, 255, 0.18)',
+        overflow: 'hidden',
+        justifyContent: 'flex-end',
+    },
+    verticalBarFill: {
+        width: '100%',
+        borderRadius: 2.5,
+    },
+    verticalPercentage: {
+        color: '#FFFFFF',
+        fontSize: 10,
+        fontWeight: '700',
+        fontVariant: ['tabular-nums'],
+        textAlign: 'center',
+    },
+    quickToastPill: {
+        position: 'absolute',
+        top: 28,
+        alignSelf: 'center',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 7,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        backgroundColor: 'rgba(14, 16, 26, 0.94)',
+        borderRadius: 999,
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.20)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.5,
+        shadowRadius: 16,
+        elevation: 16,
+        zIndex: 99999,
+    },
+    quickToastText: {
+        color: '#FFFFFF',
+        fontSize: 13,
+        fontWeight: '700',
+        letterSpacing: 0.2,
+    },
     seekHudInner: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -5759,6 +6817,44 @@ const styles = StyleSheet.create({
         fontSize: 14,
         fontWeight: '600',
         letterSpacing: 0.3,
+    },
+    autoNextBanner: {
+        position: 'absolute',
+        alignSelf: 'center',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: 'rgba(10, 10, 20, 0.85)',
+        paddingHorizontal: 16,
+        paddingVertical: 9,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: 'rgba(167, 139, 250, 0.45)',
+        elevation: 12,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.5,
+        shadowRadius: 8,
+        zIndex: 200,
+    },
+    autoNextBannerText: {
+        color: '#E2D9F3',
+        fontSize: 13.5,
+        fontWeight: '700',
+        letterSpacing: 0.2,
+    },
+    autoNextCancelBtn: {
+        backgroundColor: 'rgba(167, 139, 250, 0.25)',
+        borderWidth: 1,
+        borderColor: 'rgba(167, 139, 250, 0.5)',
+        borderRadius: 999,
+        paddingHorizontal: 12,
+        paddingVertical: 4,
+    },
+    autoNextCancelText: {
+        color: '#C4B5FD',
+        fontSize: 12,
+        fontWeight: '800',
     },
     loadingEpBadge: {
         backgroundColor: 'rgba(167, 139, 250, 0.15)',

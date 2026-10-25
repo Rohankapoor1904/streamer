@@ -22,7 +22,9 @@ import { darkTheme, lightTheme } from '../styles/theme';
 import * as Network from 'expo-network';
 import { isGatewayReady, startGatewayHealthPolling, verifyAndRestartPolling } from '../utils/GatewayReady';
 import { extensionManager } from '../utils/ExtensionManager';
+import { settingsLanguageToCode, languageLabels } from '../utils/languages';
 import AnimatedCard from '../components/AnimatedCard';
+import LanguagePill from '../components/LanguagePill';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
@@ -274,7 +276,12 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
       : `${stream.seeders}`
     : null;
 
+  const numSeeds = Number(stream.seeders || 0);
+  const isHighSeeds = numSeeds >= 50;
+  const isMediumSeeds = numSeeds >= 10 && numSeeds < 50;
+
   const handlePress = useCallback(() => {
+    try { Vibration.vibrate(12); } catch (_) {}
     onPlay(stream);
   }, [onPlay, stream]);
 
@@ -297,8 +304,23 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
           {stream.name || stream.addonName}
         </Text>
         {stream.quality && stream.quality !== 'Unknown' && (
-          <View style={[styles.qualityBadge, qColor ? { backgroundColor: qColor + '22', borderColor: qColor + '55' } : { backgroundColor: theme.colors.chipNeutral }]}>
-            <Text style={[styles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
+          <View style={[
+            styles.qualityBadge,
+            stream.quality === '4K' || stream.quality === '2160p'
+              ? { backgroundColor: 'rgba(167, 139, 250, 0.22)', borderColor: 'rgba(167, 139, 250, 0.65)', borderWidth: 1.2, flexDirection: 'row', alignItems: 'center' }
+              : qColor
+                ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
+                : { backgroundColor: theme.colors.chipNeutral }
+          ]}>
+            {(stream.quality === '4K' || stream.quality === '2160p') && (
+              <Ionicons name="sparkles" size={9} color="#A78BFA" style={{ marginRight: 3 }} />
+            )}
+            <Text style={[
+              styles.qualityText,
+              (stream.quality === '4K' || stream.quality === '2160p')
+                ? { color: '#A78BFA', fontWeight: '900', letterSpacing: 0.4 }
+                : qColor ? { color: qColor } : { color: theme.colors.textSecondary }
+            ]}>
               {stream.quality}
             </Text>
           </View>
@@ -311,9 +333,9 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
         )}
         {/* Cached badge — guaranteed instant playback */}
         {isCachedDebrid && (
-          <View style={[styles.streamPill, { backgroundColor: 'rgba(16,185,129,0.18)', borderColor: '#10B981', borderWidth: 1 }]}>
-            <Ionicons name="flash" size={9} color="#10B981" />
-            <Text style={[styles.streamPillText, { color: '#10B981', fontWeight: '800' }]}>Cached</Text>
+          <View style={[styles.streamPill, { backgroundColor: 'rgba(16,185,129,0.22)', borderColor: '#10B981', borderWidth: 1.2 }]}>
+            <Ionicons name="flash" size={10} color="#10B981" />
+            <Text style={[styles.streamPillText, { color: '#10B981', fontWeight: '900', letterSpacing: 0.3 }]}>CACHED</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
@@ -350,32 +372,67 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
         ) : null}
         {/* Seeder count badge */}
         {seederLabel && (
-          <View style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground }]}>
-            <Ionicons name="people-outline" size={11} color={theme.colors.textSecondary} />
-            <Text style={[styles.metaPillText, { color: theme.colors.textSecondary }]}>{seederLabel} seeds</Text>
+          <View style={[
+            styles.metaPill,
+            isHighSeeds
+              ? { backgroundColor: 'rgba(16, 185, 129, 0.16)', borderColor: 'rgba(16, 185, 129, 0.38)', borderWidth: 1 }
+              : isMediumSeeds
+                ? { backgroundColor: 'rgba(56, 189, 248, 0.14)', borderColor: 'rgba(56, 189, 248, 0.35)', borderWidth: 1 }
+                : { backgroundColor: theme.colors.inputBackground }
+          ]}>
+            <Ionicons
+              name={isHighSeeds ? "flame" : isMediumSeeds ? "people" : "people-outline"}
+              size={11}
+              color={isHighSeeds ? "#10B981" : isMediumSeeds ? "#38BDF8" : theme.colors.textSecondary}
+            />
+            <Text style={[
+              styles.metaPillText,
+              {
+                color: isHighSeeds ? "#10B981" : isMediumSeeds ? "#38BDF8" : theme.colors.textSecondary,
+                fontWeight: isHighSeeds ? '800' : '700',
+              }
+            ]}>
+              {seederLabel} seeds
+            </Text>
           </View>
         )}
-        {stream.languages && stream.languages.length > 0 && (
-          <View style={{ flexDirection: 'row', gap: 4 }}>
-            {stream.languages.slice(0, 3).map((flag, idx) => (
-              <View key={`flag-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
-              </View>
-            ))}
-          </View>
-        )}
-        {specs.map((spec, idx) => (
-          <View key={`series-stream-spec-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
-          </View>
-        ))}
+        <LanguagePill languages={stream.languages} theme={theme} />
+        {specs.map((spec, idx) => {
+          const isHdrOrDv = spec === 'DV' || spec === 'HDR';
+          const isAtmos = spec === 'Atmos';
+          return (
+            <View
+              key={`series-stream-spec-${idx}`}
+              style={[
+                styles.metaPill,
+                isHdrOrDv
+                  ? { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.4)', borderWidth: 1 }
+                  : isAtmos
+                    ? { backgroundColor: 'rgba(167, 139, 250, 0.16)', borderColor: 'rgba(167, 139, 250, 0.4)', borderWidth: 1 }
+                    : { backgroundColor: theme.colors.inputBackground },
+                { marginRight: 0 }
+              ]}
+            >
+              <Text
+                style={{
+                  fontSize: 10,
+                  fontWeight: '800',
+                  color: isHdrOrDv ? '#F59E0B' : isAtmos ? '#A78BFA' : theme.colors.textSecondary,
+                  letterSpacing: 0.2,
+                }}
+              >
+                {spec}
+              </Text>
+            </View>
+          );
+        })}
       </View>
     </AnimatedCard>
   );
 });
 
 // Phase 1 Source Card for StreamListScreen (Vega Architecture)
-const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
+const SourceCardItem = React.memo(({ source, theme, onTap, isLoading, hasError }) => {
   const qColor = getQualityColor(source.quality);
   const specs = extractStreamSpecs(source.postTitle);
   const isAddon = !!source.isAddon;
@@ -386,17 +443,19 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
         styles.streamCard,
         {
           backgroundColor: theme.colors.surface,
-          borderColor: isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(167,139,250,0.3)',
+          borderColor: hasError
+            ? 'rgba(248,113,113,0.45)'
+            : isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(167,139,250,0.3)',
           opacity: isLoading ? 0.7 : 1,
         },
       ]}
       onPress={() => onTap(source)}
     >
       <View style={styles.streamHeader}>
-        <View style={[styles.playIconContainer, { backgroundColor: isAddon ? '#2563EB' : '#7C5CBF' }]}>
+        <View style={[styles.playIconContainer, { backgroundColor: hasError ? '#B91C1C' : isAddon ? '#2563EB' : '#7C5CBF' }]}>
           {isLoading
             ? <ActivityIndicator size={12} color="#fff" />
-            : <Ionicons name={isAddon ? "extension-puzzle-outline" : "server-outline"} size={13} color="#fff" />}
+            : <Ionicons name={hasError ? "refresh" : isAddon ? "extension-puzzle-outline" : "server-outline"} size={13} color="#fff" />}
         </View>
         <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {source.providerName}
@@ -419,13 +478,24 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
           )
         )}
         <View style={[styles.streamPill, {
-          backgroundColor: isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(167,139,250,0.18)',
-          borderColor: isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(167,139,250,0.4)',
+          backgroundColor: hasError
+            ? 'rgba(248,113,113,0.15)'
+            : isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(167,139,250,0.18)',
+          borderColor: hasError
+            ? 'rgba(248,113,113,0.4)'
+            : isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(167,139,250,0.4)',
           borderWidth: 1,
         }]}>
-          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#A78BFA"} />
-          <Text style={[styles.streamPillText, { color: isAddon ? "#3B82F6" : "#A78BFA", fontWeight: '800' }]}>
-            {isLoading ? 'Loading...' : 'Tap to load'}
+          <Ionicons
+            name={isLoading ? "sync" : hasError ? "alert-circle-outline" : "flash-outline"}
+            size={10}
+            color={hasError ? '#F87171' : isAddon ? "#3B82F6" : "#A78BFA"}
+          />
+          <Text style={[styles.streamPillText, {
+            color: hasError ? '#F87171' : isAddon ? "#3B82F6" : "#A78BFA",
+            fontWeight: '800',
+          }]}>
+            {isLoading ? 'Loading...' : hasError ? 'No streams — tap to retry' : 'Tap to load'}
           </Text>
         </View>
       </View>
@@ -441,15 +511,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
             <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{source.size}</Text>
           </View>
         ) : null}
-        {Array.isArray(source.languages) && source.languages.length > 0 && (
-          <View style={{ flexDirection: 'row', gap: 4 }}>
-            {source.languages.slice(0, 3).map((flag, idx) => (
-              <View key={`series-srcflag-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.textSecondary }}>{flag}</Text>
-              </View>
-            ))}
-          </View>
-        )}
+        <LanguagePill languages={source.languages} theme={theme} />
         {specs.map((spec, idx) => (
           <View key={`series-spec-${idx}`} style={[styles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
             <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
@@ -475,6 +537,7 @@ const StreamListScreen = ({ route, navigation }) => {
   const [providerStatuses, setProviderStatuses] = useState({});
   const [loadingStreams, setLoadingStreams] = useState(true);
   const [loadingSourceIds, setLoadingSourceIds] = useState(() => new Set());
+  const [failedSourceIds, setFailedSourceIds] = useState(() => new Set());
   const [activeAddonTab, setActiveAddonTab] = useState(targetProviderName || 'All');
   const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
   const pendingStreamBatchRef = useRef([]);
@@ -506,6 +569,7 @@ const StreamListScreen = ({ route, navigation }) => {
     setStreams([]);
     setSources([]);
     setProviderStatuses({});
+    setFailedSourceIds(new Set());
     void loadStreams(controller.signal);
     return () => {
       controller.abort();
@@ -522,11 +586,12 @@ const StreamListScreen = ({ route, navigation }) => {
 
   const sortStreams = useCallback((arr) => [...arr].sort((a, b) => {
     const rankMap = (typeof QUALITY_RANK !== 'undefined' && QUALITY_RANK) || { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
-    const LANGUAGE_FLAGS = { English: 'EN', Spanish: 'ES', French: 'FR', German: 'DE', Italian: 'IT', Portuguese: 'PT', Russian: 'RU', Hindi: 'HI', Japanese: 'JA', Korean: 'KO', Chinese: 'ZH' };
-    const prefLang = settings?.audioLanguage && settings.audioLanguage !== 'None' ? LANGUAGE_FLAGS[settings.audioLanguage] : null;
+    const prefLang = settingsLanguageToCode(settings?.audioLanguage);
     if (prefLang) {
-      const hasA = a.languages && (a.languages.includes(prefLang) || a.languages.includes('MULTI'));
-      const hasB = b.languages && (b.languages.includes(prefLang) || b.languages.includes('MULTI'));
+      const matches = (s) => Array.isArray(s?.languages)
+        && (s.languages.includes(prefLang) || s.languages.includes('MULTI') || s.languages.includes('DUAL'));
+      const hasA = matches(a);
+      const hasB = matches(b);
       if (hasA && !hasB) return -1;
       if (!hasA && hasB) return 1;
     }
@@ -579,6 +644,7 @@ const StreamListScreen = ({ route, navigation }) => {
     setStreams([]);
     setSources([]);
     setProviderStatuses({});
+    setFailedSourceIds(new Set());
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
     const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
     (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -744,8 +810,11 @@ const StreamListScreen = ({ route, navigation }) => {
         streamType,
         signal,
         addSource,
-        handleProviderStatus
-        // On-demand: do NOT pass addStream here! Streams load only when user taps a card!
+        handleProviderStatus,
+        // Auto-resolve the first few matched providers so playable streams
+        // start appearing without the user tapping cards one by one.
+        (providerStreams) => queueStreams(providerStreams, signal),
+        3 // bandwidth guard — remaining providers stay tap-to-load
       ).catch(err => {
         console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
         return [];
@@ -766,6 +835,13 @@ const StreamListScreen = ({ route, navigation }) => {
     // Per-source guard: tapping a different provider while one resolves is
     // allowed (parallel Phase-2 extraction); only the same card is blocked.
     if (loadingSourceIds.has(source.providerValue)) return;
+    const markFailed = () => setFailedSourceIds(prev => new Set(prev).add(source.providerValue));
+    const markOk = () => setFailedSourceIds(prev => {
+      if (!prev.has(source.providerValue)) return prev;
+      const next = new Set(prev);
+      next.delete(source.providerValue);
+      return next;
+    });
     setLoadingSourceIds(prev => new Set(prev).add(source.providerValue));
     try {
       let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '') || id;
@@ -799,10 +875,13 @@ const StreamListScreen = ({ route, navigation }) => {
         );
 
         if (!fetchedStreams || fetchedStreams.length === 0) {
-          Alert.alert('No Streams Found', `Could not find streams from ${source.providerName || 'this addon'}.`);
+          // Inline card state instead of a blocking alert — the user stays in
+          // context and can tap other sources or retry.
+          markFailed();
           return;
         }
 
+        markOk();
         queueStreams(fetchedStreams);
         if (source.providerName) {
           setActiveAddonTab(source.providerName);
@@ -836,14 +915,20 @@ const StreamListScreen = ({ route, navigation }) => {
         effectiveMeta,
         streamType,
         season,
-        episode
+        episode,
+        null,
+        null,
+        // Phase-1 matched alternate posts — retried automatically when the
+        // primary post's page is dead or stream-less.
+        source.altPostLinks
       );
 
       if (!fetchedStreams || fetchedStreams.length === 0) {
-        Alert.alert('No Streams Found', `Could not extract playable streams from ${source.providerName || 'this source'}.`);
+        markFailed();
         return;
       }
 
+      markOk();
       // Add to streams state so they appear in the UI
       queueStreams(fetchedStreams);
 
@@ -853,7 +938,7 @@ const StreamListScreen = ({ route, navigation }) => {
       }
     } catch (e) {
       console.warn('[StreamListScreen] handleSourceTap error:', e?.message || e);
-      Alert.alert('Playback Error', 'Failed to extract stream for this source.');
+      markFailed();
     } finally {
       setLoadingSourceIds(prev => {
         const next = new Set(prev);
@@ -1005,6 +1090,13 @@ const StreamListScreen = ({ route, navigation }) => {
                 </>
               )}
 
+              {Array.isArray(stream.languages) && stream.languages.length > 0 && (
+                <>
+                  <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Languages</Text>
+                  <Text style={[styles.modalValue, { color: theme.colors.text }]}>{languageLabels(stream.languages).join(', ')}</Text>
+                </>
+              )}
+
               {stream.infoHash && (
                 <>
                   <Text style={[styles.modalLabel, { color: theme.colors.textSecondary }]}>Info Hash</Text>
@@ -1107,7 +1199,9 @@ const StreamListScreen = ({ route, navigation }) => {
             {(streams.length > 0 || sources.length > 0) && (
               <View style={{ backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
                 <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '800' }}>
-                  {streams.length + sources.length} Sources
+                  {streams.length > 0
+                    ? `${streams.length} stream${streams.length === 1 ? '' : 's'} • ${sources.length} source${sources.length === 1 ? '' : 's'}`
+                    : `${sources.length} source${sources.length === 1 ? '' : 's'}`}
                 </Text>
               </View>
             )}
@@ -1165,6 +1259,7 @@ const StreamListScreen = ({ route, navigation }) => {
                     theme={theme}
                     onTap={handleSourceTap}
                     isLoading={loadingSourceIds.has(source.providerValue)}
+                    hasError={failedSourceIds.has(source.providerValue)}
                   />
                 ))}
 
