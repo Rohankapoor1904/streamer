@@ -115,12 +115,9 @@ const EXTERNAL_PLAYER_PACKAGES = [
 const ERROR_DEBOUNCE_INITIAL_MS = 10000;
 const ERROR_DEBOUNCE_MIDPLAY_MS = 20000;
 
-// The cinematic intro (title/logo wipe over the backdrop) is the first thing
-// the user sees when opening a video. Guarantee it a minimum showcase window
-// before the overlay fades out to reveal playback — VLC can report the very
-// first progress tick / full buffer within ~0.5s, which used to cut the intro
-// before it was even visible.
-const MIN_OVERLAY_DISPLAY_MS = 2800;
+// Zero minimum showcase window so the initial loading screen dismisses immediately
+// the moment VLC starts playback or delivers decoded frames, eliminating audio/video desync.
+const MIN_OVERLAY_DISPLAY_MS = 0;
 
 // Default UA used when a stream does not carry its own User-Agent header.
 const DEFAULT_VLC_USER_AGENT =
@@ -2364,87 +2361,63 @@ export default function PlayerScreen() {
             : (Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
                 ? effectiveStartTime
                 : (savedPositionRef.current || savedPosition || 0));
-        // No resume seek needed at all — allow dismissal once first frame is painted or progress ticks advance
-        if (targetPos <= 10) return isFirstFrameRenderedRef.current || progressTicksRef.current >= 3;
-        // Resume seek is required but has NOT been issued to VLC yet — keep the
-        // overlay covering until the seek has actually been sent. Without this
-        // guard, !initialSeekDoneRef.current was truthy on mount and the old
-        // `!done || pos<=10` condition returned true instantly, dismissing the
-        // overlay before VLC ever received the seek command.
+        // Dismissal allowed as soon as first decoded frame is rendered or progress advances
+        if (targetPos <= 10) return isFirstFrameRenderedRef.current || progressTicksRef.current >= 1;
+        // Resume seek: allow instant dismissal if seek sent and frames rendered or live position is advancing
         if (!initialSeekDoneRef.current) return false;
         const livePos = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0);
-        // Tolerate a small keyframe gap below the exact seek target.
-        if (livePos >= targetPos - 5 && (isFirstFrameRenderedRef.current || progressTicksRef.current >= 2)) return true;
-        // Safety: if playback has been actively advancing for several ticks
-        // (livePos > 2) the resume target gate must not stay stuck forever
-        // when a direct stream couldn't honour the exact seek position.
-        if (progressTicksRef.current >= 8 && (livePos > 2 || lastProgressTimeRef.current > 2)) return true;
+        if (livePos >= targetPos - 5 || progressTicksRef.current >= 2 || isFirstFrameRenderedRef.current) return true;
+        if (progressTicksRef.current >= 4) return true;
         return false;
     }, [startTime, savedPosition, route.params]);
 
     // Shared helper: trigger the initial overlay dismiss sequence.
-    // Called from onVlcProgress, onVlcBuffer (rate=100), onVlcLoad, or the
+    // Called from onVlcPlaying, onVlcProgress, onVlcBuffer (rate=100), onVlcLoad, or the
     // wall-clock fallback timer. Idempotent — safe to call multiple times.
     const dismissInitialOverlay = useCallback(() => {
         if (overlayDismissedRef.current) return; // already dismissed — no-op
-        // Guarantee the intro logo/title wipe a minimum showcase window. If
-        // VLC is ready sooner, defer the dismiss until the window elapses
-        // instead of cutting the animation off before it was visible.
-        const elapsed = Date.now() - overlayShownAtRef.current;
-        const remaining = MIN_OVERLAY_DISPLAY_MS - elapsed;
-        if (remaining > 0) {
-            if (overlayDismissTimerRef.current) return; // dismissal already scheduled
-            overlayDismissTimerRef.current = setTimeout(() => {
-                overlayDismissTimerRef.current = null;
-                dismissInitialOverlay();
-            }, remaining + 30);
-            return;
-        }
         overlayDismissedRef.current = true;
         hasReceivedProgressRef.current = true;
+
+        if (overlayDismissTimerRef.current) {
+            clearTimeout(overlayDismissTimerRef.current);
+            overlayDismissTimerRef.current = null;
+        }
         if (overlayFallbackTimerRef.current) {
             clearTimeout(overlayFallbackTimerRef.current);
             overlayFallbackTimerRef.current = null;
         }
-        // Complete the title/logo wipe, then fade the whole overlay out.
-        // The overlay stays mounted during the fade (showInitialLoad only
-        // flips once the animation finishes); every VLC handler already
-        // respects overlayDismissedRef, so audio/video can start underneath
-        // without the old "audio playing behind a stuck overlay" bug.
+
+        // Complete progress animation and smoothly fade out initial overlay (200ms)
+        // so video frames are instantly revealed when background audio starts playing.
         progressAnim.stopAnimation();
-        Animated.parallel([
-            Animated.timing(progressAnim, {
-                toValue: 1,
-                duration: 320,
-                easing: Easing.out(Easing.ease),
-                useNativeDriver: true,
-            }),
-            Animated.timing(overlayOpacity, {
-                toValue: 0,
-                duration: 480,
-                delay: 160,
-                easing: Easing.in(Easing.ease),
-                useNativeDriver: true,
-            }),
-        ]).start();
-        // Hard safety net: whatever happens to the animation (interruption,
-        // dropped frame callback), the overlay always unmounts.
-        if (overlayDismissTimerRef.current) clearTimeout(overlayDismissTimerRef.current);
+        setIsBuffering(false);
+
+        Animated.timing(overlayOpacity, {
+            toValue: 0,
+            duration: 200,
+            easing: Easing.out(Easing.ease),
+            useNativeDriver: true,
+        }).start(() => {
+            setShowInitialLoad(false);
+        });
+
+        // Hard safety net: ensure overlay is unmounted even if animation callback drops
         overlayDismissTimerRef.current = setTimeout(() => {
             overlayDismissTimerRef.current = null;
             setIsBuffering(false);
             setShowInitialLoad(false);
-        }, 1100);
+        }, 260);
     }, [progressAnim, overlayOpacity]);
 
     const onVlcPlaying = useCallback(() => {
         isFirstFrameRenderedRef.current = true;
         setIsFirstFrameRendered(true);
         cancelErrorDebounce();
-        if (hasLandedAtResumeTarget()) {
-            dismissInitialOverlay();
-        }
-    }, [cancelErrorDebounce, hasLandedAtResumeTarget, dismissInitialOverlay]);
+        setIsBuffering(false);
+        // Instant dismiss so audio and video are in lockstep without stuck loading animation
+        dismissInitialOverlay();
+    }, [cancelErrorDebounce, dismissInitialOverlay]);
 
     const onVlcLoad = useCallback((meta) => {
         // FIX[7]: a fast errorâ†’load sequence (e.g. VLC re-probing) must cancel
@@ -2601,23 +2574,15 @@ export default function PlayerScreen() {
         }
 
         if (!overlayDismissedRef.current) {
-            // VLC is delivering data — start a wall-clock fallback on the very
-            // first tick so the overlay can't stay stuck if ct never leaves 0.
-            // (The dismiss itself is gated on MIN_OVERLAY_DISPLAY_MS.)
+            // VLC is delivering playback data — dismiss the initial loading overlay
+            // immediately so video frames reveal without delaying while audio plays.
             if (progressTicksRef.current === 1 && !overlayFallbackTimerRef.current) {
-                // TV needs more time for the first decoded frame after data arrives.
-                const progressFallbackMs = Platform.isTV ? 12000 : 8000;
+                const progressFallbackMs = Platform.isTV ? 8000 : 5000;
                 overlayFallbackTimerRef.current = setTimeout(() => {
                     dismissInitialOverlay();
                 }, progressFallbackMs);
             }
-            // Dismiss only when playback time is genuinely advancing. Progress
-            // ticks alone prove nothing — VLC emits them while ct is still 0,
-            // which used to cut the intro logo after a single ~0.3s tick.
-            // Also wait until VLC has landed on the resume seek target: dismissing
-            // before that shows the raw black surface and the visible timeline
-            // jump to the saved position instead of an already-running movie.
-            if (ct > 0 && !isSeekingRef.current && hasLandedAtResumeTarget()) {
+            if ((ct > 0 || progressTicksRef.current >= 1) && !isSeekingRef.current) {
                 dismissInitialOverlay();
             }
         } else if (ct > lastProgressTimeRef.current + 0.05) {
@@ -2711,12 +2676,8 @@ export default function PlayerScreen() {
         }
 
         // Buffer full (rate >= 100): VLC's decoder is ready or starting output.
-        // Synchronize dismissal strictly with first rendered frame & resume target landing
-        // to prevent premature dismissal revealing blank black surface with 00:00 timeline.
         if (!buffering) {
-            if (isFirstFrameRenderedRef.current && hasLandedAtResumeTarget()) {
-                dismissInitialOverlay();
-            }
+            dismissInitialOverlay();
             return;
         }
 
@@ -4926,16 +4887,7 @@ export default function PlayerScreen() {
                                                 }
                                             ]}
                                             pointerEvents="none"
-                                        >
-                                            {/* Floating time bubble above the scrubber dot — visible during drag */}
-                                            {isDraggingTimeline && (
-                                                <View style={[styles.scrubTimeBubble, { borderColor: `${accentColor}88` }]} pointerEvents="none">
-                                                    <Text style={styles.scrubTimeBubbleText}>
-                                                        {`${formatTime(dragPreviewTime)} / ${formatTime(duration)}`}
-                                                    </Text>
-                                                </View>
-                                            )}
-                                        </View>
+                                        />
                                     </View>
                                 </View>
                                 <TouchableOpacity
@@ -4992,7 +4944,7 @@ export default function PlayerScreen() {
                             styles.stremioLoaderContainer, 
                             { backgroundColor: '#0c0c12', opacity: overlayOpacity }
                         ]} 
-                        pointerEvents="auto"
+                        pointerEvents={overlayDismissedRef.current ? "none" : "auto"}
                     >
                         {/* Full-screen Background Banner with layered cinematic scrim */}
                         {!finalBackground ? (
@@ -6327,32 +6279,6 @@ const styles = StyleSheet.create({
         shadowOpacity: 0.9,
         shadowRadius: 8,
         elevation: 8,
-    },
-    // Floating bubble that shows the seek preview time above the dot during drag
-    scrubTimeBubble: {
-        position: 'absolute',
-        bottom: 34,
-        left: '50%',
-        transform: [{ translateX: -54 }],
-        backgroundColor: 'rgba(12, 14, 24, 0.96)',
-        borderRadius: 10,
-        paddingHorizontal: 12,
-        paddingVertical: 5,
-        alignItems: 'center',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.20)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.5,
-        shadowRadius: 8,
-        elevation: 8,
-    },
-    scrubTimeBubbleText: {
-        color: '#fff',
-        fontSize: 12,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-        letterSpacing: 0.3,
     },
     bottomMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingBottom: 4 },
 

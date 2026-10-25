@@ -1721,5 +1721,20 @@ npm run type-check  # Run compiler diagnostics check
     ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
     ```
 
+- **Player Timeline Box Glitch & Startup Audio/Animation Desync Fixes (Session 80 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "player k timestamp ko move karte h tab ye box shoe hota h fix it and player k starting k aniation show hota rahta h background voice start ho zati h isse bhi fix karo ....".
+  * **ROOT CAUSES & FIXES**:
+    1. **Timeline Scrubber Box Glitch**:
+       - Root cause: `scrubTimeBubble` was nested inside `styles.progressDot` (`width: 18, height: 18`) without explicit width. On Android, Yoga collapsed the 21-character text into an 18px column where every character wrapped onto a new line, creating an unsightly 315px tall vertical purple-bordered capsule cutting across the screen.
+       - Fix: Removed `scrubTimeBubble` from `progressDot` and removed obsolete styles from `styles`. Scrubber dot now renders smoothly, and preview time remains clearly visible on the bottom-left timestamp (`styles.timeTextDragging`).
+    2. **Startup Loading Animation Desync with Audio**:
+       - Root cause: `MIN_OVERLAY_DISPLAY_MS` was set to `2800ms`, forcing an artificial 2.8s wait after VLC started playing. In addition, `hasLandedAtResumeTarget()` required `progressTicksRef.current >= 8` (an extra 2s) and the fade had a 160ms delay + 480ms duration + 1100ms unmount timeout. This caused the audio to play for 3-5 seconds while the full-screen loading title animation covered the video.
+       - Fix: Set `MIN_OVERLAY_DISPLAY_MS = 0`, upgraded `onVlcPlaying` and `onVlcProgress` to trigger `dismissInitialOverlay()` immediately, and streamlined `dismissInitialOverlay()` to a fast 200ms native driver fade with instant `pointerEvents="none"`. Frames and audio are now revealed simultaneously.
+  * **VERIFICATION**:
+    - TypeScript Type Check: **PASS** (`npm run type-check` — 0 errors).
+    - Unit Tests: **PASS** (`npm test` 36/36 suites passed, 373/373 tests passed).
+  * **FILES CHANGED**: [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js), [`docs/features/PLAYER_BUG_FIXES_TIMELINE_AND_STARTUP.md`](file:///d:/streamer/adm/docs/features/PLAYER_BUG_FIXES_TIMELINE_AND_STARTUP.md), [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md).
+
+
 
 
