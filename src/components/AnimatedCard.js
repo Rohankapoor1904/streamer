@@ -1,5 +1,5 @@
-import React, { useRef, useCallback, useState } from 'react';
-import { Animated, TouchableOpacity, Platform } from 'react-native';
+import React, { useRef, useCallback, useState, useEffect } from 'react';
+import { Animated, Easing, TouchableOpacity, Platform } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -7,7 +7,8 @@ const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 /**
  * AnimatedCard
  * High-performance UI card with immediate full visibility (zero blank card bugs),
- * tactile touch-down spring scaling, and TV focus state handling.
+ * tactile touch-down spring scaling, a soft entrance fade-and-rise on mount,
+ * and TV focus state handling.
  * Memoized to prevent re-render cascades during fast list flings.
  */
 const AnimatedCard = ({
@@ -18,13 +19,38 @@ const AnimatedCard = ({
   style,
   disabled = false,
   activeOpacity = 0.85,
+  animateEntrance = true,
   ...rest
 }) => {
   const isTV = Platform.isTV;
   const pressScale = useRef(new Animated.Value(1)).current;
   const focusScale = useRef(new Animated.Value(1)).current;
+  // Entrance: cards fade in and rise a few px — subtle enough to stay smooth
+  // inside fast-scrolling FlashLists, but removes the harsh "pop" on mount.
+  const entranceOpacity = useRef(new Animated.Value(isTV || !animateEntrance ? 1 : 0)).current;
+  const entranceTranslate = useRef(new Animated.Value(isTV || !animateEntrance ? 0 : 10)).current;
+  const entrancePlayed = useRef(false);
   const [isFocused, setIsFocused] = useState(false);
   const { theme } = useTheme();
+
+  useEffect(() => {
+    if (isTV || !animateEntrance || entrancePlayed.current) return;
+    entrancePlayed.current = true;
+    Animated.parallel([
+      Animated.timing(entranceOpacity, {
+        toValue: 1,
+        duration: 220,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+      Animated.timing(entranceTranslate, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [isTV, animateEntrance, entranceOpacity, entranceTranslate]);
 
   const handlePressIn = useCallback(() => {
     if (isTV || disabled) return;
@@ -70,11 +96,15 @@ const AnimatedCard = ({
 
   const cardTransform = isTV
     ? [{ scale: focusScale }]
-    : [{ scale: pressScale }];
+    : [{ scale: pressScale }, { translateY: entranceTranslate }];
 
   const combinedStyle = [
     style,
-    { transform: cardTransform, opacity: disabled ? 0.65 : 1 },
+    {
+      transform: cardTransform,
+      opacity: entranceOpacity,
+    },
+    disabled && { opacity: 0.65 },
     isTV && isFocused && {
       borderColor: theme?.colors?.primary || '#E50914',
       borderWidth: 1.5,

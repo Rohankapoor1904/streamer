@@ -6,7 +6,7 @@ import * as Network from 'expo-network';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Alert, Linking as RNLinking, AppState } from 'react-native';
 import { getFilenameFromUrl } from '../utils/formatters';
-import { DEFAULT_ADDONS, fetchAddonManifest, getInbuiltAddons } from '../utils/addons';
+import { LEGACY_DEFAULT_ADDONS, fetchAddonManifest, getInbuiltAddons } from '../utils/addons';
 import { validateStreamUrl } from '../utils/urlValidator';
 import { logError, logWarning } from '../utils/logger';
 import { cleanupStaleStorageKeys } from '../utils/storageMaintenance';
@@ -21,6 +21,10 @@ const STORAGE_KEY = '@adm_downloads_v1';
 const SETTINGS_KEY = '@adm_settings_v1';
 const DISCOVERED_STREMIO_HOST_KEY = '@adm_stremio_host_v1';
 const ADDONS_KEY = '@adm_addons_v1';
+// One-time migration: every previously-preset Stremio addon (the old 11 and
+// the short-lived v1.2.42 curated four) is stripped so addons become fully
+// manual — users re-add what they want from the Addons screen.
+const ADDON_PRESETS_MIGRATION_KEY = '@adm_addon_presets_v3_manual_addons';
 let cachedInferredHost = undefined;
 const HTTP_URL_PATTERN = /^https?:\/\//i;
 const MAGNET_URL_PATTERN = /^magnet:\?/i;
@@ -619,33 +623,43 @@ export const DownloadProvider = ({ children }) => {
 
       if (savedAddons) {
         try {
-          const parsedAddons = JSON.parse(savedAddons);
-          const userAddons = Array.isArray(parsedAddons) ? parsedAddons : [];
+          let parsedAddons = JSON.parse(savedAddons);
+          let userAddons = Array.isArray(parsedAddons) ? parsedAddons : [];
+
+          // One-time cleanup: strip every previously-preset manifest addon so
+          // addons become fully manual. Addons the user added themselves
+          // (URLs outside the legacy preset list) are kept untouched.
+          const alreadyMigrated = await AsyncStorage.getItem(ADDON_PRESETS_MIGRATION_KEY);
+          if (!alreadyMigrated) {
+            const legacySet = new Set(LEGACY_DEFAULT_ADDONS);
+            const trimmed = userAddons.filter(a => !a?.url || !legacySet.has(a.url));
+            if (trimmed.length !== userAddons.length) {
+              userAddons = trimmed;
+              AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(userAddons)).catch(() => { });
+            }
+            AsyncStorage.setItem(ADDON_PRESETS_MIGRATION_KEY, 'true').catch(() => { });
+          }
 
           // Inject inbuilt addons immediately so the UI is never blank while manifests load
           const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
           const immediateList = [...userAddons, ...inbuilt.filter(i => !userAddons.some(u => u.id === i.id))];
           setAddons(immediateList);
 
-          // Re-fetch any DEFAULT_ADDON manifests that are missing â€” do this in the
-          // background so it doesn't block the app start-up.
-          const savedUrls = new Set(userAddons.map(a => a.url).filter(Boolean));
-          const missingDefaults = DEFAULT_ADDONS.filter(url => !savedUrls.has(url));
-          // Stored manifests pre-dating the `resources` field lack the
-          // capability data used to skip catalog-only addons during stream
-          // queries — refresh them once so it lands in storage too.
+          // No preset addons are auto-installed anymore. The background
+          // manifest fetch below only refreshes stored entries that pre-date
+          // the `resources` capability field (used to skip catalog-only addons
+          // during stream queries) — it never installs new addons.
           const legacyUrls = userAddons
             .filter(a => a.url && !Array.isArray(a.resources))
             .map(a => a.url);
 
-          if (missingDefaults.length > 0 || legacyUrls.length > 0) {
+          if (legacyUrls.length > 0) {
             // Fire-and-forget: update state and storage when manifests arrive.
             // Re-read AsyncStorage before saving to avoid overwriting addons that
             // were added after app startup (stale-closure bug fix).
             (async () => {
               try {
-                const urlsToFetch = [...new Set([...missingDefaults, ...legacyUrls])];
-                const settled = await Promise.allSettled(urlsToFetch.map((url) => fetchAddonManifest(url)));
+                const settled = await Promise.allSettled(legacyUrls.map((url) => fetchAddonManifest(url)));
                 const freshManifests = settled
                   .filter(res => res.status === 'fulfilled' && res.value)
                   .map(res => res.value);
@@ -663,12 +677,7 @@ export const DownloadProvider = ({ children }) => {
                   } catch (_) { }
 
                   const freshByUrl = new Map(freshManifests.map(a => [a.url, a]));
-                  const combined = [
-                    // Upgrade stored entries in place (resources refresh)…
-                    ...latestSaved.map(a => freshByUrl.get(a.url) || a),
-                    // …and add default manifests that were missing entirely.
-                    ...freshManifests.filter(a => !latestSaved.some(s => s.url === a.url)),
-                  ];
+                  const combined = latestSaved.map(a => freshByUrl.get(a.url) || a);
                   const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
                   const finalAddons = [...combined, ...freshInbuilt.filter(i => !combined.some(c => c.id === i.id))];
                   setAddons(finalAddons);
@@ -742,25 +751,13 @@ export const DownloadProvider = ({ children }) => {
   };
 
   const installDefaultAddons = async () => {
-    // Show the inbuilt addon(s) immediately so the UI is never blank
+    // Addons are fully manual now — nothing is auto-installed. Only the
+    // in-app "Streamer" aggregator (a non-manifest inbuilt addon) is present
+    // out of the box; users add manifest addons themselves from the Addons
+    // screen (Recommended list / custom manifest URL).
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
     setAddons(inbuilt);
-
-    // Fetch manifests in the background â€” update state progressively as each arrives
-    const manifestSettled = await Promise.allSettled(DEFAULT_ADDONS.map((url) => fetchAddonManifest(url)));
-    const list = manifestSettled
-      .filter(res => res.status === 'fulfilled' && res.value)
-      .map(res => res.value);
-
-    try {
-      const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
-      const finalAddons = [...list, ...freshInbuilt.filter(i => !list.some(l => l.id === i.id))];
-      setAddons(finalAddons);
-    } catch (_) {
-      setAddons(list);
-    }
-    // Only persist manifest-based addons (functions can't round-trip through JSON)
-    await AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(list));
+    await AsyncStorage.setItem(ADDONS_KEY, JSON.stringify([]));
   };
 
   // Inbuilt (in-app) addons have IDs starting with 'inapp.' and no manifest URL.
@@ -848,14 +845,8 @@ export const DownloadProvider = ({ children }) => {
       .filter(r => r.status === 'fulfilled' && r.value)
       .map(r => r.value);
 
-    const settled = await Promise.allSettled(DEFAULT_ADDONS.map((url) => fetchAddonManifest(url)));
-    const freshDefaults = settled
-      .filter(res => res.status === 'fulfilled' && res.value)
-      .map(res => res.value);
-
-    const defaultUrls = new Set(freshDefaults.map(a => a.url));
-    const prunedUser = freshUserAddons.filter(a => !defaultUrls.has(a.url));
-    const combined = [...prunedUser, ...freshDefaults];
+    // No preset addons anymore — refresh only the user-installed manifests.
+    const combined = freshUserAddons;
 
     setAddons(() => {
       const finalAddons = [...combined, ...inbuilt.filter(i => !combined.some(c => c.id === i.id))];
@@ -863,7 +854,7 @@ export const DownloadProvider = ({ children }) => {
       return finalAddons;
     });
 
-    return freshDefaults.length;
+    return combined.length;
   };
 
   const saveData = async () => {

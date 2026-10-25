@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { providerManager } from './ProviderManager';
 import { fetchMetaDetail } from './cinemeta';
+import { detectLanguages } from './languages';
 import { COMMON_HEADERS } from './wafResolver';
 
 const PROVIDERS_KEY = '@adm_installed_providers_v2';
@@ -231,36 +232,9 @@ export const parsePostTitleDetails = (title = '', targetQuality = null) => {
   }
   result.size = bestSize;
 
-  // --- Languages
-  const langFlags = {
-    hindi: '🇮🇳',
-    english: '🇬🇧',
-    korean: '🇰🇷',
-    japanese: '🇯🇵',
-    chinese: '🇨🇳',
-    tamil: '🇮🇳',
-    telugu: '🇮🇳',
-    spanish: '🇪🇸',
-    french: '🇫🇷',
-    german: '🇩🇪',
-    italian: '🇮🇹',
-    russian: '🇷🇺',
-  };
-
-  const lowerTitle = title.toLowerCase();
-  const detectedFlags = new Set();
-  for (const [lang, flag] of Object.entries(langFlags)) {
-    if (lowerTitle.includes(lang)) {
-      detectedFlags.add(flag);
-    }
-  }
-
-  if (lowerTitle.includes('dual audio') || lowerTitle.includes('dual-audio')) {
-    if (!detectedFlags.has('🇮🇳')) detectedFlags.add('🇮🇳');
-    if (!detectedFlags.has('🇬🇧')) detectedFlags.add('🇬🇧');
-  }
-
-  result.languages = Array.from(detectedFlags);
+  // --- Languages (shared detector — codes like EN/HI/MULTI; the UI renders
+  // readable labels via utils/languages.js)
+  result.languages = detectLanguages(title);
   return result;
 };
 
@@ -1135,7 +1109,7 @@ export class ExtensionManager {
    * Runs getSearchPosts concurrently across all active providers in Web Workers.
    * Auto-resolves direct playable streams progressively if onStreamFound is passed.
    */
-  async getProviderPosts(meta, streamType = 'movie', abortSignal = null, onSourceFound = null, onProviderStatus = null, onStreamFound = null) {
+  async getProviderPosts(meta, streamType = 'movie', abortSignal = null, onSourceFound = null, onProviderStatus = null, onStreamFound = null, autoExtractLimit = Infinity) {
     if (!meta) return [];
     await this.initialize();
 
@@ -1183,6 +1157,10 @@ export class ExtensionManager {
     const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
     const allSourceCards = [];
+    // Auto Phase-2 extraction budget: when onStreamFound is provided, only the
+    // first N matched providers resolve streams automatically. The rest stay
+    // tap-to-load so a broad search can't saturate the sandbox rate limiter.
+    let autoExtracted = 0;
     const isAnimeQuery = (effectiveMeta.genres || effectiveMeta.genre || []).some(g => /anime|animation/i.test(String(g))) ||
       /anime/i.test(metaName);
 
@@ -1284,6 +1262,7 @@ export class ExtensionManager {
       // Match Best Post
       let bestPost = null;
       let bestScore = 0;
+      const runnerUpPosts = [];
 
       posts.forEach(p => {
         const t = p.title || p.name || '';
@@ -1316,6 +1295,7 @@ export class ExtensionManager {
           }
         }
 
+        if (score >= 70) runnerUpPosts.push({ post: p, score });
         if (score > bestScore) {
           bestScore = score;
           bestPost = p;
@@ -1334,17 +1314,27 @@ export class ExtensionManager {
         return;
       }
 
-      let postLink = bestPost.link || bestPost.url || '';
-      if (postLink && !isOpaqueEncodedLink(postLink) &&
-          !postLink.startsWith('http://') && !postLink.startsWith('https://') && providerBaseUrl) {
-        postLink = `${providerBaseUrl.replace(/\/+$/, '')}/${postLink.replace(/^\/+/, '')}`;
-      }
-
       const postDetails = parsePostTitleDetails(bestPost.title || '');
+      const toAbsolute = (link) => {
+        if (!link) return '';
+        if (isOpaqueEncodedLink(link) || link.startsWith('http://') || link.startsWith('https://') || !providerBaseUrl) return link;
+        return `${providerBaseUrl.replace(/\/+$/, '')}/${String(link).replace(/^\/+/, '')}`;
+      };
+
+      // Next-best matched posts — used as fallbacks when the primary post's
+      // stream extraction comes back empty (dead page, renamed file, WAF).
+      const altPostLinks = runnerUpPosts
+        .filter(x => x.post !== bestPost)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2)
+        .map(x => toAbsolute(x.post.link || x.post.url || ''))
+        .filter(Boolean);
+
       const sourceCard = {
         providerValue: provider.value,
         providerName: provider.display_name,
-        postLink,
+        postLink: toAbsolute(bestPost.link || bestPost.url || ''),
+        altPostLinks,
         postTitle: bestPost.title || bestPost.name || metaName,
         quality: postDetails.quality || 'HD',
         languages: postDetails.languages || [],
@@ -1368,16 +1358,18 @@ export class ExtensionManager {
       console.log(`[ExtensionManager] Phase1 ✓ ${provider.display_name}: "${bestPost.title}"`);
 
       // AUTO STREAM EXTRACTION FOR MATCHED PROVIDERS
-      if (onStreamFound && !abortSignal?.aborted) {
+      if (onStreamFound && !abortSignal?.aborted && autoExtracted < autoExtractLimit) {
+        autoExtracted += 1;
         this.getStreamForProvider(
           provider.value,
-          postLink,
+          sourceCard.postLink,
           effectiveMeta,
           streamType,
           effectiveMeta.season,
           effectiveMeta.episode,
           abortSignal,
-          onStreamFound
+          onStreamFound,
+          altPostLinks
         ).catch(strErr => console.warn(`[ExtensionManager] Auto-resolve for ${provider.display_name} error:`, strErr?.message || strErr));
       }
     };
@@ -1410,26 +1402,55 @@ export class ExtensionManager {
    * PHASE 2 — Accurate Stream & Size Extraction.
    * Resolves direct video streams, download links, servers, and sizes for the given media.
    */
-  async getStreamForProvider(providerValue, postLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null) {
+  async getStreamForProvider(providerValue, postLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null, altPostLinks = null) {
     await this.initialize();
     const provider = this.installedProviders.find(p => (p.value || '').toLowerCase() === String(providerValue).toLowerCase()) || {
       value: providerValue,
       display_name: providerValue,
     };
 
+    let primaryLink = postLink;
+    const alts = Array.isArray(altPostLinks) ? altPostLinks.filter(l => typeof l === 'string' && l.trim()) : [];
+    if (!primaryLink) {
+      const foundSources = await this.getProviderPosts(meta, streamType, abortSignal);
+      const match = foundSources.find(s => (s.providerValue || '').toLowerCase() === String(provider.value).toLowerCase());
+      if (match && match.postLink) {
+        primaryLink = match.postLink;
+        if (Array.isArray(match.altPostLinks)) {
+          alts.push(...match.altPostLinks);
+        }
+      }
+    }
+
+    // Try the primary post first; if it yields nothing (dead page, renamed
+    // file, WAF block) fall back to the next-best posts Phase 1 matched for
+    // this provider. Each candidate runs the full meta→episodes→stream ladder.
+    const candidateLinks = [...new Set([primaryLink, ...alts].filter(l => typeof l === 'string' && l.trim()))].slice(0, 3);
+
+    const streamResults = [];
+    for (const candidate of candidateLinks) {
+      if (abortSignal?.aborted) break;
+      const mapped = await this._resolveStreamsForPost(provider, candidate, meta, streamType, season, episode, abortSignal);
+      if (mapped.length > 0) {
+        streamResults.push(...mapped);
+        if (onStreamFound && !abortSignal?.aborted) onStreamFound(mapped);
+        break;
+      }
+    }
+    return streamResults;
+  }
+
+  /**
+   * Resolve streams for ONE provider post link: meta → episodes → targets →
+   * parallel getStream → unified UI items. Returns [] when the post produces
+   * nothing usable so the caller can try the next candidate post.
+   */
+  async _resolveStreamsForPost(provider, postLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null) {
     const providerBaseUrl = await this.resolveBaseUrl(provider.value);
     const metaName = meta?.name || meta?.title || 'Media';
-    const streamResults = [];
 
     try {
       let absolutePostLink = postLink;
-      if (!absolutePostLink) {
-        const foundSources = await this.getProviderPosts(meta, streamType, abortSignal);
-        const match = foundSources.find(s => (s.providerValue || '').toLowerCase() === String(provider.value).toLowerCase());
-        if (match && match.postLink) {
-          absolutePostLink = match.postLink;
-        }
-      }
       if (absolutePostLink && !isOpaqueEncodedLink(absolutePostLink) &&
           !absolutePostLink.startsWith('http://') && !absolutePostLink.startsWith('https://') && providerBaseUrl) {
         absolutePostLink = `${providerBaseUrl.replace(/\/+$/, '')}/${absolutePostLink.replace(/^\/+/, '')}`;
@@ -1741,15 +1762,12 @@ export class ExtensionManager {
           };
         });
 
-      if (validMapped.length > 0 && !abortSignal?.aborted) {
-        streamResults.push(...validMapped);
-        if (onStreamFound) onStreamFound(validMapped);
-      }
+      return validMapped;
     } catch (e) {
-      console.warn(`[ExtensionManager] ${provider.display_name} getStreamForProvider error:`, e?.message || e);
+      console.warn(`[ExtensionManager] ${provider.display_name} stream resolve error:`, e?.message || e);
     }
 
-    return streamResults;
+    return [];
   }
 
   async getStreamLinks(meta, streamType = 'movie', season = null, episode = null, abortSignal = null, onStreamFound = null) {

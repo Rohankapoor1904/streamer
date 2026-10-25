@@ -20,7 +20,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useDownloads } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
-import { fetchAddonManifest } from '../utils/addons';
+import { fetchAddonManifest, RECOMMENDED_ADDONS } from '../utils/addons';
 import { lightTheme, darkTheme } from '../styles/theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { extensionManager } from '../utils/ExtensionManager';
@@ -994,6 +994,93 @@ export default function AddonsScreen() {
               />
             )}
 
+          {/* Recommended Addons — nothing auto-installs; one tap to add */}
+          <View
+            style={[
+              styles.addonCard,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+                shadowColor: theme.colors.cardShadow,
+                marginTop: 8,
+              },
+            ]}
+          >
+            <View style={styles.repoHeaderRow}>
+              <View style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+                <Ionicons name="star-outline" size={20} color={theme.colors.primary} />
+              </View>
+              <View style={styles.addonTitleBlock}>
+                <Text style={[styles.addonName, { color: theme.colors.text }]}>Recommended Addons</Text>
+                <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>
+                  Nothing is auto-installed — add only what you need
+                </Text>
+              </View>
+            </View>
+
+            <View style={{ marginTop: 10, gap: 8 }}>
+              {RECOMMENDED_ADDONS.map((rec) => {
+                const installed = (addons || []).some((a) => a.url === rec.url);
+                const isInstalling = installingUrls.includes(rec.url);
+                return (
+                  <View key={rec.url} style={[styles.recommendedRow, { borderColor: theme.colors.border }]}>
+                    <View style={{ flex: 1, marginRight: 10 }}>
+                      <Text style={[styles.recommendedName, { color: theme.colors.text }]}>{rec.name}</Text>
+                      <Text style={[styles.recommendedDesc, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+                        {rec.description}
+                      </Text>
+                    </View>
+                    {installed ? (
+                      <View style={[styles.recommendedAddedBadge, { borderColor: theme.colors.border }]}>
+                        <Ionicons name="checkmark-circle" size={13} color={theme.colors.success} />
+                        <Text style={[styles.recommendedAddedText, { color: theme.colors.success }]}>Added</Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        style={styles.recommendedInstallBtn}
+                        disabled={isInstalling}
+                        onPress={async () => {
+                          setInstallingUrls((prev) => [...prev, rec.url]);
+                          try {
+                            const result = await addAddon(rec.url);
+                            const ok = result?.success ?? result === true;
+                            if (ok && result?.partial) {
+                              Alert.alert('Installed (Offline)', 'Addon URL saved as placeholder; will retry manifest sync.');
+                            } else if (ok) {
+                              Alert.alert('Addon Installed', `${rec.name} added to your catalog.`);
+                            } else if (result?.reason === 'already_exists') {
+                              Alert.alert('Already Installed', `${rec.name} is already in your list.`);
+                            } else {
+                              Alert.alert('Install Failed', 'Could not fetch this addon manifest. Check your internet.');
+                            }
+                          } finally {
+                            setInstallingUrls((prev) => prev.filter((u) => u !== rec.url));
+                          }
+                        }}
+                      >
+                        <LinearGradient
+                          colors={theme.colors.primaryGradient}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={styles.recommendedInstallGradient}
+                        >
+                          {isInstalling ? (
+                            <ActivityIndicator size="small" color="#fff" />
+                          ) : (
+                            <>
+                              <Ionicons name="add-circle-outline" size={13} color="#fff" />
+                              <Text style={styles.recommendedInstallText}>Install</Text>
+                            </>
+                          )}
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+
           {/* Custom Addon Manifest Installer */}
           <View
             style={[
@@ -1221,6 +1308,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   primaryBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+
+  // Recommended Addons (manual one-tap installs)
+  recommendedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+  },
+  recommendedName: { fontSize: 14.5, fontWeight: '800', letterSpacing: 0.1 },
+  recommendedDesc: { fontSize: 12, fontWeight: '500', lineHeight: 16, marginTop: 2 },
+  recommendedInstallBtn: { borderRadius: 10, overflow: 'hidden' },
+  recommendedInstallGradient: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  recommendedInstallText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  recommendedAddedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  recommendedAddedText: { fontSize: 11.5, fontWeight: '800', marginLeft: 4 },
 
   // Repository & Preset
   repoHeaderRow: { flexDirection: 'row', alignItems: 'center' },

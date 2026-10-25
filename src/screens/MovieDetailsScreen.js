@@ -95,7 +95,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const { item, type } = route.params || {};
   const [meta, setMeta] = useState(item || {});
   const [isTransitionFinished, setIsTransitionFinished] = useState(true);
-  const [streams] = useState([]);       // remains empty now that streams are loaded on-demand per source
+  const [streams, setStreams] = useState([]);   // auto-resolved provider streams shown inline
   const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
   const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider
   const [loadingStreams, setLoadingStreams] = useState(false);
@@ -333,14 +333,30 @@ const MovieDetailsScreen = ({ route, navigation }) => {
         }));
       };
 
+      // Auto-extracted provider streams — shown inline under the source cards.
+      const seenInlineUrls = new Set();
+      const handleAutoStreams = (newStreams) => {
+        if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
+        setStreams(prev => {
+          const fresh = newStreams.filter(s => {
+            const key = s?.url || s?.link || s?.infoHash || null;
+            if (!key || seenInlineUrls.has(key)) return false;
+            seenInlineUrls.add(key);
+            return true;
+          });
+          return fresh.length > 0 ? [...prev, ...fresh] : prev;
+        });
+      };
+
       const streamType = mediaType || (isSeries ? 'series' : 'movie');
       const scraperPostsPromise = extensionManager.getProviderPosts(
         queryMeta,
         streamType,
         signal,
         addSource,
-        handleProviderStatus
-        // On-demand: do NOT pass addStream here! Streams load only after user clicks a specific source!
+        handleProviderStatus,
+        handleAutoStreams,
+        3 // auto-resolve the first few matched providers; the rest stay tap-to-load
       ).catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
       await scraperPostsPromise;

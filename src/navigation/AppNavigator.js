@@ -39,6 +39,8 @@ const DiscoverStack = React.memo(function DiscoverStack() {
                 headerShadowVisible: false,
                 headerBackTitleVisible: false,
                 animation: 'slide_from_right',
+                // Snappier-than-default push/pop keeps navigation feeling fluid
+                animationDuration: 280,
             }}
         >
             <Stack.Screen name="DiscoverHome" component={DiscoverScreen} options={{ headerShown: false }} />
@@ -220,7 +222,7 @@ function AppContent() {
     }
 
     return (
-        <RootStack.Navigator screenOptions={{ headerShown: false, presentation: 'card' }}>
+        <RootStack.Navigator screenOptions={{ headerShown: false, presentation: 'card', animationDuration: 280 }}>
             <RootStack.Screen name="MainTabs" component={MainTabs} />
             <RootStack.Screen
                 name="Player"
@@ -230,7 +232,7 @@ function AppContent() {
                     animation: 'none',
                 }}
             />
-            <RootStack.Screen name="DevTorrent" component={DevTorrentScreen} />
+            <RootStack.Screen name="DevTorrent" component={DevTorrentScreen} options={{ animation: 'slide_from_right' }} />
         </RootStack.Navigator>
     );
 }

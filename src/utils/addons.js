@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 import { fetchMetaDetail } from './cinemeta';
 import { isExactTitleAndYearMatch } from './ExtensionManager';
 import { validateStreamUrl, sanitizeUrlForLogging, validateAddonManifestUrl, addAllowedDomain } from './urlValidator';
+import { detectLanguagesFromFields } from './languages';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
@@ -78,21 +79,51 @@ const setCachedResponse = (key, data) => {
     }
 };
 
-// A default list of addons if the user hasn't added any.
-// Torrentio is the most popular, usually configured with a Real-Debrid key in its URL.
-export const DEFAULT_ADDONS = [
-    // Popular community-hosted Stremio addons (public manifest URLs)
+// NO manifest addons are auto-installed anymore. Stream sources out of the
+// box come from the in-app "Streamer" aggregator + the preset scraper
+// providers; everything else is added manually from the Addons screen.
+export const DEFAULT_ADDONS = [];
+
+// Presets from earlier app versions. Used by the one-time migration in
+// DownloadContext to remove previously-preset addons so upgraded installs
+// converge on fully-manual addons too.
+export const LEGACY_DEFAULT_ADDONS = [
     'https://torrentio.strem.fun/manifest.json',
     'https://mediafusion.elfhosted.com/manifest.json',
     'https://comet.elfhosted.com/manifest.json',
     'https://peerflix.mov/manifest.json',
-    'https://stremio.torbox.app/manifest.json'
-    , 'https://torrent-catalogs.strem.fun/manifest.json'
-    , 'https://mycine.alwaysdata.net/manifest.json'
-    , 'https://stremio-torrentfreak.krazykayaker.com/manifest.json'
-    , 'https://b89262c192b0-stremio-easynews-addon.baby-beamup.club/manifest.json'
-    , 'https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json'
-    , 'https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json'
+    'https://stremio.torbox.app/manifest.json',
+    'https://torrent-catalogs.strem.fun/manifest.json',
+    'https://mycine.alwaysdata.net/manifest.json',
+    'https://stremio-torrentfreak.krazykayaker.com/manifest.json',
+    'https://b89262c192b0-stremio-easynews-addon.baby-beamup.club/manifest.json',
+    'https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json',
+    'https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json',
+];
+
+// Curated one-tap installs shown in the Addons screen. Nothing installs
+// without the user tapping Install.
+export const RECOMMENDED_ADDONS = [
+    {
+        name: 'MediaFusion',
+        description: 'Huge multi-source catalog: torrents, debrid caches & web streams.',
+        url: 'https://mediafusion.elfhosted.com/manifest.json',
+    },
+    {
+        name: 'Comet',
+        description: 'Fast debrid-powered torrent streams with quality filtering.',
+        url: 'https://comet.elfhosted.com/manifest.json',
+    },
+    {
+        name: 'Peerflix',
+        description: 'Free P2P torrent streams — no debrid or account required.',
+        url: 'https://peerflix.mov/manifest.json',
+    },
+    {
+        name: 'EasyNews',
+        description: 'Direct HTTP streams from the EasyNews usenet service.',
+        url: 'https://b89262c192b0-stremio-easynews-addon.baby-beamup.club/manifest.json',
+    },
 ];
 
 /**
@@ -474,7 +505,7 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
                     return extractSizeFromTitle(stream.title || stream.description || '');
                 })(),
                 quality: extractQuality(stream.name || stream.title || 'Unknown'),
-                languages: extractLanguages(stream.title || stream.name || ''),
+                languages: detectLanguagesFromFields(stream.title, stream.description, stream.name),
                 isCached: !!(stream.behaviorHints?.cached),
                 seeders: extractSeeders(stream.title || stream.description || ''),
                 debridTag: extractDebridProvider(stream.name || ''),
@@ -698,45 +729,6 @@ const extractQuality = (text) => {
     if (/720p/i.test(text)) return '720p';
     if (/480p|sd/i.test(text)) return 'SD';
     return 'Unknown';
-};
-
-const extractLanguages = (text) => {
-    // Array of common languages and their corresponding flags
-    const languageMaps = [
-        { code: 'EN', matches: /english|eng?|🇬🇧|🇺🇸/i, flag: 'EN' },
-        { code: 'ES', matches: /spanish|spa|español|🇪🇸|🇲🇽/i, flag: 'ES' },
-        { code: 'FR', matches: /french|fra|fre|français|🇫🇷/i, flag: 'FR' },
-        { code: 'DE', matches: /german|ger|deu|deutsch|🇩🇪/i, flag: 'DE' },
-        { code: 'IT', matches: /italian|ita|italiano|🇮🇹/i, flag: 'IT' },
-        { code: 'PT', matches: /portuguese|por|português|🇵🇹|🇧🇷/i, flag: 'PT' },
-        { code: 'RU', matches: /russian|rus|русский|🇷🇺/i, flag: 'RU' },
-        { code: 'HI', matches: /hindi|hin|हिन्दी|🇮🇳/i, flag: 'HI' },
-        { code: 'JA', matches: /japanese|jpn|日本語|🇯🇵/i, flag: 'JA' },
-        { code: 'KO', matches: /korean|kor|한국어|🇰🇷/i, flag: 'KO' },
-        { code: 'ZH', matches: /chinese|zho|chi|中文|🇨🇳|🇭🇰|🇹🇼/i, flag: 'ZH' },
-        { code: 'MULTI', matches: /multi|multi-audio|dual-audio/i, flag: 'MULTI' }
-    ];
-
-    const foundLangs = [];
-
-    // Check if the title explicitly contains emoji flags, and map them to their clean letters
-    const emojiMatch = text.match(/\p{Regional_Indicator}{2}/gu);
-    if (emojiMatch) {
-        return [...new Set(emojiMatch)].map(emoji => {
-            const charCode1 = (emoji.codePointAt(0) || 0x1F1E6) - 0x1F1E6 + 65;
-            const charCode2 = (emoji.codePointAt(2) || 0x1F1E6) - 0x1F1E6 + 65;
-            return String.fromCharCode(charCode1, charCode2);
-        });
-    }
-
-    // Otherwise, check for standard keywords
-    languageMaps.forEach(lang => {
-        if (lang.matches.test(text)) {
-            foundLangs.push(lang.flag);
-        }
-    });
-
-    return foundLangs.length > 0 ? foundLangs : [];
 };
 
 /**
