@@ -44,3 +44,9 @@ Two critical visual and playback bugs were identified:
 ## Verification Evidence
 - **TypeScript Type Check**: `npm run type-check` — 0 errors.
 - **Jest Test Suite**: 36/36 test suites passed, 373/373 unit tests passed (0 failures).
+- **Release APK Packaging**: `gradlew assembleRelease` completed successfully in 5m 16s.
+  - `app-arm64-v8a-release.apk` (70.4 MB / 67.16 MB uploaded, Asset ID: `674872810`)
+  - `app-armeabi-v7a-release.apk` (75.6 MB / 72.13 MB uploaded, Asset ID: `674873007`)
+  - `app-universal-release.apk` (226.8 MB / 216.27 MB uploaded, Asset ID: `674873896`)
+- **GitHub Release Published**: Tag `v1.2.50` (Release ID: `423357784`) on `Rohankapoor1904/streamer-releases`.
+- **Streamer-releases README.md**: Synchronized automatically with `v1.2.50` download links and changelog.

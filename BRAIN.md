@@ -1721,8 +1721,8 @@ npm run type-check  # Run compiler diagnostics check
     ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
     ```
 
-- **Player Timeline Box Glitch & Startup Audio/Animation Desync Fixes (Session 80 - 2026-10-25)**:
-  * **USER DIRECTIVE**: "player k timestamp ko move karte h tab ye box shoe hota h fix it and player k starting k aniation show hota rahta h background voice start ho zati h isse bhi fix karo ....".
+- **v1.2.50 — Player Timeline Box Glitch & Startup Audio/Animation Desync Fixes (Session 80 - 2026-10-25)**:
+  * **USER DIRECTIVE**: "player k timestamp ko move karte h tab ye box shoe hota h fix it and player k starting k aniation show hota rahta h background voice start ho zati h isse bhi fix karo ...." -> "build apk".
   * **ROOT CAUSES & FIXES**:
     1. **Timeline Scrubber Box Glitch**:
        - Root cause: `scrubTimeBubble` was nested inside `styles.progressDot` (`width: 18, height: 18`) without explicit width. On Android, Yoga collapsed the 21-character text into an 18px column where every character wrapped onto a new line, creating an unsightly 315px tall vertical purple-bordered capsule cutting across the screen.
@@ -1733,7 +1733,23 @@ npm run type-check  # Run compiler diagnostics check
   * **VERIFICATION**:
     - TypeScript Type Check: **PASS** (`npm run type-check` — 0 errors).
     - Unit Tests: **PASS** (`npm test` 36/36 suites passed, 373/373 tests passed).
-  * **FILES CHANGED**: [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js), [`docs/features/PLAYER_BUG_FIXES_TIMELINE_AND_STARTUP.md`](file:///d:/streamer/adm/docs/features/PLAYER_BUG_FIXES_TIMELINE_AND_STARTUP.md), [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md).
+    - Release APK Build: **PASS** (`gradlew assembleRelease` completed in 5m 16s).
+    - GitHub Release Published: **PASS** (`v1.2.50` on `Rohankapoor1904/streamer-releases` with arm64-v8a, armeabi-v7a, and universal APKs).
+  * **FILES CHANGED**: [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js), [`docs/features/PLAYER_BUG_FIXES_TIMELINE_AND_STARTUP.md`](file:///d:/streamer/adm/docs/features/PLAYER_BUG_FIXES_TIMELINE_AND_STARTUP.md), [`package.json`](file:///d:/streamer/adm/package.json), [`app.json`](file:///d:/streamer/adm/app.json), [`android/app/build.gradle`](file:///d:/streamer/adm/android/app/build.gradle), [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md).
+  * **TELEGRAM POST**:
+    ```
+    📢 ADM / Streamer — Version v1.2.50 Update
+
+    ⚡ Player Timeline Glitch Fix & Instant Startup Audio Sync!
+    • 🛠️ Timeline Scrubber Fix — eliminated the distorted vertical box artifact when dragging or scrubbing the player timestamp!
+    • ⚡ Instant Audio/Video Sync — removed the artificial loading delay so video frames and speech appear simultaneously without any stuck starting animation!
+    • ⏩ Kinetic 10s Controls — mechanical spring bounce, micro-tilt rotation (-24°/+24°), and tactile haptics!
+    • 🌊 Curved Double-Tap Wave — YouTube/Netflix style curved acoustic wave overlay on screen edges with cascading 3-chevron light waves and animated delta pill!
+    • 🔥 Seeder Health Indicators — real-time swarm health badges (🔥 50+ seeds emerald pill, ⚡ 10-49 seeds cyan pill)!
+
+    📦 APK: app-universal-release.apk (+ arm64-v8a / armeabi-v7a)
+    ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
+    ```
 
 
 
