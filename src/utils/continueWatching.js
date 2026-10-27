@@ -19,6 +19,15 @@ const load = async () => {
       if (!rawItem || typeof rawItem !== 'object') return rawItem;
       const item = { ...rawItem };
 
+      // If item has bloated meta (with videos list/synopsis), prune heavy nested arrays while preserving provider/addon info
+      if (item.meta && typeof item.meta === 'object' && (item.meta.videos || item.meta.episodes)) {
+        hasChanges = true;
+        const pruned = { ...item.meta };
+        delete pruned.videos;
+        delete pruned.episodes;
+        item.meta = pruned;
+      }
+
       // If item is explicitly a movie, ensure season and episode are stripped and id is cleaned
       if (item.mediaType === 'movie') {
         if (item.season !== undefined || item.episode !== undefined || (item.id && String(item.id).includes(':'))) {
@@ -243,6 +252,7 @@ export const saveContinuePosition = async ({
   targetPostTitle,
   headers,
   meta,
+  silent = false,
 }) => {
   if (!id) return;
   try {
@@ -252,9 +262,9 @@ export const saveContinuePosition = async ({
     const isSeries = mediaType === 'series' || (mediaType !== 'movie' && season !== undefined && episode !== undefined);
     const parsedSeason = isSeries && season !== undefined && season !== null ? Number(season) : undefined;
     const parsedEpisode = isSeries && episode !== undefined && episode !== null ? Number(episode) : undefined;
-    const resolvedSeriesId = isSeries ? (seriesId || (id ? String(id).split(':')[0] : undefined)) : undefined;
     const baseMediaId = id ? String(id).split(':')[0] : id;
-    const uniqueId = isSeries ? buildUniqueMediaId(id, parsedSeason, parsedEpisode) : String(baseMediaId);
+    const resolvedSeriesId = isSeries ? (seriesId ? String(seriesId).split(':')[0] : baseMediaId) : undefined;
+    const uniqueId = isSeries ? buildUniqueMediaId(baseMediaId, parsedSeason, parsedEpisode) : String(baseMediaId);
 
     const titleLower = (mediaTitle || title || '').toLowerCase().trim();
 
@@ -314,6 +324,15 @@ export const saveContinuePosition = async ({
     const securePoster = poster && /^http:\/\//i.test(poster) ? poster.replace(/^http:\/\//i, 'https://') : (poster || '');
     const secureBg = background && /^http:\/\//i.test(background) ? background.replace(/^http:\/\//i, 'https://') : (background || '');
 
+    // Prune heavy meta object (e.g. hundreds of videos/episodes) to prevent massive JSON serialization lag
+    // while preserving all provider, addon, and stream resolution properties
+    let sanitizedMeta = undefined;
+    if (meta && typeof meta === 'object') {
+      sanitizedMeta = { ...meta };
+      delete sanitizedMeta.videos;
+      delete sanitizedMeta.episodes;
+    }
+
     cleaned.unshift({
       id: uniqueId,
       mediaId: String(baseMediaId),
@@ -335,13 +354,15 @@ export const saveContinuePosition = async ({
       targetPostLink: targetPostLink || undefined,
       targetPostTitle: targetPostTitle || undefined,
       headers: headers || undefined,
-      meta: meta || undefined,
+      meta: sanitizedMeta,
       episodes: Object.keys(existingEpisodes).length > 0 ? existingEpisodes : undefined,
       updatedAt: now,
     });
 
     await saveAll(cleaned);
-    DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
+    if (!silent) {
+      DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
+    }
   } catch (_) { }
 };
 

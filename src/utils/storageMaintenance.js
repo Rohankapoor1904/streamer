@@ -24,13 +24,38 @@ const STALE_KEY_PATTERNS = [
   /^@adm_manifest_cache_/,
 ];
 
+export const CINEMETA_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
 /**
  * Find AsyncStorage keys that are safe to delete.
+ * Includes legacy dead keys and expired/corrupted Cinemeta persistent catalog cache.
  * @returns {Promise<string[]>} Stale key names
  */
 export const collectStaleStorageKeys = async () => {
   const keys = await AsyncStorage.getAllKeys();
-  return keys.filter((key) => STALE_KEY_PATTERNS.some((pattern) => pattern.test(key)));
+  const stale = keys.filter((key) => STALE_KEY_PATTERNS.some((pattern) => pattern.test(key)));
+
+  const cinemetaKeys = keys.filter((k) => k.startsWith('@cinemeta_'));
+  if (cinemetaKeys.length > 0) {
+    const now = Date.now();
+    for (const key of cinemetaKeys) {
+      try {
+        const val = await AsyncStorage.getItem(key);
+        if (!val) {
+          stale.push(key);
+          continue;
+        }
+        const parsed = JSON.parse(val);
+        if (!parsed || typeof parsed.ts !== 'number' || (now - parsed.ts > CINEMETA_CACHE_MAX_AGE_MS)) {
+          stale.push(key);
+        }
+      } catch (_) {
+        stale.push(key); // Corrupted JSON entry
+      }
+    }
+  }
+
+  return stale;
 };
 
 /**

@@ -115,9 +115,11 @@ const EXTERNAL_PLAYER_PACKAGES = [
 const ERROR_DEBOUNCE_INITIAL_MS = 10000;
 const ERROR_DEBOUNCE_MIDPLAY_MS = 20000;
 
-// Zero minimum showcase window so the initial loading screen dismisses immediately
-// the moment VLC starts playback or delivers decoded frames, eliminating audio/video desync.
-const MIN_OVERLAY_DISPLAY_MS = 0;
+// The cinematic intro (title/logo wipe over the backdrop) is the first thing
+// the user sees when opening a video. Guarantee it a minimum showcase window (1400ms)
+// before the overlay fades out to reveal playback, while also gating dismissal on
+// first decoded frames and resume target arrival.
+const MIN_OVERLAY_DISPLAY_MS = 1400;
 
 // Default UA used when a stream does not carry its own User-Agent header.
 const DEFAULT_VLC_USER_AGENT =
@@ -834,7 +836,24 @@ export default function PlayerScreen() {
     const isResolvingNextEpRef = useRef(false);
     const [, setIsRefreshingStream] = useState(false);
     const isRefreshingStreamRef = useRef(false);
-    const hasResumedPastIntro = Boolean(startTime && Number(startTime) > 10);
+    // Detect if media is anime or animated (which typically have 85-90s intro songs)
+    // vs regular TV/web series (which typically have 75-85s intro sequences).
+    const isAnime = useMemo(() => {
+        if (!meta) return false;
+        const genres = Array.isArray(meta.genres)
+            ? meta.genres.map(g => String(g).toLowerCase())
+            : (typeof meta.genre === 'string' ? meta.genre.toLowerCase().split(/[\s,]+/) : []);
+        const isAnimation = genres.some(g => g.includes('animation') || g.includes('anime'));
+        const typeAnime = meta.type === 'anime' || Boolean(meta.isAnime);
+        const titleOrDesc = `${meta.name || meta.title || ''} ${meta.description || ''}`.toLowerCase();
+        const hasAnimeKeywords = titleOrDesc.includes('anime') || titleOrDesc.includes('myanimelist') || titleOrDesc.includes('anidb');
+        return isAnimation || typeAnime || hasAnimeKeywords;
+    }, [meta]);
+
+    // Standard intro duration: 90s for anime (standard OP duration), 85s for TV/web series
+    const introEndTime = useMemo(() => (isAnime ? 90 : 85), [isAnime]);
+    const introSkipSeconds = introEndTime;
+    const hasResumedPastIntro = Boolean(startTime && Number(startTime) >= introEndTime);
     const [introSkipped, setIntroSkipped] = useState(hasResumedPastIntro);
     const [canSkipMoreIntro, setCanSkipMoreIntro] = useState(false);
     const skipMoreTimerRef = useRef(null);
@@ -856,25 +875,6 @@ export default function PlayerScreen() {
     const [doubleTapAmount, setDoubleTapAmount] = useState(SEEK_STEP_S);
     const doubleTapAmountRef = useRef(SEEK_STEP_S);
 
-    // Detect if media is anime or animated (which typically have 85-90s intro songs)
-    // vs regular TV/web series (which typically have 25-40s intro cards/sequences).
-    const isAnime = useMemo(() => {
-        if (!meta) return false;
-        const genres = Array.isArray(meta.genres)
-            ? meta.genres.map(g => String(g).toLowerCase())
-            : (typeof meta.genre === 'string' ? meta.genre.toLowerCase().split(/[\s,]+/) : []);
-        const isAnimation = genres.some(g => g.includes('animation') || g.includes('anime'));
-        const typeAnime = meta.type === 'anime' || Boolean(meta.isAnime);
-        const titleOrDesc = `${meta.name || meta.title || ''} ${meta.description || ''}`.toLowerCase();
-        const hasAnimeKeywords = titleOrDesc.includes('anime') || titleOrDesc.includes('myanimelist') || titleOrDesc.includes('anidb');
-        return isAnimation || typeAnime || hasAnimeKeywords;
-    }, [meta]);
-
-    // Adaptive intro skip duration: 85s for anime, 30s for regular TV/web series
-    const introSkipSeconds = useMemo(() => {
-        return isAnime ? 85 : 30;
-    }, [isAnime]);
-
     useEffect(() => {
         return () => {
             if (skipMoreTimerRef.current) {
@@ -893,7 +893,8 @@ export default function PlayerScreen() {
     // Fetch full series episode list if not passed in navigation params
     useEffect(() => {
         if (isSeries && (!episodesList || episodesList.length === 0) && (id || meta?.id)) {
-            const seriesId = id || meta?.id;
+            const rawSeriesId = id || meta?.id;
+            const seriesId = String(rawSeriesId).split(':')[0];
             fetchMetaDetail('series', seriesId)
                 .then(res => {
                     if (res?.videos && Array.isArray(res.videos)) {
@@ -948,9 +949,10 @@ export default function PlayerScreen() {
     // collided across every series without an id.
     const contentSlug = String(mediaTitle || title || '')
         .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const baseMediaId = id ? String(id).split(':')[0] : (contentSlug || 'series');
     const routeId = isSeries && currentSeason !== undefined && currentEpisode !== undefined
-        ? `${id || contentSlug || 'series'}:${currentSeason}:${currentEpisode}`
-        : (id || (safeUrl + '::' + (title || '')));
+        ? `${baseMediaId}:${currentSeason}:${currentEpisode}`
+        : (id ? String(id).split(':')[0] : (safeUrl + '::' + (title || '')));
 
     const imdbId = useMemo(() => {
         if (!id) return null;
@@ -1728,7 +1730,7 @@ export default function PlayerScreen() {
         };
     }, [routeId, currentSeason, currentEpisode, safeUrl, title, mediaTitle]);
 
-    const saveCurrentProgress = useCallback((pos, dur) => {
+    const saveCurrentProgress = useCallback((pos, dur, silent = false) => {
         if (!routeId || !safeUrl || pos <= 5 || (dur > 0 && pos >= dur * 0.95)) return;
         void ContinueWatching.saveContinuePosition({
             id: routeId,
@@ -1751,6 +1753,7 @@ export default function PlayerScreen() {
             targetPostTitle: route.params?.targetPostTitle || null,
             headers: activeHeaders || route.params?.headers || null,
             meta: meta || route.params?.meta || null,
+            silent,
         });
     }, [
         routeId,
@@ -2376,8 +2379,22 @@ export default function PlayerScreen() {
     // wall-clock fallback timer. Idempotent — safe to call multiple times.
     const dismissInitialOverlay = useCallback(() => {
         if (overlayDismissedRef.current) return; // already dismissed — no-op
+
+        // Guarantee the intro logo/title wipe a minimum showcase window (1400ms).
+        // If VLC is ready sooner, defer the dismiss until the window elapses
+        // instead of cutting the animation off before it was visible.
+        const elapsed = Date.now() - overlayShownAtRef.current;
+        const remaining = MIN_OVERLAY_DISPLAY_MS - elapsed;
+        if (remaining > 0) {
+            if (overlayDismissTimerRef.current) return; // dismissal already scheduled
+            overlayDismissTimerRef.current = setTimeout(() => {
+                overlayDismissTimerRef.current = null;
+                dismissInitialOverlay();
+            }, remaining + 20);
+            return;
+        }
+
         overlayDismissedRef.current = true;
-        hasReceivedProgressRef.current = true;
 
         if (overlayDismissTimerRef.current) {
             clearTimeout(overlayDismissTimerRef.current);
@@ -2388,17 +2405,25 @@ export default function PlayerScreen() {
             overlayFallbackTimerRef.current = null;
         }
 
-        // Complete progress animation and smoothly fade out initial overlay (200ms)
-        // so video frames are instantly revealed when background audio starts playing.
+        // Complete the title/logo wipe smoothly, then fade the overlay out natively
         progressAnim.stopAnimation();
         setIsBuffering(false);
 
-        Animated.timing(overlayOpacity, {
-            toValue: 0,
-            duration: 200,
-            easing: Easing.out(Easing.ease),
-            useNativeDriver: true,
-        }).start(() => {
+        Animated.parallel([
+            Animated.timing(progressAnim, {
+                toValue: 1,
+                duration: 280,
+                easing: Easing.out(Easing.ease),
+                useNativeDriver: true,
+            }),
+            Animated.timing(overlayOpacity, {
+                toValue: 0,
+                duration: 350,
+                delay: 80,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+            }),
+        ]).start(() => {
             setShowInitialLoad(false);
         });
 
@@ -2407,7 +2432,7 @@ export default function PlayerScreen() {
             overlayDismissTimerRef.current = null;
             setIsBuffering(false);
             setShowInitialLoad(false);
-        }, 260);
+        }, 550);
     }, [progressAnim, overlayOpacity]);
 
     const onVlcPlaying = useCallback(() => {
@@ -2415,9 +2440,10 @@ export default function PlayerScreen() {
         setIsFirstFrameRendered(true);
         cancelErrorDebounce();
         setIsBuffering(false);
-        // Instant dismiss so audio and video are in lockstep without stuck loading animation
-        dismissInitialOverlay();
-    }, [cancelErrorDebounce, dismissInitialOverlay]);
+        if (hasLandedAtResumeTarget()) {
+            dismissInitialOverlay();
+        }
+    }, [cancelErrorDebounce, hasLandedAtResumeTarget, dismissInitialOverlay]);
 
     const onVlcLoad = useCallback((meta) => {
         // FIX[7]: a fast errorâ†’load sequence (e.g. VLC re-probing) must cancel
@@ -2582,7 +2608,7 @@ export default function PlayerScreen() {
                     dismissInitialOverlay();
                 }, progressFallbackMs);
             }
-            if ((ct > 0 || progressTicksRef.current >= 1) && !isSeekingRef.current) {
+            if (ct > 0 && !isSeekingRef.current && hasLandedAtResumeTarget()) {
                 dismissInitialOverlay();
             }
         } else if (ct > lastProgressTimeRef.current + 0.05) {
@@ -2643,15 +2669,15 @@ export default function PlayerScreen() {
         if (routeId && ct > 5 && (dur <= 0 || ct < dur - 8) && nowMs - lastSavedRef.current > 5000) {
             lastSavedRef.current = nowMs;
             setTimeout(() => {
-                saveCurrentProgress(ct, dur);
+                saveCurrentProgress(ct, dur, true);
             }, 0);
         }
     }, [routeId, safeUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay, hasLandedAtResumeTarget]);
 
     const onVlcBuffer = useCallback((data) => {
-        // VLC sends { bufferRate: float(0-100) } â€” NOT an isBuffering bool.
+        // VLC sends { bufferRate: float(0-100) } — NOT an isBuffering bool.
         // bufferRate < 100 means still filling the buffer; 100 means ready.
-        const bufferRate = data?.bufferRate ?? 100;
+        const bufferRate = data?.bufferRate !== undefined ? Number(data.bufferRate) : 0;
         const buffering = bufferRate < 100;
         setLoadProgress(bufferRate);
 
@@ -2676,12 +2702,15 @@ export default function PlayerScreen() {
         }
 
         // Buffer full (rate >= 100): VLC's decoder is ready or starting output.
+        // Synchronize dismissal strictly with first rendered frame & resume target landing
         if (!buffering) {
-            dismissInitialOverlay();
+            if (isFirstFrameRenderedRef.current && hasLandedAtResumeTarget()) {
+                dismissInitialOverlay();
+            }
             return;
         }
 
-        // Still in initial load phase with buffer not full â€” keep spinner.
+        // Still in initial load phase with buffer not full — keep spinner.
         setIsBuffering(true);
     }, [cancelErrorDebounce, dismissInitialOverlay, hasLandedAtResumeTarget]);
 
@@ -2864,6 +2893,14 @@ export default function PlayerScreen() {
         navigation
     ]);
 
+    // Proactively refresh stream from provider/addon if safeUrl is missing on mount
+    useEffect(() => {
+        if (!safeUrl && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
+            console.log('[PlayerScreen] Mount: Initial stream URL missing, auto-fetching stream from provider/addons');
+            void refreshCurrentStream(true);
+        }
+    }, [safeUrl, refreshCurrentStream, route.params, addons]);
+
     const onVlcError = useCallback(() => {
         // Stream has already delivered playback data — this is a mid-play warning/error, NOT an initial link failure!
         const hasStartedPlayback = hasReceivedProgressRef.current || lastProgressTimeRef.current > 2 || progressTicksRef.current >= 4;
@@ -2918,6 +2955,7 @@ export default function PlayerScreen() {
         // automatically attempt to refresh the stream link from provider/addons!
         if (!hasStartedPlayback && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
             cancelErrorDebounce();
+            console.log('[PlayerScreen] Initial stream failed/expired, attempting automatic stream refresh');
             refreshCurrentStream().then((refreshed) => {
                 if (!refreshed) {
                     startErrorDebounce();
@@ -3860,8 +3898,19 @@ export default function PlayerScreen() {
     }, [handleTrimModalVisibleChange, safeUrl]);
 
     const handleSkipIntro = useCallback(() => {
-        const skipAmount = canSkipMoreIntro ? 30 : introSkipSeconds;
-        seekBy(skipAmount);
+        const introTarget = isAnime ? 90 : 85;
+        const currentPos = seekPositionRef.current || lastProgressTimeRef.current || currentTime || 0;
+
+        if (canSkipMoreIntro) {
+            seekBy(30);
+        } else if (currentPos < introTarget - 5) {
+            // Seek directly to the end of the intro so the episode starts accurately
+            const delta = introTarget - currentPos;
+            seekBy(delta);
+        } else {
+            seekBy(30);
+        }
+
         setIntroSkipped(true);
         setCanSkipMoreIntro(true);
 
@@ -3871,7 +3920,7 @@ export default function PlayerScreen() {
         skipMoreTimerRef.current = setTimeout(() => {
             setCanSkipMoreIntro(false);
         }, 6000);
-    }, [seekBy, canSkipMoreIntro, introSkipSeconds]);
+    }, [seekBy, canSkipMoreIntro, isAnime, currentTime]);
 
     const handleSwitchStream = useCallback(async (newStream, idx) => {
         let streamUrl = newStream.url || newStream.link || null;
@@ -5072,9 +5121,9 @@ export default function PlayerScreen() {
                         activeOpacity={0.8}
                         onPress={handleSkipIntro}
                     >
-                        <Ionicons name="play-forward-circle" size={18} color="#A78BFA" />
+                        <Ionicons name="play-forward-circle" size={18} color={accentColor} />
                         <Text style={styles.skipIntroText}>
-                            {canSkipMoreIntro ? 'Skip More (+30s)' : `Skip Intro (+${introSkipSeconds}s)`}
+                            {canSkipMoreIntro ? 'Skip More (+30s)' : 'Skip Intro'}
                         </Text>
                     </TouchableOpacity>
                 )}

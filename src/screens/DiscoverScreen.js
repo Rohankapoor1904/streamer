@@ -21,8 +21,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Network from 'expo-network';
-import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, searchMetas } from '../utils/cinemeta';
-import { useDownloads } from '../context/DownloadContext';
+import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, searchMetas, getOptimizedImageUrl } from '../utils/cinemeta';
 import { useTheme } from '../context/ThemeContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
@@ -69,7 +68,8 @@ const HorizontalPoster = memo(({ item, theme }) => {
     const [imgError, setImgError] = useState(false);
     const rawUri = item.poster || item.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
-    if (!secureUri || imgError) {
+    const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'thumb') : null;
+    if (!optimizedUri || imgError) {
         return (
             <View style={[styles.horizontalPoster, styles.horizontalPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
                 <Ionicons name="film-outline" size={24} color={theme.colors.textTertiary} />
@@ -79,8 +79,8 @@ const HorizontalPoster = memo(({ item, theme }) => {
     }
     return (
         <Image
-            source={{ uri: secureUri }}
-            recyclingKey={secureUri}
+            source={{ uri: optimizedUri }}
+            recyclingKey={optimizedUri}
             style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase }]}
             contentFit="cover"
             cachePolicy="memory-disk"
@@ -94,6 +94,7 @@ const GridItem = memo(({ item, theme }) => {
     const [imgError, setImgError] = useState(false);
     const rawUri = item.poster || item.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
+    const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'poster') : null;
 
     return (
         <View
@@ -109,10 +110,10 @@ const GridItem = memo(({ item, theme }) => {
             {/* Wrapper view owns the aspect-ratio */}
             <View style={[styles.poster, { backgroundColor: theme.colors.skeletonBase }]}>
                 <View style={[StyleSheet.absoluteFill, styles.posterSkeleton, { backgroundColor: theme.colors.skeletonBase }]} />
-                {secureUri && !imgError ? (
+                {optimizedUri && !imgError ? (
                     <Image
-                        source={{ uri: secureUri }}
-                        recyclingKey={secureUri}
+                        source={{ uri: optimizedUri }}
+                        recyclingKey={optimizedUri}
                         style={StyleSheet.absoluteFill}
                         contentFit="cover"
                         cachePolicy="memory-disk"
@@ -299,7 +300,11 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
         return match ? `https://images.metahub.space/background/medium/${match[1]}/img` : '';
     }, [item.background, item.poster, item.id]);
 
-    const securePoster = rawPoster && /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : (rawPoster || '');
+    const securePoster = React.useMemo(() => {
+        if (!rawPoster) return '';
+        const secure = /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : rawPoster;
+        return getOptimizedImageUrl(secure, 'thumb');
+    }, [rawPoster]);
     const hasPoster = !!securePoster && !imgError;
     const subtitleText = React.useMemo(() => getCwSubtitle(item), [item]);
 
@@ -314,6 +319,13 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     }
                 ]}
                 onPress={() => {
+                    const parts = String(item.id || '').split(':');
+                    const isSeries = item.mediaType === 'series' || (item.season !== undefined && item.episode !== undefined) || parts.length > 1;
+                    const rawId = item.seriesId || item.mediaId || parts[0];
+                    const cleanId = rawId ? String(rawId).split(':')[0] : item.id;
+                    const cleanSeason = item.season !== undefined && item.season !== null ? Number(item.season) : (parts.length > 1 ? Number(parts[1]) : undefined);
+                    const cleanEpisode = item.episode !== undefined && item.episode !== null ? Number(item.episode) : (parts.length > 2 ? Number(parts[2]) : undefined);
+
                     if (item.url && item.url.includes('/api/stream')) {
                         fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                     }
@@ -324,10 +336,11 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                         poster: securePoster,
                         background: item.background || securePoster,
                         startTime: item.position,
-                        id: item.seriesId || item.id,
-                        season: item.season,
-                        episode: item.episode,
-                        mediaType: item.mediaType,
+                        id: cleanId,
+                        season: cleanSeason,
+                        episode: cleanEpisode,
+                        seriesId: isSeries ? cleanId : undefined,
+                        mediaType: isSeries ? 'series' : 'movie',
                         meta: item.meta || null,
                         targetProvider: item.targetProvider || null,
                         targetProviderName: item.targetProviderName || null,
@@ -414,9 +427,8 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
 });
 
 const DiscoverScreen = ({ navigation }) => {
-    const { settings } = useDownloads();
-    const { theme: contextTheme } = useTheme();
-    const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
+    const { theme: contextTheme, isDark } = useTheme();
+    const theme = contextTheme || (isDark ? darkTheme : lightTheme) || darkTheme;
     const [query, setQuery] = useState('');
     const [searchMovies, setSearchMovies] = useState([]);
     const [searchSeries, setSearchSeries] = useState([]);
@@ -960,6 +972,190 @@ const DiscoverScreen = ({ navigation }) => {
         );
     };
 
+    const listHeaderComponent = useMemo(() => {
+        return (
+            <>
+                {renderHeroBanner()}
+
+                {/* Continue Watching Section */}
+                {continueList && continueList.length > 0 && (
+                    <View style={styles.cwSectionWrap}>
+                        <View style={styles.cwHeaderRow}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="play-circle" size={19} color={theme.colors.primary} />
+                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>Continue Watching</Text>
+                            </View>
+                            <TouchableOpacity
+                                style={styles.seeAllBtn}
+                                onPress={() => navigation.navigate('SeeAll', { title: 'Continue Watching' })}
+                            >
+                                <Text style={[styles.seeAllText, { color: theme.colors.primary }]}>See All</Text>
+                                <Ionicons name="chevron-forward" size={13} color={theme.colors.primary} />
+                            </TouchableOpacity>
+                        </View>
+                        <FlatList
+                            data={continueList}
+                            horizontal
+                            keyExtractor={(i) => i.id}
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={{ paddingRight: 8 }}
+                            keyboardShouldPersistTaps="handled"
+                            initialNumToRender={4}
+                            maxToRenderPerBatch={4}
+                            windowSize={4}
+                            removeClippedSubviews={Platform.OS === 'android'}
+                            renderItem={renderCwItem}
+                        />
+                    </View>
+                )}
+
+                {/* Now In Theaters / Just Released Section */}
+                {nowPlayingList && nowPlayingList.length > 0 && !query.trim() && (
+                    <View style={styles.cwSectionWrap}>
+                        <View style={styles.cwHeaderRow}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="film-outline" size={18} color={theme.colors.primary} />
+                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
+                                    {activeTab === 'movie' ? 'Now in Cinemas' : 'Airing Today'}
+                                </Text>
+                            </View>
+                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: '#EF4444' }}>JUST OUT</Text>
+                            </View>
+                        </View>
+                        <FlatList
+                            data={nowPlayingList}
+                            horizontal
+                            keyExtractor={(i) => i.id || i.tmdbId}
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={styles.horizontalList}
+                            keyboardShouldPersistTaps="handled"
+                            initialNumToRender={4}
+                            maxToRenderPerBatch={4}
+                            windowSize={4}
+                            removeClippedSubviews={Platform.OS === 'android'}
+                            renderItem={renderCarouselItem}
+                        />
+                    </View>
+                )}
+
+                {/* Trending This Week Carousel */}
+                {trendingCarouselList && trendingCarouselList.length > 0 && !query.trim() && (
+                    <View style={styles.cwSectionWrap}>
+                        <View style={styles.cwHeaderRow}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="trending-up" size={18} color={theme.colors.primary} />
+                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
+                                    {activeTab === 'movie' ? 'Trending Movies' : 'Trending Series'}
+                                </Text>
+                            </View>
+                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(245, 158, 11, 0.15)' }}>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.gold }}>HOT</Text>
+                            </View>
+                        </View>
+                        <FlatList
+                            data={trendingCarouselList}
+                            horizontal
+                            keyExtractor={(i) => i.id || i.name}
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={styles.horizontalList}
+                            keyboardShouldPersistTaps="handled"
+                            initialNumToRender={4}
+                            maxToRenderPerBatch={4}
+                            windowSize={4}
+                            removeClippedSubviews={Platform.OS === 'android'}
+                            renderItem={renderCarouselItem}
+                        />
+                    </View>
+                )}
+
+                {/* Category Selector Filter Pills */}
+                {!query.trim() && (
+                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12, paddingHorizontal: 4 }}>
+                        {[
+                            { id: 'trending', label: 'Trending', icon: 'flame' },
+                            { id: 'new', label: 'New Releases', icon: 'sparkles' },
+                            { id: 'popular', label: 'Top Rated', icon: 'star' },
+                        ].map((cat) => {
+                            const isSelected = activeCategory === cat.id && activeGenre === 'Default';
+                            return (
+                                <TouchableOpacity
+                                    key={cat.id}
+                                    activeOpacity={0.7}
+                                    onPress={() => handleCategoryChange(cat.id)}
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 7,
+                                        borderRadius: 20,
+                                        backgroundColor: isSelected ? theme.colors.primary : (theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt),
+                                        borderWidth: 1,
+                                        borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
+                                        gap: 5,
+                                    }}
+                                >
+                                    <Ionicons
+                                        name={cat.icon}
+                                        size={13}
+                                        color={isSelected ? '#fff' : theme.colors.textSecondary}
+                                    />
+                                    <Text
+                                        style={{
+                                            fontSize: 12,
+                                            fontWeight: isSelected ? '700' : '500',
+                                            color: isSelected ? '#fff' : theme.colors.textSecondary,
+                                        }}
+                                    >
+                                        {cat.label}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </View>
+                )}
+
+                {/* Catalog Section Header */}
+                <View style={styles.catalogSectionHeader}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                        <Ionicons
+                            name={activeTab === 'movie' ? 'film' : 'tv'}
+                            size={19}
+                            color={theme.colors.primary}
+                        />
+                        <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                            {activeGenre !== 'Default' && activeGenre !== 'Popular'
+                                ? `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
+                                : activeCategory === 'trending'
+                                    ? (activeTab === 'movie' ? 'Trending Movies' : 'Trending Series')
+                                    : activeCategory === 'new'
+                                        ? (activeTab === 'movie' ? 'Fresh New Releases' : 'New Series Releases')
+                                        : (activeTab === 'movie' ? 'All-Time Top Movies' : 'All-Time Top Series')
+                            }
+                        </Text>
+                    </View>
+
+                    {/* Sort & Filter Button */}
+                    <TouchableOpacity
+                        style={[styles.filterButton, { backgroundColor: theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt, borderColor: theme.colors.glassBorder }]}
+                        onPress={() => setIsFilterModalVisible(true)}
+                    >
+                        <Ionicons name="filter-outline" size={14} color={theme.colors.textSecondary} style={{ marginRight: 4 }} />
+                        <Text style={[styles.filterButtonText, { color: theme.colors.textSecondary }]}>
+                            {sortBy !== 'Default' ? sortBy : 'Sort & Filter'}
+                        </Text>
+                    </TouchableOpacity>
+                </View>
+            </>
+        );
+    }, [
+        featuredItem, heroUri, heroImgError, heroLogoError, query, activeGenre, activeTab, theme,
+        continueList, renderCwItem, navigation,
+        nowPlayingList, renderCarouselItem,
+        trendingCarouselList,
+        activeCategory, handleCategoryChange, sortBy,
+    ]);
+
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
             <KeyboardAvoidingView
@@ -1195,181 +1391,7 @@ const DiscoverScreen = ({ navigation }) => {
                         ListFooterComponent={renderFooter}
                         keyboardShouldPersistTaps="handled"
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={theme.colors.primary} />}
-                        ListHeaderComponent={
-                            <>
-                                {renderHeroBanner()}
-
-                                {/* Continue Watching Section */}
-                                {continueList && continueList.length > 0 && (
-                                    <View style={styles.cwSectionWrap}>
-                                        <View style={styles.cwHeaderRow}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <Ionicons name="play-circle" size={19} color={theme.colors.primary} />
-                                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>Continue Watching</Text>
-                                            </View>
-                                            <TouchableOpacity
-                                                style={styles.seeAllBtn}
-                                                onPress={() => navigation.navigate('SeeAll', { title: 'Continue Watching' })}
-                                            >
-                                                <Text style={[styles.seeAllText, { color: theme.colors.primary }]}>See All</Text>
-                                                <Ionicons name="chevron-forward" size={13} color={theme.colors.primary} />
-                                            </TouchableOpacity>
-                                        </View>
-                                        <FlatList
-                                            data={continueList}
-                                            horizontal
-                                            keyExtractor={(i) => i.id}
-                                            showsHorizontalScrollIndicator={false}
-                                            contentContainerStyle={{ paddingRight: 8 }}
-                                            keyboardShouldPersistTaps="handled"
-                                            initialNumToRender={4}
-                                            maxToRenderPerBatch={4}
-                                            windowSize={4}
-                                            removeClippedSubviews={Platform.OS === 'android'}
-                                            renderItem={renderCwItem}
-                                        />
-                                    </View>
-                                )}
-
-                                {/* Now In Theaters / Just Released Section */}
-                                {nowPlayingList && nowPlayingList.length > 0 && !query.trim() && (
-                                    <View style={styles.cwSectionWrap}>
-                                        <View style={styles.cwHeaderRow}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <Ionicons name="film-outline" size={18} color={theme.colors.primary} />
-                                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
-                                                    {activeTab === 'movie' ? 'Now in Cinemas' : 'Airing Today'}
-                                                </Text>
-                                            </View>
-                                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
-                                                <Text style={{ fontSize: 10, fontWeight: '700', color: '#EF4444' }}>JUST OUT</Text>
-                                            </View>
-                                        </View>
-                                        <FlatList
-                                            data={nowPlayingList}
-                                            horizontal
-                                            keyExtractor={(i) => i.id || i.tmdbId}
-                                            showsHorizontalScrollIndicator={false}
-                                            contentContainerStyle={styles.horizontalList}
-                                            keyboardShouldPersistTaps="handled"
-                                            initialNumToRender={4}
-                                            maxToRenderPerBatch={4}
-                                            windowSize={4}
-                                            removeClippedSubviews={Platform.OS === 'android'}
-                                            renderItem={renderCarouselItem}
-                                        />
-                                    </View>
-                                )}
-
-                                {/* Trending This Week Carousel */}
-                                {trendingCarouselList && trendingCarouselList.length > 0 && !query.trim() && (
-                                    <View style={styles.cwSectionWrap}>
-                                        <View style={styles.cwHeaderRow}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <Ionicons name="trending-up" size={18} color={theme.colors.primary} />
-                                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
-                                                    {activeTab === 'movie' ? 'Trending Movies' : 'Trending Series'}
-                                                </Text>
-                                            </View>
-                                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(245, 158, 11, 0.15)' }}>
-                                                <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.gold }}>HOT</Text>
-                                            </View>
-                                        </View>
-                                        <FlatList
-                                            data={trendingCarouselList}
-                                            horizontal
-                                            keyExtractor={(i) => i.id || i.name}
-                                            showsHorizontalScrollIndicator={false}
-                                            contentContainerStyle={styles.horizontalList}
-                                            keyboardShouldPersistTaps="handled"
-                                            initialNumToRender={4}
-                                            maxToRenderPerBatch={4}
-                                            windowSize={4}
-                                            removeClippedSubviews={Platform.OS === 'android'}
-                                            renderItem={renderCarouselItem}
-                                        />
-                                    </View>
-                                )}
-
-                                {/* Category Selector Filter Pills */}
-                                {!query.trim() && (
-                                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12, paddingHorizontal: 4 }}>
-                                        {[
-                                            { id: 'trending', label: 'Trending', icon: 'flame' },
-                                            { id: 'new', label: 'New Releases', icon: 'sparkles' },
-                                            { id: 'popular', label: 'Top Rated', icon: 'star' },
-                                        ].map((cat) => {
-                                            const isSelected = activeCategory === cat.id && activeGenre === 'Default';
-                                            return (
-                                                <TouchableOpacity
-                                                    key={cat.id}
-                                                    activeOpacity={0.7}
-                                                    onPress={() => handleCategoryChange(cat.id)}
-                                                    style={{
-                                                        flexDirection: 'row',
-                                                        alignItems: 'center',
-                                                        paddingHorizontal: 12,
-                                                        paddingVertical: 7,
-                                                        borderRadius: 20,
-                                                        backgroundColor: isSelected ? theme.colors.primary : (theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt),
-                                                        borderWidth: 1,
-                                                        borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
-                                                        gap: 5,
-                                                    }}
-                                                >
-                                                    <Ionicons
-                                                        name={cat.icon}
-                                                        size={13}
-                                                        color={isSelected ? '#fff' : theme.colors.textSecondary}
-                                                    />
-                                                    <Text
-                                                        style={{
-                                                            fontSize: 12,
-                                                            fontWeight: isSelected ? '700' : '500',
-                                                            color: isSelected ? '#fff' : theme.colors.textSecondary,
-                                                        }}
-                                                    >
-                                                        {cat.label}
-                                                    </Text>
-                                                </TouchableOpacity>
-                                            );
-                                        })}
-                                    </View>
-                                )}
-
-                                {/* Catalog Section Header */}
-                                <View style={styles.catalogSectionHeader}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                                        <Ionicons
-                                            name={activeTab === 'movie' ? 'film' : 'tv'}
-                                            size={19}
-                                            color={theme.colors.primary}
-                                        />
-                                        <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
-                                            {activeGenre !== 'Default' && activeGenre !== 'Popular'
-                                                ? `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
-                                                : activeCategory === 'trending'
-                                                    ? (activeTab === 'movie' ? 'Trending Movies' : 'Trending Series')
-                                                    : activeCategory === 'new'
-                                                        ? (activeTab === 'movie' ? 'Fresh New Releases' : 'New Series Releases')
-                                                        : (activeTab === 'movie' ? 'All-Time Top Movies' : 'All-Time Top Series')
-                                            }
-                                        </Text>
-                                    </View>
-
-                                    {/* Sort & Filter Button */}
-                                    <TouchableOpacity
-                                        style={[styles.filterButton, { backgroundColor: theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt, borderColor: theme.colors.glassBorder }]}
-                                        onPress={() => setIsFilterModalVisible(true)}
-                                    >
-                                        <Ionicons name="filter-outline" size={14} color={theme.colors.textSecondary} style={{ marginRight: 4 }} />
-                                        <Text style={[styles.filterButtonText, { color: theme.colors.textSecondary }]}>
-                                            {sortBy !== 'Default' ? sortBy : 'Sort & Filter'}
-                                        </Text>
-                                    </TouchableOpacity>
-                                </View>
-                            </>
-                        }
+                        ListHeaderComponent={listHeaderComponent}
                     />
                     )
                 )}
@@ -1429,6 +1451,13 @@ const DiscoverScreen = ({ navigation }) => {
                             onPress={() => {
                                 const item = selectedCwItem;
                                 setSelectedCwItem(null);
+                                const parts = String(item.id || '').split(':');
+                                const isSeries = item.mediaType === 'series' || (item.season !== undefined && item.episode !== undefined) || parts.length > 1;
+                                const rawId = item.seriesId || item.mediaId || parts[0];
+                                const cleanId = rawId ? String(rawId).split(':')[0] : item.id;
+                                const cleanSeason = item.season !== undefined && item.season !== null ? Number(item.season) : (parts.length > 1 ? Number(parts[1]) : undefined);
+                                const cleanEpisode = item.episode !== undefined && item.episode !== null ? Number(item.episode) : (parts.length > 2 ? Number(parts[2]) : undefined);
+
                                 if (item.url && item.url.includes('/api/stream')) {
                                     fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                                 }
@@ -1439,10 +1468,11 @@ const DiscoverScreen = ({ navigation }) => {
                                     poster: item.poster,
                                     background: item.background || item.poster,
                                     startTime: item.position,
-                                    id: item.seriesId || item.id,
-                                    season: item.season,
-                                    episode: item.episode,
-                                    mediaType: item.mediaType,
+                                    id: cleanId,
+                                    season: cleanSeason,
+                                    episode: cleanEpisode,
+                                    seriesId: isSeries ? cleanId : undefined,
+                                    mediaType: isSeries ? 'series' : 'movie',
                                     meta: item.meta || null,
                                     targetProvider: item.targetProvider || null,
                                     targetProviderName: item.targetProviderName || null,

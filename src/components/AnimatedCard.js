@@ -7,9 +7,8 @@ const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 /**
  * AnimatedCard
  * High-performance UI card with immediate full visibility (zero blank card bugs),
- * tactile touch-down spring scaling, a soft entrance fade-and-rise on mount,
- * and TV focus state handling.
- * Memoized to prevent re-render cascades during fast list flings.
+ * tactile touch-down spring scaling, and TV focus state handling.
+ * Wrapped in React.memo to prevent re-render cascades during fast list flings.
  */
 const AnimatedCard = ({
   children,
@@ -19,14 +18,14 @@ const AnimatedCard = ({
   style,
   disabled = false,
   activeOpacity = 0.85,
-  animateEntrance = true,
+  animateEntrance = false,
   ...rest
 }) => {
   const isTV = Platform.isTV;
   const pressScale = useRef(new Animated.Value(1)).current;
   const focusScale = useRef(new Animated.Value(1)).current;
-  // Entrance: cards fade in and rise a few px — subtle enough to stay smooth
-  // inside fast-scrolling FlashLists, but removes the harsh "pop" on mount.
+  // Entrance: default to immediate full visibility (1) to eliminate native animation thread
+  // contention when scrolling virtualized lists (FlashList / FlatList).
   const entranceOpacity = useRef(new Animated.Value(isTV || !animateEntrance ? 1 : 0)).current;
   const entranceTranslate = useRef(new Animated.Value(isTV || !animateEntrance ? 0 : 10)).current;
   const entrancePlayed = useRef(false);
@@ -39,13 +38,13 @@ const AnimatedCard = ({
     Animated.parallel([
       Animated.timing(entranceOpacity, {
         toValue: 1,
-        duration: 220,
+        duration: 200,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
       }),
       Animated.timing(entranceTranslate, {
         toValue: 0,
-        duration: 240,
+        duration: 220,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -145,4 +144,4 @@ const AnimatedCard = ({
   );
 };
 
-export default AnimatedCard;
+export default React.memo(AnimatedCard);

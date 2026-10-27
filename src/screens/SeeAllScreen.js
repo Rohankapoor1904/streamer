@@ -48,6 +48,13 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
             <AnimatedCard
                 style={[styles.card, { backgroundColor: theme.colors.cardBackground, shadowColor: theme.colors.cardShadow, borderColor: theme.colors.border }]}
                 onPress={() => {
+                    const parts = String(item.id || '').split(':');
+                    const isSeries = item.mediaType === 'series' || (item.season !== undefined && item.episode !== undefined) || parts.length > 1;
+                    const rawId = item.seriesId || item.mediaId || parts[0];
+                    const cleanId = rawId ? String(rawId).split(':')[0] : item.id;
+                    const cleanSeason = item.season !== undefined && item.season !== null ? Number(item.season) : (parts.length > 1 ? Number(parts[1]) : undefined);
+                    const cleanEpisode = item.episode !== undefined && item.episode !== null ? Number(item.episode) : (parts.length > 2 ? Number(parts[2]) : undefined);
+
                     if (item.url && item.url.includes('/api/stream')) {
                         fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                     }
@@ -58,10 +65,11 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                         poster: securePoster,
                         background: item.background || securePoster,
                         startTime: item.position,
-                        id: item.seriesId || item.id,
-                        season: item.season,
-                        episode: item.episode,
-                        mediaType: item.mediaType,
+                        id: cleanId,
+                        season: cleanSeason,
+                        episode: cleanEpisode,
+                        seriesId: isSeries ? cleanId : undefined,
+                        mediaType: isSeries ? 'series' : 'movie',
                         meta: item.meta || null,
                         targetProvider: item.targetProvider || null,
                         targetProviderName: item.targetProviderName || null,
@@ -254,6 +262,13 @@ const SeeAllScreen = ({ navigation }) => {
                             onPress={() => {
                                 const item = selectedItem;
                                 setSelectedItem(null);
+                                const parts = String(item.id || '').split(':');
+                                const isSeries = item.mediaType === 'series' || (item.season !== undefined && item.episode !== undefined) || parts.length > 1;
+                                const rawId = item.seriesId || item.mediaId || parts[0];
+                                const cleanId = rawId ? String(rawId).split(':')[0] : item.id;
+                                const cleanSeason = item.season !== undefined && item.season !== null ? Number(item.season) : (parts.length > 1 ? Number(parts[1]) : undefined);
+                                const cleanEpisode = item.episode !== undefined && item.episode !== null ? Number(item.episode) : (parts.length > 2 ? Number(parts[2]) : undefined);
+
                                 if (item.url && item.url.includes('/api/stream')) {
                                     fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                                 }
@@ -264,10 +279,11 @@ const SeeAllScreen = ({ navigation }) => {
                                     poster: item.poster,
                                     background: item.background || item.poster,
                                     startTime: item.position,
-                                    id: item.seriesId || item.id,
-                                    season: item.season,
-                                    episode: item.episode,
-                                    mediaType: item.mediaType,
+                                    id: cleanId,
+                                    season: cleanSeason,
+                                    episode: cleanEpisode,
+                                    seriesId: isSeries ? cleanId : undefined,
+                                    mediaType: isSeries ? 'series' : 'movie',
                                     meta: item.meta || null,
                                     targetProvider: item.targetProvider || null,
                                     targetProviderName: item.targetProviderName || null,

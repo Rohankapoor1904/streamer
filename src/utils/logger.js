@@ -1,4 +1,4 @@
-﻿import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const LOGS_KEY = '@adm_error_logs_v1';
 const MAX_LOG_ENTRIES = 100;
@@ -155,6 +155,26 @@ const saveLogs = async (logs) => {
   }
 };
 
+let persistDebounceTimer = null;
+const schedulePersistLogs = (logs, immediate = false) => {
+  if (immediate) {
+    if (persistDebounceTimer) {
+      clearTimeout(persistDebounceTimer);
+      persistDebounceTimer = null;
+    }
+    enqueueWrite(() => saveLogs(logs));
+    mirrorToExternal(logs);
+    return;
+  }
+  if (!persistDebounceTimer) {
+    persistDebounceTimer = setTimeout(() => {
+      persistDebounceTimer = null;
+      enqueueWrite(() => saveLogs(logs));
+      mirrorToExternal(logs);
+    }, 800);
+  }
+};
+
 /**
  * Add a log entry
  * @param {string} level - Log level
@@ -169,8 +189,9 @@ const addLog = async (level, message, metadata = {}) => {
     if (logs.length > MAX_LOG_ENTRIES) {
       logs.splice(0, logs.length - MAX_LOG_ENTRIES);
     }
-    await enqueueWrite(() => saveLogs(logs));
-    mirrorToExternal(logs);
+    // Batch disk & AsyncStorage I/O to prevent freezing the UI on repeated warnings
+    const isFatal = level === LogLevel.ERROR;
+    schedulePersistLogs(logs, isFatal);
 
     // Also log to console for development
     const consoleMessage = `[${level}] ${message}`;

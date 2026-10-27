@@ -69,4 +69,25 @@ describe('Storage maintenance (stale key cleanup)', () => {
     const entry = logs.find((l) => l.message.includes('Storage maintenance: removed 1 stale keys'));
     expect(entry).toBeTruthy();
   });
+
+  test('prunes expired or corrupted cinemeta cache while preserving fresh entries', async () => {
+    const now = Date.now();
+    const freshPayload = JSON.stringify({ data: [{ id: 'fresh1' }], ts: now - 1000 * 60 * 60 }); // 1h old
+    const expiredPayload = JSON.stringify({ data: [{ id: 'old1' }], ts: now - 1000 * 60 * 60 * 48 }); // 48h old
+    const corruptPayload = 'not-valid-json';
+
+    await seedKey('@cinemeta_popular:movie:0', freshPayload);
+    await seedKey('@cinemeta_popular:series:0', expiredPayload);
+    await seedKey('@cinemeta_search:broken', corruptPayload);
+
+    const stale = await collectStaleStorageKeys();
+    expect(stale).toContain('@cinemeta_popular:series:0');
+    expect(stale).toContain('@cinemeta_search:broken');
+    expect(stale).not.toContain('@cinemeta_popular:movie:0');
+
+    await cleanupStaleStorageKeys();
+    expect(await AsyncStorage.getItem('@cinemeta_popular:movie:0')).toBe(freshPayload);
+    expect(await AsyncStorage.getItem('@cinemeta_popular:series:0')).toBeNull();
+    expect(await AsyncStorage.getItem('@cinemeta_search:broken')).toBeNull();
+  });
 });

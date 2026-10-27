@@ -104,7 +104,8 @@ describe('Animation system under max conditions', () => {
         tree = renderer.create(<AnimatedCard {...props}><Text>x</Text></AnimatedCard>);
       });
 
-      const pressable = tree.root.findByType(AnimatedCard);
+      const targetType = AnimatedCard.type || AnimatedCard;
+      const pressable = tree.root.findByType(targetType);
       expect(pressable).toBeTruthy();
 
       // Simulate rapid press-in/press-out churn (avoids scheduling real timers)
