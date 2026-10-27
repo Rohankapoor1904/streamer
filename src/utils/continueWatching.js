@@ -19,6 +19,12 @@ const load = async () => {
       if (!rawItem || typeof rawItem !== 'object') return rawItem;
       const item = { ...rawItem };
 
+      // Migrate any legacy 8888 port to 3045 embedded gateway
+      if (item.url && typeof item.url === 'string' && item.url.includes(':8888')) {
+        hasChanges = true;
+        item.url = item.url.replace(':8888', ':3045');
+      }
+
       // If item has bloated meta (with videos list/synopsis), prune heavy nested arrays while preserving provider/addon info
       if (item.meta && typeof item.meta === 'object' && (item.meta.videos || item.meta.episodes)) {
         hasChanges = true;
@@ -471,8 +477,8 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
       const topStream = freshStreams[0];
       let playableUrl = null;
       if (topStream.isTorrent && topStream.infoHash) {
-        const storedHost = await AsyncStorage.getItem('@adm_gateway_host');
-        const host = storedHost || '127.0.0.1:8888';
+        const storedHost = await AsyncStorage.getItem('@adm_gateway_host_v1');
+        const host = storedHost || '127.0.0.1:3045';
         playableUrl = `http://${host}/api/stream?infoHash=${topStream.infoHash}${topStream.fileIdx !== undefined ? `&fileIdx=${topStream.fileIdx}` : ''}`;
         fetch(playableUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
       } else if (topStream.url || topStream.link) {

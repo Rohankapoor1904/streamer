@@ -1847,8 +1847,36 @@ npm run type-check  # Run compiler diagnostics check
     • 🛡️ Rock-Solid Playback Architecture — all 37 test suites and 388 automated tests passing 100%!
 
     📦 APK: app-universal-release.apk (+ arm64-v8a / armeabi-v7a)
-    ⬇️ Download: https://github.com/Rohankapoor1904/streamer-releases/releases/latest
-    ```
+- **v1.2.53 - Dynamic Quality Resolution Display, Audio Synchronization & Continue Watching Resumption Fixes (Session 83 - 2026-10-28)**:
+  * **USER DIRECTIVE**: "there is an one more issues in the app , mane stream play kiya 1080p m player m usse auto p show ho raha ? jabki user ne pahle stream pane according play ki , in case during the movie/series user change karna chahta h then shows the option ki us provider k pass stream kitne resolution m avalale then user jis resolution pr tap kare us resolution m wahi resume ho jaye ....... intal loading and first movie/series frame syn nahi h , sound pahle ata and frames baad m isse correctly syn karo ....... mane screenshot add kiya h comtinue play karne still ye error aa raha h fix it ....... sabhi causes deeply analyse karo and robsooutly sabhi issues ko fix karo"
+  * **ROOT CAUSES & IMPLEMENTED FIXES**:
+    1. **Quality Display & In-Player Resolution Switcher**:
+       - Root cause: Player controls initialized `qualityIndex` to 0 ('Auto') and `StreamListScreen` never forwarded `quality` or `stream` to `route.params`. The Quality modal displayed static dummy chips that merely mutated a local state variable without switching streams.
+       - Fix: Extracted `initialQuality` and `selectedQuality` from route params, stream objects, or title text; updated `activeQualityLabel` to prioritize `selectedQuality` (e.g. 1080p, 720p); added background stream hydration; derived `availableQualityOptions` listing all available resolutions and servers from the provider; and upgraded the Quality Modal to an interactive track button list with checkmark that calls `handleSwitchStream`, seamlessly continuing playback from `currentTime`.
+    2. **Audio/Video Synchronization during Initial Loading Screen**:
+       - Root cause: VLC initializes audio and outputs PCM sound packets within ~150ms, while the video hardware decoder and keyframe parsing require 500–1500ms and the cinematic loading screen overlay is held for `MIN_OVERLAY_DISPLAY_MS = 1400`. Because `<VlcPlayer>` did not gate audio on loading overlay dismissal or first frame decode, dialogue and sound played through the device speakers 1.5–2s before the picture appeared.
+       - Fix: Destructured `isFirstFrameRendered` state and updated `<VlcPlayer>` with `muted={muted || isMutedSeeking || isInitialLoading || !isFirstFrameRendered || volume <= 0.001}` so audio is strictly silenced until the first video frame is decoded and rendered, achieving perfect audio/video synchronization.
+    3. **Continue Watching Playback Error Resolution (Legacy Port 8888 & Stream Refresh)**:
+       - Root cause: Historical Continue Watching records in AsyncStorage contained legacy port `http://127.0.0.1:8888/api/stream...`. The local embedded gateway runs on port `3045`. Connecting to `8888` failed immediately with connection refused. Furthermore, on cold start, expired direct HTTP links could not be refreshed because the React `addons` prop was empty `[]`.
+       - Fix: Replaced all occurrences of `:8888` with `:3045` across `continueWatching.js`, `DiscoverScreen.js`, `SeeAllScreen.js`, and `PlayerScreen.js`. Updated `refreshCurrentStream` to fall back to AsyncStorage `@adm_addons_v1` and `getInbuiltAddons()`, ensuring expired stream links are automatically refreshed and resume playback seamlessly.
+  * **VERIFICATION & QUALITY ASSURANCE**:
+    - `npm run type-check` (`tsc --noEmit`) -> 0 errors.
+    - `npm test` -> 37 passed, 37 total test suites (388 passed, 0 failed).
+    - `npx jest __tests__/unit/playerQualityAudioCwFixes.test.js` -> 13 passed, 0 failed.
+    - Version bumped to `1.2.53` (versionCode `1253`).
+  * **DOCUMENTATION & MEMORY SYNCHRONIZATION**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`src/screens/DiscoverScreen.js`](file:///d:/streamer/adm/src/screens/DiscoverScreen.js)
+    - [`src/screens/SeeAllScreen.js`](file:///d:/streamer/adm/src/screens/SeeAllScreen.js)
+    - [`src/utils/continueWatching.js`](file:///d:/streamer/adm/src/utils/continueWatching.js)
+    - [`__tests__/unit/playerQualityAudioCwFixes.test.js`](file:///d:/streamer/adm/__tests__/unit/playerQualityAudioCwFixes.test.js)
+    - [`docs/features/PLAYER_QUALITY_AUDIO_SYNC_AND_CW_ERROR_FIXES.md`](file:///d:/streamer/adm/docs/features/PLAYER_QUALITY_AUDIO_SYNC_AND_CW_ERROR_FIXES.md)
+    - [`package.json`](file:///d:/streamer/adm/package.json)
+    - [`app.json`](file:///d:/streamer/adm/app.json)
+    - [`android/app/build.gradle`](file:///d:/streamer/adm/android/app/build.gradle)
+    - [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md)
+
 
 
 

@@ -217,6 +217,19 @@ const cleanTitle = (rawTitle) => {
     return t || rawTitle;
 };
 
+const extractQualityFromText = (text) => {
+    if (!text || typeof text !== 'string') return null;
+    const match = text.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?|UHD|FHD|HD|SD)\b/i);
+    if (!match) return null;
+    const raw = match[1].toUpperCase();
+    if (/\b(4K|2160P?|UHD)\b/i.test(raw)) return '4K';
+    if (/\b(1080P?|FHD)\b/i.test(raw)) return '1080p';
+    if (/\b(720P?)\b/i.test(raw)) return '720p';
+    if (/\b(480P?|SD)\b/i.test(raw)) return '480p';
+    if (/\b(360P?)\b/i.test(raw)) return '360p';
+    return raw.toLowerCase();
+};
+
 
 const formatTime = (seconds) => {
     if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
@@ -781,8 +794,9 @@ export default function PlayerScreen() {
     // follow the accent chosen in Settings instead of a hardcoded violet.
     const { theme: playerTheme } = useTheme();
     const accentColor = playerTheme?.colors?.primary || '#8B5CF6';
+    const rawUrl = route.params?.url || '';
+    const url = rawUrl && typeof rawUrl === 'string' && rawUrl.includes(':8888') ? rawUrl.replace(':8888', ':3045') : rawUrl;
     const {
-        url,
         title,
         poster,
         background,
@@ -798,6 +812,16 @@ export default function PlayerScreen() {
         availableStreams = [],
     } = route.params || {};
 
+    const initialQuality = useMemo(() => {
+        return route.params?.quality
+            || route.params?.stream?.quality
+            || route.params?.selectedStream?.quality
+            || extractQualityFromText(title || route.params?.title)
+            || extractQualityFromText(mediaTitle || route.params?.mediaTitle)
+            || 'Auto';
+    }, [route.params, title, mediaTitle]);
+
+    const [selectedQuality, setSelectedQuality] = useState(initialQuality);
     const [streamsList, setStreamsList] = useState(availableStreams || []);
     const [activeStreamUrl, setActiveStreamUrl] = useState(url || '');
     const [activeHeaders, setActiveHeaders] = useState(route.params?.headers || null);
@@ -811,6 +835,66 @@ export default function PlayerScreen() {
             });
         }
     }, [url]);
+
+    // Background hydration: if streamsList arrived empty or with only 1 stream,
+    // proactively query provider / addons in background to populate available resolutions and servers
+    useEffect(() => {
+        if (streamsList.length <= 1) {
+            let active = true;
+            const hydrateStreams = async () => {
+                try {
+                    const targetMeta = meta || route.params?.meta || {};
+                    const rawMediaId = targetMeta?.id || targetMeta?.imdbId || targetMeta?.imdb_id || id;
+                    const mediaId = rawMediaId ? String(rawMediaId).split(':')[0] : id;
+                    const isSeriesMedia = mediaType === 'series' || (season !== undefined && episode !== undefined);
+                    const streamType = isSeriesMedia ? 'series' : 'movie';
+                    const targetS = isSeriesMedia ? (season ?? 1) : null;
+                    const targetE = isSeriesMedia ? (episode ?? 1) : null;
+                    const provider = route.params?.targetProvider;
+                    const postLink = route.params?.targetPostLink || null;
+                    const postTitle = route.params?.targetPostTitle || null;
+
+                    let fetched = [];
+                    if (provider && Array.isArray(extensionManager.installedProviders) && extensionManager.installedProviders.some(p => (p.value || '').toLowerCase() === String(provider).toLowerCase())) {
+                        try {
+                            const pStreams = await extensionManager.getStreamForProvider(
+                                provider,
+                                postLink,
+                                { ...targetMeta, id: mediaId, targetProvider: provider, targetPostLink: postLink, targetPostTitle: postTitle },
+                                streamType,
+                                targetS,
+                                targetE
+                            );
+                            if (Array.isArray(pStreams) && pStreams.length > 0) {
+                                fetched = pStreams;
+                            }
+                        } catch (_) {}
+                    }
+                    if (fetched.length === 0) {
+                        try {
+                            const storedAddonsStr = await AsyncStorage.getItem('@adm_addons_v1');
+                            const storedAddons = storedAddonsStr ? JSON.parse(storedAddonsStr) : [];
+                            const effective = [...(Array.isArray(addons) && addons.length > 0 ? addons : storedAddons), ...getInbuiltAddons()];
+                            if (effective.length > 0) {
+                                const ctrl = new AbortController();
+                                const t = setTimeout(() => ctrl.abort(), 9000);
+                                const aStreams = await searchAllAddons(effective, streamType, mediaId, targetS, targetE, null, ctrl.signal);
+                                clearTimeout(t);
+                                if (Array.isArray(aStreams) && aStreams.length > 0) {
+                                    fetched = aStreams;
+                                }
+                            }
+                        } catch (_) {}
+                    }
+                    if (active && Array.isArray(fetched) && fetched.length > 0) {
+                        setStreamsList(prev => (prev.length <= 1 ? fetched : prev));
+                    }
+                } catch (_) {}
+            };
+            void hydrateStreams();
+            return () => { active = false; };
+        }
+    }, [streamsList.length, id, mediaType, season, episode, meta, route.params, addons]);
 
     const [streamsModalOpen, setStreamsModalOpen] = useState(false);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -1057,7 +1141,7 @@ export default function PlayerScreen() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [audioMenuOpen, setAudioMenuOpen] = useState(false);
     const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
-    const [qualityIndex, setQualityIndex] = useState(0);
+    const [qualityIndex, setQualityIndex] = useState(() => (QUALITY_OPTIONS.indexOf(initialQuality) !== -1 ? QUALITY_OPTIONS.indexOf(initialQuality) : 0));
     const [speedIndex, setSpeedIndex] = useState(2);
     const [contentFit, setContentFit] = useState('cover');
     // Tap-to-toggle: 'elapsed' shows currentTime; 'remaining' shows duration - currentTime.
@@ -1353,7 +1437,7 @@ export default function PlayerScreen() {
     const progressTicksRef = useRef(0);
     // Track first decoded frame rendered to eliminate double-wait blank screen glitch
     const isFirstFrameRenderedRef = useRef(false);
-    const [, setIsFirstFrameRendered] = useState(false);
+    const [isFirstFrameRendered, setIsFirstFrameRendered] = useState(false);
     // Once the initial overlay has been dismissed, prevent onVlcBuffer from
     // ever restoring isBuffering=true (which re-shows the overlay when audio
     // is already playing). Set permanently on first overlay dismiss.
@@ -2740,6 +2824,7 @@ export default function PlayerScreen() {
                             id: meta?.id || id,
                             season: isSeries ? currentSeason : undefined,
                             episode: isSeries ? currentEpisode : undefined,
+                            resumePosition: Math.max(0, seekPositionRef.current || currentTime || startTime || 0),
                             targetProvider: route.params?.targetProvider || null,
                             targetProviderName: route.params?.targetProviderName || null,
                             targetAddonId: route.params?.targetAddonId || null,
@@ -2751,7 +2836,7 @@ export default function PlayerScreen() {
                 });
             }, 100);
         });
-    }, [cancelErrorDebounce, safeUrl, exitOpacity, navigation, meta, route.params, isSeries, currentSeason, currentEpisode, id]);
+    }, [cancelErrorDebounce, safeUrl, exitOpacity, navigation, meta, route.params, isSeries, currentSeason, currentEpisode, id, currentTime, startTime]);
 
     const refreshCurrentStream = useCallback(async (force = false) => {
         if (isRefreshingStreamRef.current) return false;
@@ -2767,12 +2852,30 @@ export default function PlayerScreen() {
         const addonId = route.params?.targetAddonId;
         const addonName = route.params?.targetAddonName;
         const targetMeta = meta || route.params?.meta || {};
-        const rawMediaId = targetMeta?.id || id;
+        const rawMediaId = targetMeta?.id || targetMeta?.imdbId || targetMeta?.imdb_id || id;
         const mediaId = rawMediaId ? String(rawMediaId).split(':')[0] : id;
         const streamType = isSeries ? 'series' : 'movie';
         const targetS = isSeries ? currentSeason : null;
         const targetE = isSeries ? currentEpisode : null;
-        const effectiveAddons = (Array.isArray(addons) && addons.length > 0) ? addons : getInbuiltAddons();
+
+        let effectiveAddons = (Array.isArray(addons) && addons.length > 0) ? [...addons] : [];
+        if (effectiveAddons.length === 0) {
+            try {
+                const storedAddons = await AsyncStorage.getItem('@adm_addons_v1');
+                if (storedAddons) {
+                    const parsed = JSON.parse(storedAddons);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        effectiveAddons = parsed;
+                    }
+                }
+            } catch (_) {}
+        }
+        const inbuilt = getInbuiltAddons();
+        inbuilt.forEach(ib => {
+            if (!effectiveAddons.some(a => (a.id && ib.id && a.id === ib.id) || (a.url && ib.url && a.url === ib.url))) {
+                effectiveAddons.push(ib);
+            }
+        });
 
         if (!provider && !addonId && !addonName && (!effectiveAddons || effectiveAddons.length === 0)) {
             return false;
@@ -2788,8 +2891,9 @@ export default function PlayerScreen() {
 
             let freshStreams = [];
 
-            // 1. Try Provider
-            if (provider) {
+            // 1. Try Provider (only if it is a registered scraper provider)
+            const isExtensionProvider = provider && Array.isArray(extensionManager.installedProviders) && extensionManager.installedProviders.some(p => (p.value || '').toLowerCase() === String(provider).toLowerCase());
+            if (isExtensionProvider) {
                 try {
                     const fetched = await extensionManager.getStreamForProvider(
                         provider,
@@ -2807,10 +2911,11 @@ export default function PlayerScreen() {
                 }
             }
 
-            // 2. Try Addon if provider gave no streams
-            if (freshStreams.length === 0 && (addonId || addonName)) {
+            // 2. Try Addon if provider gave no streams or provider was actually an addon
+            const targetAddonIdentifier = addonId || (!isExtensionProvider ? provider : null);
+            if (freshStreams.length === 0 && (targetAddonIdentifier || addonName)) {
                 try {
-                    const foundAddon = (addons || []).find(a => (addonId && a.id === addonId) || (addonName && a.name === addonName));
+                    const foundAddon = effectiveAddons.find(a => (targetAddonIdentifier && (a.id === targetAddonIdentifier || a.id?.replace(/^provider\./, '') === targetAddonIdentifier)) || (addonName && a.name === addonName));
                     if (foundAddon) {
                         const fetched = await fetchStreamsFromAddon(
                             foundAddon,
@@ -2987,7 +3092,7 @@ export default function PlayerScreen() {
         } catch (_) {}
 
         // If provider/addon is available, attempt to refresh stream link fresh on retry
-        if (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0)) {
+        if (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0) {
             refreshCurrentStream().then((refreshed) => {
                 if (refreshed) return;
                 resetInitialLoadState();
@@ -3851,14 +3956,85 @@ export default function PlayerScreen() {
     }, [currentAudioLabel]);
 
     const activeQualityLabel = useMemo(() => {
+        if (selectedQuality && selectedQuality !== 'Auto') return selectedQuality;
         const selected = QUALITY_OPTIONS[qualityIndex];
-        if (selected !== 'Auto') return selected;
+        if (selected && selected !== 'Auto') return selected;
+        if (activeVideoHeight >= 2160) return '4K';
+        if (activeVideoHeight >= 1440) return '1440p';
         if (activeVideoHeight >= 1080) return '1080p';
         if (activeVideoHeight >= 720) return '720p';
         if (activeVideoHeight >= 480) return '480p';
         if (activeVideoHeight > 0) return `${activeVideoHeight}p`;
+        if (initialQuality && initialQuality !== 'Auto') return initialQuality;
         return 'Auto';
-    }, [qualityIndex, activeVideoHeight]);
+    }, [selectedQuality, qualityIndex, activeVideoHeight, initialQuality]);
+
+    const currentStream = useMemo(() => {
+        if (Array.isArray(streamsList) && streamsList.length > 0) {
+            if (selectedStreamIndex >= 0 && selectedStreamIndex < streamsList.length) {
+                return streamsList[selectedStreamIndex];
+            }
+            const found = streamsList.find(s => s && s.url && s.url === safeUrl);
+            if (found) return found;
+        }
+        return route.params?.stream || route.params?.selectedStream || null;
+    }, [streamsList, selectedStreamIndex, safeUrl, route.params]);
+
+    const currentProviderName = useMemo(() => {
+        return currentStream?.addonName
+            || currentStream?.providerName
+            || route.params?.targetProviderName
+            || route.params?.targetProvider
+            || route.params?.targetAddonName
+            || (currentStream?.isTorrent ? 'Torrent' : 'Stream');
+    }, [currentStream, route.params]);
+
+    // Available quality options for provider:
+    const availableQualityOptions = useMemo(() => {
+        if (!Array.isArray(streamsList) || streamsList.length === 0) {
+            return QUALITY_OPTIONS.map((q) => ({
+                quality: q,
+                label: q,
+                subLabel: q === 'Auto' ? 'Adaptive' : 'Standard',
+                isStreamSwitch: false,
+                stream: null,
+                streamIndex: -1,
+                isActive: (selectedQuality ? selectedQuality === q : q === 'Auto'),
+                key: `fallback-${q}`,
+            }));
+        }
+
+        const providerLower = String(currentProviderName || '').toLowerCase();
+        const sameProviderStreams = streamsList
+            .map((st, idx) => ({ st, idx }))
+            .filter(({ st }) => {
+                const p = String(st.addonName || st.providerName || st.provider || '').toLowerCase();
+                return p && providerLower && (p === providerLower || providerLower.includes(p) || p.includes(providerLower));
+            });
+
+        const pool = sameProviderStreams.length > 0 ? sameProviderStreams : streamsList.map((st, idx) => ({ st, idx }));
+
+        const options = [];
+        pool.forEach(({ st, idx }) => {
+            const rawQ = st.quality || extractQualityFromText(st.title || st.name || '') || 'HD';
+            const serverName = st.name || st.server || st.providerName || st.addonName || `Server ${idx + 1}`;
+            const sizeStr = st.size ? formatBytes(st.size) : (st.formattedSize || '');
+            const key = `${rawQ}-${serverName}-${idx}`;
+
+            options.push({
+                quality: rawQ,
+                label: rawQ.toUpperCase(),
+                subLabel: [serverName, sizeStr].filter(Boolean).join(' • '),
+                isStreamSwitch: true,
+                stream: st,
+                streamIndex: idx,
+                isActive: (st.url && st.url === safeUrl) || idx === selectedStreamIndex || (rawQ.toLowerCase() === activeQualityLabel.toLowerCase()),
+                key,
+            });
+        });
+
+        return options;
+    }, [streamsList, currentProviderName, safeUrl, selectedStreamIndex, selectedQuality, activeQualityLabel]);
 
     // Icon that summarises the actual playback resolution. Falls back to the
     // requested quality when the stream hasn't reported its real height yet.
@@ -3942,11 +4118,19 @@ export default function PlayerScreen() {
         if (safeUrl && safeUrl !== streamUrl) {
             destroyGatewaySession(safeUrl);
         }
-        // Continue at roughly the current playback position on the new source.
+        // Continue at the exact current playback position on the new source.
         const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);
-        if (route.params && Number.isFinite(carryPos) && carryPos > 10) {
+        if (route.params && Number.isFinite(carryPos)) {
             route.params.startTime = carryPos;
         }
+        savedPositionRef.current = carryPos;
+        setSavedPosition(carryPos);
+        initialSeekDoneRef.current = carryPos <= 0;
+        lastProgressTimeRef.current = 0;
+        if (newStream.quality) {
+            setSelectedQuality(newStream.quality);
+        }
+
         autoRetryCountRef.current = 0; // new source = fresh auto-retry budget
         setSelectedStreamIndex(idx);
         setActiveStreamUrl(streamUrl);
@@ -3957,6 +4141,21 @@ export default function PlayerScreen() {
         setIsBuffering(true);
         setRetryKey(k => k + 1);
     }, [resetInitialLoadState, safeUrl, currentTime, route.params]);
+
+    const handleSelectQualityOption = useCallback(async (option) => {
+        if (option.isStreamSwitch && option.stream) {
+            setSelectedQuality(option.quality);
+            const qIdx = QUALITY_OPTIONS.findIndex(q => q.toLowerCase() === option.quality.toLowerCase());
+            if (qIdx !== -1) setQualityIndex(qIdx);
+            setQualityMenuOpen(false);
+            await handleSwitchStream(option.stream, option.streamIndex);
+        } else {
+            const qIdx = QUALITY_OPTIONS.findIndex(q => q === option.quality);
+            if (qIdx !== -1) setQualityIndex(qIdx);
+            setSelectedQuality(option.quality);
+            setQualityMenuOpen(false);
+        }
+    }, [handleSwitchStream]);
 
     const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle) => {
         if (isClosingRef.current || isResolvingNextEpRef.current) return;
@@ -4408,7 +4607,7 @@ export default function PlayerScreen() {
                         style={styles.video}
                         paused={!isPlaying}
                         volume={100}
-                        muted={muted || isMutedSeeking || volume <= 0.001}
+                        muted={muted || isMutedSeeking || isInitialLoading || !isFirstFrameRendered || volume <= 0.001}
                         seek={vlcSeek}
                         rate={SPEED_OPTIONS[speedIndex]}
                         textTrack={selectedTextTrack}
@@ -5489,19 +5688,51 @@ export default function PlayerScreen() {
                         <Text style={styles.modalTitle}>Select Quality</Text>
                         <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
-                            Select a video streaming quality. Higher options require more network bandwidth.
+                            {currentProviderName
+                                ? `Available resolutions from ${currentProviderName}. Tap to switch and resume seamlessly.`
+                                : 'Select a video streaming quality. Tap to switch and resume seamlessly.'}
                         </Text>
-                        <View style={styles.chipGrid}>
-                            {QUALITY_OPTIONS.map((q, idx) => (
-                                <ChipButton
-                                    key={q}
-                                    icon="stats-chart-outline"
-                                    label={q}
-                                    accent={idx === qualityIndex}
-                                    onPress={() => { setQualityIndex(idx); setQualityMenuOpen(false); }}
-                                />
-                            ))}
-                        </View>
+                        <ScrollView style={{ maxHeight: 260, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                            {availableQualityOptions.map((opt) => {
+                                const isActive = opt.isActive || (opt.quality.toLowerCase() === activeQualityLabel.toLowerCase());
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.key || opt.quality}
+                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                        onPress={() => handleSelectQualityOption(opt)}
+                                    >
+                                        <Ionicons
+                                            name={isActive ? 'sparkles' : 'stats-chart-outline'}
+                                            size={20}
+                                            color={isActive ? '#A78BFA' : '#fff'}
+                                        />
+                                        <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]}>
+                                                    {opt.label}
+                                                </Text>
+                                                <View style={{ backgroundColor: isActive ? 'rgba(167,139,250,0.3)' : 'rgba(255,255,255,0.1)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                                    <Text style={{ color: isActive ? '#A78BFA' : '#fff', fontSize: 10, fontWeight: '800' }}>
+                                                        {opt.quality}
+                                                    </Text>
+                                                </View>
+                                            </View>
+                                            {Boolean(opt.subLabel) && (
+                                                <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
+                                                    {opt.subLabel}
+                                                </Text>
+                                            )}
+                                        </View>
+                                        {isActive && (
+                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                        )}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                        <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setQualityMenuOpen(false)}>
+                            <Text style={styles.closeSettingsText}>Done</Text>
+                        </TouchableOpacity>
                     </Pressable>
                 </Pressable>
             </Modal>

@@ -326,11 +326,12 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     const cleanSeason = item.season !== undefined && item.season !== null ? Number(item.season) : (parts.length > 1 ? Number(parts[1]) : undefined);
                     const cleanEpisode = item.episode !== undefined && item.episode !== null ? Number(item.episode) : (parts.length > 2 ? Number(parts[2]) : undefined);
 
-                    if (item.url && item.url.includes('/api/stream')) {
-                        fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+                    const safeUrl = item.url ? item.url.replace(':8888', ':3045') : item.url;
+                    if (safeUrl && safeUrl.includes('/api/stream')) {
+                        fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                     }
                     navigation.navigate('Player', {
-                        url: item.url,
+                        url: safeUrl,
                         title: item.title,
                         mediaTitle: item.mediaTitle || item.title,
                         poster: securePoster,
@@ -342,6 +343,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                         seriesId: isSeries ? cleanId : undefined,
                         mediaType: isSeries ? 'series' : 'movie',
                         meta: item.meta || null,
+                        quality: item.quality || undefined,
                         targetProvider: item.targetProvider || null,
                         targetProviderName: item.targetProviderName || null,
                         targetAddonId: item.targetAddonId || null,
@@ -1458,11 +1460,12 @@ const DiscoverScreen = ({ navigation }) => {
                                 const cleanSeason = item.season !== undefined && item.season !== null ? Number(item.season) : (parts.length > 1 ? Number(parts[1]) : undefined);
                                 const cleanEpisode = item.episode !== undefined && item.episode !== null ? Number(item.episode) : (parts.length > 2 ? Number(parts[2]) : undefined);
 
-                                if (item.url && item.url.includes('/api/stream')) {
-                                    fetch(item.url.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+                                const safeUrl = item.url ? item.url.replace(':8888', ':3045') : item.url;
+                                if (safeUrl && safeUrl.includes('/api/stream')) {
+                                    fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                                 }
                                 navigation.navigate('Player', {
-                                    url: item.url,
+                                    url: safeUrl,
                                     title: item.title,
                                     mediaTitle: item.mediaTitle || item.title,
                                     poster: item.poster,
@@ -1474,6 +1477,7 @@ const DiscoverScreen = ({ navigation }) => {
                                     seriesId: isSeries ? cleanId : undefined,
                                     mediaType: isSeries ? 'series' : 'movie',
                                     meta: item.meta || null,
+                                    quality: item.quality || undefined,
                                     targetProvider: item.targetProvider || null,
                                     targetProviderName: item.targetProviderName || null,
                                     targetAddonId: item.targetAddonId || null,
