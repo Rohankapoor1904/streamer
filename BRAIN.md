@@ -1877,9 +1877,31 @@ npm run type-check  # Run compiler diagnostics check
     - [`android/app/build.gradle`](file:///d:/streamer/adm/android/app/build.gradle)
     - [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md)
 
-
-
-
-
-
+- **v1.2.54 - Audio Restore on Playback & Resolution Change Loading Deadlock Hotfix (Session 84 - 2026-10-28)**:
+  * **USER DIRECTIVE**: "tumhare in chnages k baad - movies/series play karne pr audio nahi aa rahi h - stream resolution chanhge karne pr player loading pr stuck ho raha fix it correctly ... build a[k ?"
+  * **ROOT CAUSES & IMPLEMENTED FIXES**:
+    1. **Audio Restore on Movies & Series Playback**:
+       - Root cause: In v1.2.53, `<VlcPlayer>` muted prop included `isInitialLoading || !isFirstFrameRendered`. Because `isInitialLoading` is derived from `showInitialLoad` (which holds a 1400ms showcase + fade window) and `isFirstFrameRendered` is React state updated asynchronously, the initial `muted=true` set VLC's native audio pipeline into muted state. The subsequent state re-render did not reliably trigger an unmuting toggle on the native VLC AudioTrack, leaving audio completely silent.
+       - Fix: Decoupled VLC audio hardware muting from React loading states (`muted={muted || isMutedSeeking || volume <= 0.001}`). Visual presentation is handled smoothly by the loading overlay; native audio output is now 100% reliable and instantaneous.
+    2. **Stream Resolution Switch Loading Deadlock**:
+       - Root cause: In `handleSwitchStream`, manually updating `savedPositionRef`, `setSavedPosition`, and setting `initialSeekDoneRef.current = carryPos <= 0` right before calling `resetInitialLoadState()` broke `hasLandedAtResumeTarget()`. It required seeking before acknowledging the new stream, causing `dismissInitialOverlay()` to never be called if the seek response arrived out of order.
+       - Fix: Removed premature writes to `savedPositionRef` and `initialSeekDoneRef` inside `handleSwitchStream`. Setting `route.params.startTime = carryPos` allows `resetInitialLoadState()` to cleanly reset the overlay, and `onVlcLoad`/`onVlcProgress` perform and verify the seek at the proper lifecycle moment.
+  * **VERIFICATION & QUALITY ASSURANCE**:
+    - `npx jest __tests__/unit/playerQualityAudioCwFixes.test.js --runInBand --forceExit` -> Passed 13/13 tests.
+    - `npx tsc --noEmit` -> 0 errors.
+    - `build_release.ps1` -> BUILD SUCCESSFUL in 16m 40s.
+    - Version bumped to `1.2.54` (versionCode `1254`).
+    - APKs generated in `android/app/build/outputs/apk/release`:
+      * `app-arm64-v8a-release.apk` (70.4 MB)
+      * `app-armeabi-v7a-release.apk` (75.6 MB)
+      * `app-universal-release.apk` (226.7 MB)
+      * `app-x86-release.apk` (67.0 MB)
+      * `app-x86_64-release.apk` (73.7 MB)
+  * **DOCUMENTATION & MEMORY SYNCHRONIZATION**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`__tests__/unit/playerQualityAudioCwFixes.test.js`](file:///d:/streamer/adm/__tests__/unit/playerQualityAudioCwFixes.test.js)
+    - [`docs/features/PLAYER_AUDIO_RESTORE_AND_RESOLUTION_STUCK_FIXES.md`](file:///d:/streamer/adm/docs/features/PLAYER_AUDIO_RESTORE_AND_RESOLUTION_STUCK_FIXES.md)
+    - [`package.json`](file:///d:/streamer/adm/package.json)
+    - [`android/app/build.gradle`](file:///d:/streamer/adm/android/app/build.gradle)
+    - [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md)
 

@@ -4119,13 +4119,16 @@ export default function PlayerScreen() {
             destroyGatewaySession(safeUrl);
         }
         // Continue at the exact current playback position on the new source.
+        // Carry the current playback position so onVlcLoad can seek the new
+        // stream to the same spot. Only touch route.params — do NOT write to
+        // savedPositionRef / savedPosition / initialSeekDoneRef here, because
+        // those are reset by resetInitialLoadState() below and then re-populated
+        // by onVlcLoad. Touching them early breaks hasLandedAtResumeTarget(),
+        // making the loading overlay permanently stuck on resolution switches.
         const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);
-        if (route.params && Number.isFinite(carryPos)) {
+        if (route.params && Number.isFinite(carryPos) && carryPos > 0) {
             route.params.startTime = carryPos;
         }
-        savedPositionRef.current = carryPos;
-        setSavedPosition(carryPos);
-        initialSeekDoneRef.current = carryPos <= 0;
         lastProgressTimeRef.current = 0;
         if (newStream.quality) {
             setSelectedQuality(newStream.quality);
@@ -4607,7 +4610,7 @@ export default function PlayerScreen() {
                         style={styles.video}
                         paused={!isPlaying}
                         volume={100}
-                        muted={muted || isMutedSeeking || isInitialLoading || !isFirstFrameRendered || volume <= 0.001}
+                        muted={muted || isMutedSeeking || volume <= 0.001}
                         seek={vlcSeek}
                         rate={SPEED_OPTIONS[speedIndex]}
                         textTrack={selectedTextTrack}

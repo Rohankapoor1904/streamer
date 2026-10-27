@@ -42,8 +42,8 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
         });
 
         test('handleSwitchStream accurately carries over playback position and updates selectedQuality', () => {
-            expect(playerScreenSrc).toContain('savedPositionRef.current = carryPos;');
-            expect(playerScreenSrc).toContain('setSavedPosition(carryPos);');
+            expect(playerScreenSrc).toContain('const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);');
+            expect(playerScreenSrc).toContain('route.params.startTime = carryPos;');
             expect(playerScreenSrc).toContain('setSelectedQuality(newStream.quality);');
         });
 
@@ -65,8 +65,8 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
             expect(playerScreenSrc).toContain('const [isFirstFrameRendered, setIsFirstFrameRendered] = useState(false);');
         });
 
-        test('VLC muted prop mutes audio during initial loading and until first frame renders', () => {
-            expect(playerScreenSrc).toContain('muted={muted || isMutedSeeking || isInitialLoading || !isFirstFrameRendered || volume <= 0.001}');
+        test('VLC muted prop reliably handles mute state without permanent silencing from async load state', () => {
+            expect(playerScreenSrc).toContain('muted={muted || isMutedSeeking || volume <= 0.001}');
         });
 
         test('onVlcPlaying sets isFirstFrameRendered to true', () => {
