@@ -27,6 +27,7 @@ import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
+import AmbientGlow from '../components/AmbientGlow';
 import EmptyState from '../components/EmptyState';
 import { FlashList } from '@shopify/flash-list';
 
@@ -1160,6 +1161,7 @@ const DiscoverScreen = ({ navigation }) => {
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
+            <AmbientGlow color={theme.colors.primary} />
             <KeyboardAvoidingView
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 style={{ flex: 1 }}
@@ -1617,6 +1619,7 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     headline: {
+        fontFamily: 'Inter-ExtraBold',
         fontSize: 30,
         fontWeight: '800',
         letterSpacing: -0.6,
@@ -1759,6 +1762,7 @@ const styles = StyleSheet.create({
         marginBottom: 8,
     },
     heroTitle: {
+        fontFamily: 'Inter-Bold',
         fontSize: 23,
         fontWeight: '800',
         letterSpacing: -0.3,
@@ -1925,6 +1929,7 @@ const styles = StyleSheet.create({
         marginBottom: 14,
     },
     sectionTitle: {
+        fontFamily: 'Inter-Bold',
         fontSize: 19,
         fontWeight: '800',
         letterSpacing: -0.3,
@@ -1969,6 +1974,7 @@ const styles = StyleSheet.create({
         marginBottom: 10,
     },
     cwSectionTitle: {
+        fontFamily: 'Inter-Bold',
         fontSize: 18,
         fontWeight: '800',
         letterSpacing: -0.2,

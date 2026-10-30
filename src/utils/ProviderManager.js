@@ -1,6 +1,7 @@
 import { MAX_STATE_BYTES } from '../lib/sandbox/protocol';
 import { sandboxBridge, setSandboxStateHandler } from '../lib/sandbox/sandboxBridge';
 import { setBaseUrlResolver } from '../lib/sandbox/providerRpc';
+import { getJarCookieHeader } from '../lib/sandbox/providerCookieJar';
 import { extensionManager } from './ExtensionManager';
 import { COMMON_HEADERS } from './wafResolver';
 
@@ -96,10 +97,13 @@ export class ProviderManager {
     exportName,
     args = {},
     signal,
+    author,
   ) {
+    const resolvedAuthor = author || extensionManager.activeSource?.author || 'vega-org';
     return sandboxBridge.invoke({
       moduleCode,
       providerValue,
+      author: resolvedAuthor,
       exportName,
       args: { ...args, commonHeaders: COMMON_HEADERS },
       state: this.getProviderState(providerValue),
@@ -265,7 +269,9 @@ export class ProviderManager {
     providerValue,
     isDownload = false,
   }) => {
-    const getStreamModule = await this.getModule(providerValue, 'stream');
+    const bundle = await extensionManager.getProviderModules(providerValue);
+    const getStreamModule = bundle?.stream;
+    const author = bundle?.sourceAuthor || extensionManager.activeSource?.author || 'vega-org';
     if (!getStreamModule) {
       throw new Error(`No stream module found for provider: ${providerValue}`);
     }
@@ -276,8 +282,10 @@ export class ProviderManager {
         'getStream',
         { link, type, isDownload: Boolean(isDownload) },
         signal,
+        author,
       );
-      return this.requireArray(streams, providerValue, 'getStream');
+      const parsedStreams = this.requireArray(streams, providerValue, 'getStream');
+      return this.withJarCookies(author, parsedStreams);
     } catch (error) {
       logProviderError('stream function', error);
       throw new Error(
@@ -288,6 +296,30 @@ export class ProviderManager {
       );
     }
   };
+
+  /**
+   * Attach jar clearance/session cookies to stream headers unless
+   * the provider already explicitly defined a Cookie header.
+   */
+  withJarCookies(author, streams) {
+    if (!Array.isArray(streams)) return [];
+    return streams.map(stream => {
+      const headers =
+        stream.headers && typeof stream.headers === 'object'
+          ? stream.headers
+          : {};
+      if (
+        !/^https?:/i.test(stream.link ?? '') ||
+        Object.keys(headers).some(k => k.toLowerCase() === 'cookie')
+      ) {
+        return stream;
+      }
+      const cookie = getJarCookieHeader(author, stream.link);
+      return cookie
+        ? { ...stream, headers: { ...headers, Cookie: cookie } }
+        : stream;
+    });
+  }
 
   getEpisodes = async ({
     url,

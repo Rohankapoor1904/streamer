@@ -30,6 +30,10 @@ jest.mock('../../src/context/ThemeContext', () => ({
 }));
 
 jest.mock('../../src/context/DownloadContext', () => ({
+    useDownloadApp: () => ({
+        settings: { darkMode: true },
+    }),
+    useDownloadData: () => ({ downloads: [] }),
     useDownloads: () => ({
         settings: { darkMode: true },
     }),

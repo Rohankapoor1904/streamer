@@ -13,9 +13,22 @@ import { cleanupStaleStorageKeys } from '../utils/storageMaintenance';
 import { extensionManager } from '../utils/ExtensionManager';
 import { updateProvidersService } from '../utils/UpdateProviders';
 
-const DownloadContext = createContext();
+// Split into two contexts so a download progress tick (several per second)
+// only re-renders screens that display live progress. The app context carries
+// settings/addons/actions and stays stable across ticks.
+const DownloadDataContext = createContext({ downloads: [] });
+const DownloadAppContext = createContext(null);
 
-export const useDownloads = () => useContext(DownloadContext);
+export const useDownloadData = () => useContext(DownloadDataContext);
+export const useDownloadApp = () => useContext(DownloadAppContext);
+
+// Merged hook kept for components/tests that need both halves. Prefer the two
+// scoped hooks above in new code — this one re-renders on every progress tick.
+export const useDownloads = () => {
+  const { downloads } = useContext(DownloadDataContext);
+  const app = useContext(DownloadAppContext);
+  return useMemo(() => ({ ...(app || {}), downloads }), [app, downloads]);
+};
 
 const STORAGE_KEY = '@adm_downloads_v1';
 const SETTINGS_KEY = '@adm_settings_v1';
@@ -37,6 +50,10 @@ const TORRENT_START_MAX_RETRIES = 3;
 const TORRENT_STATUS_TIMEOUT_MS = 9000;
 const TORRENT_MAX_CONSECUTIVE_ERRORS = 8;
 const TORRENT_MAX_STALLED_POLLS = 40;
+// expo-file-system reports progress per written chunk (tens per second on a
+// fast link). Each report re-renders every visible download card, so UI state
+// updates are capped; completion/pause paths still write the final values.
+const PROGRESS_UI_THROTTLE_MS = 250;
 
 /**
  * Check if a URL has a scheme (protocol)
@@ -409,9 +426,31 @@ export const DownloadProvider = ({ children }) => {
     downloadsRef.current = downloads;
   }, [downloads]);
 
+  // Throttled persistence helpers. Reads the live array from a ref so a timer
+  // scheduled in an older render can never write a stale snapshot.
+  const lastSaveAtRef = useRef(0);
+  const saveTimerRef = useRef(null);
+  // Never write before the initial AsyncStorage read completes, otherwise the
+  // first render's empty array would overwrite persisted downloads.
+  const downloadsHydratedRef = useRef(false);
+  const persistDownloadsNow = () => {
+    if (!downloadsHydratedRef.current) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    lastSaveAtRef.current = Date.now();
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloadsRef.current)).catch((e) => {
+      logError('Failed to save downloads', { error: e?.message }).catch(() => {});
+    });
+  };
+
   useEffect(() => {
     const handleAppStateChange = (nextState) => {
       if (nextState === 'background') {
+        // Flush queued progress before the OS can kill the process. The throttle
+        // below intentionally delays writes, so backgrounding must not wait.
+        persistDownloadsNow();
         if (isPlayerActiveRef.current) {
           // If video player is active, do not stop the gateway (e.g. during screen rotation)
           return;
@@ -442,17 +481,23 @@ export const DownloadProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
-    // Free pages held by dead pre-migration keys so AsyncStorage writes
-    // cannot fail with SQLITE_FULL (logging/downloads persistence depend on it).
-    cleanupStaleStorageKeys().catch(() => {});
     loadData();
-    // Vega parity (App.tsx): check the provider repo for updated modules
-    // immediately at startup and every 6 hours while the app is alive.
-    updateProvidersService.startAutomaticUpdateCheck();
     const unsub = extensionManager.onProvidersUpdated((updated) => {
       setProviders([...updated]);
     });
+    // Defer storage housekeeping + the provider manifest update check so launch
+    // and the first screen render are not competing with them. Cleanup still
+    // runs a couple of seconds in, long before it is needed.
+    const deferredStartupTimer = setTimeout(() => {
+      // Free pages held by dead pre-migration keys so AsyncStorage writes
+      // cannot fail with SQLITE_FULL (logging/downloads persistence depend on it).
+      cleanupStaleStorageKeys().catch(() => {});
+      // Vega parity (App.tsx): check the provider repo for updated modules
+      // periodically while the app is alive.
+      updateProvidersService.startAutomaticUpdateCheck();
+    }, 3000);
     return () => {
+      clearTimeout(deferredStartupTimer);
       if (typeof unsub === 'function') unsub();
       updateProvidersService.stopAutomaticUpdateCheck();
     };
@@ -462,12 +507,43 @@ export const DownloadProvider = ({ children }) => {
     processQueue();
   }, [downloads, settings.maxConcurrent]);
 
-  // Debounced save: waits 1.5 s after the last change before writing to disk.
-  // This prevents dozens of AsyncStorage writes per second during active downloads.
+  // Throttled save: at most one write per 1.5 s while downloads update, plus a
+  // guaranteed trailing write. The previous debounce reset its timer on every
+  // progress tick (ticks arrive faster than the delay), so it never fired during
+  // active downloads and progress was lost if the app was killed/backgrounded.
   useEffect(() => {
-    const timer = setTimeout(() => { saveData(); }, 1500);
-    return () => clearTimeout(timer);
+    if (!downloadsHydratedRef.current) return;
+    const SAVE_THROTTLE_MS = 1500;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const elapsed = Date.now() - lastSaveAtRef.current;
+    if (elapsed >= SAVE_THROTTLE_MS) {
+      persistDownloadsNow();
+    } else {
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        persistDownloadsNow();
+      }, SAVE_THROTTLE_MS - elapsed);
+    }
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
   }, [downloads, addons]);
+
+  // Best-effort flush on unmount so the last in-flight progress writes to disk.
+  useEffect(() => () => {
+    if (!downloadsHydratedRef.current) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloadsRef.current)).catch(() => {});
+  }, []);
 
 
   useEffect(() => {
@@ -574,7 +650,19 @@ export const DownloadProvider = ({ children }) => {
     let errorMessage = '';
 
     try {
-      const savedSettings = await AsyncStorage.getItem(SETTINGS_KEY);
+      // Provider registry init and the storage reads are independent; running
+      // them concurrently keeps the cold-start gate (isContextReady) to the
+      // slowest one instead of summing them.
+      const providersReady = extensionManager.initialize().catch((err) => {
+        console.warn('[DownloadContext] Provider registry init failed:', err?.message);
+      });
+      const [savedSettings, savedDownloads, savedDiscoveredHost, savedAddons] = await AsyncStorage.multiGet([
+        SETTINGS_KEY,
+        STORAGE_KEY,
+        DISCOVERED_STREMIO_HOST_KEY,
+        ADDONS_KEY,
+      ]).then((pairs) => pairs.map(([, value]) => value));
+
       if (savedSettings) {
         try {
           const parsedSettings = JSON.parse(savedSettings);
@@ -588,12 +676,8 @@ export const DownloadProvider = ({ children }) => {
         setSettings(defaultSettings);
       }
 
-      await extensionManager.initialize();
+      await providersReady;
       setProviders(extensionManager.installedProviders);
-
-      const savedDownloads = await AsyncStorage.getItem(STORAGE_KEY);
-      const savedDiscoveredHost = await AsyncStorage.getItem(DISCOVERED_STREMIO_HOST_KEY);
-      const savedAddons = await AsyncStorage.getItem(ADDONS_KEY);
 
       if (savedDownloads) {
         try {
@@ -720,6 +804,7 @@ export const DownloadProvider = ({ children }) => {
         });
       }
     } finally {
+      downloadsHydratedRef.current = true;
       setIsContextReady(true);
     }
 
@@ -857,14 +942,6 @@ export const DownloadProvider = ({ children }) => {
     return combined.length;
   };
 
-  const saveData = async () => {
-    try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloads));
-    } catch (e) {
-      await logError('Failed to save data', { error: e?.message, stack: e?.stack });
-    }
-  };
-
   const updateSettings = async (newSettings) => {
     setSettings((prevSettings) => {
       const updated = { ...prevSettings, ...newSettings };
@@ -882,24 +959,28 @@ export const DownloadProvider = ({ children }) => {
   };
 
   const probeDownloadEndpoint = async (candidateUrl, timeoutMs = SCAN_PROBE_TIMEOUT_MS) => {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = setTimeout(() => {
-      try {
-        controller?.abort();
-      } catch (_) { }
-    }, timeoutMs);
-
     try {
       console.debug('[probe] probing', candidateUrl);
+      // Each request owns its controller. Aborting the HEAD probe used to abort
+      // the shared controller, so the GET fallback (servers that reject HEAD)
+      // failed instantly with an AbortError and never produced a result.
       const request = async (method) => {
-        const response = await fetch(candidateUrl, {
-          method,
-          signal: controller?.signal,
-          headers: {
-            Accept: '*/*',
-            ...(method === 'GET' ? { Range: 'bytes=0-1' } : {}),
-          },
-        });
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = setTimeout(() => {
+          try {
+            controller?.abort();
+          } catch (_) { }
+        }, timeoutMs);
+
+        try {
+          const response = await fetch(candidateUrl, {
+            method,
+            signal: controller?.signal,
+            headers: {
+              Accept: '*/*',
+              ...(method === 'GET' ? { Range: 'bytes=0-1' } : {}),
+            },
+          });
 
         const status = Number(response?.status || 0);
         console.debug('[probe] result', candidateUrl, method, status);
@@ -922,11 +1003,13 @@ export const DownloadProvider = ({ children }) => {
         const filename = filenameFromContentDisposition(disposition);
         const ok = status >= 200 && status < 300;
 
-        try {
-          if (controller) controller.abort();
-        } catch (_) { }
-
         return { resolvedUrl, totalSize, filename, ok, contentType };
+        } finally {
+          clearTimeout(timer);
+          try {
+            if (controller) controller.abort();
+          } catch (_) { }
+        }
       };
 
       let headResult;
@@ -951,8 +1034,6 @@ export const DownloadProvider = ({ children }) => {
     } catch (e) {
       console.debug('[probe] network error for', candidateUrl, e);
       return { resolvedUrl: candidateUrl, totalSize: 0, filename: '', ok: false, error: e?.message || String(e) };
-    } finally {
-      clearTimeout(timer);
     }
   };
 
@@ -1636,6 +1717,7 @@ export const DownloadProvider = ({ children }) => {
         }
       };
 
+      let lastProgressEmitAt = 0;
       const callback = (downloadProgress) => {
         const expected = downloadProgress?.totalBytesExpectedToWrite || 0;
         const written = downloadProgress?.totalBytesWritten || 0;
@@ -1644,6 +1726,10 @@ export const DownloadProvider = ({ children }) => {
         if (written > 0) {
           clearStartupTimer();
         }
+
+        const now = Date.now();
+        if (now - lastProgressEmitAt < PROGRESS_UI_THROTTLE_MS) return;
+        lastProgressEmitAt = now;
 
         setDownloads((prev) => prev.map((item) => {
           if (item.id !== downloadItem.id) return item;
@@ -1958,8 +2044,8 @@ export const DownloadProvider = ({ children }) => {
 
     setDownloads((prev) => {
       const next = [newDownload, ...prev];
-      // Persist immediately with the updated array (saveData() has stale closure,
-      // so we write directly to AsyncStorage to ensure the clip is saved)
+      // Persist immediately with the updated array (the throttled save can lag
+      // up to 1.5 s, and a clip must be durable as soon as it is created)
       AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
       return next;
     });
@@ -1967,8 +2053,12 @@ export const DownloadProvider = ({ children }) => {
     return newDownload;
   };
 
-  const contextValue = useMemo(() => ({
-    downloads,
+  // Stable action facade: the object identity never changes, but every call is
+  // forwarded to the latest closure so actions always see current state.
+  // Without this, each progress tick recreates these functions and busts the
+  // app-context memo, re-rendering every consumer.
+  const actionsRef = useRef(null);
+  actionsRef.current = {
     addDownload,
     addClipDownload,
     saveFileToMediaLibrary,
@@ -1976,54 +2066,44 @@ export const DownloadProvider = ({ children }) => {
     resumeDownload,
     cancelDownload,
     clearCompleted,
-    settings,
     updateSettings,
-    addons,
     addAddon,
     removeAddon,
     refreshAddons,
-    likedItems,
     toggleLikeItem,
-    isPlayerActive,
-    setIsPlayerActive,
-    providers,
     installProvider,
     uninstallProvider,
     toggleProvider,
     enableAllProviders,
     syncProviders,
-    isContextReady,
-  }), [
-    downloads,
-    addDownload,
-    addClipDownload,
-    saveFileToMediaLibrary,
-    pauseDownload,
-    resumeDownload,
-    cancelDownload,
-    clearCompleted,
+  };
+
+  const stableActions = useMemo(() => {
+    const api = {};
+    Object.keys(actionsRef.current).forEach((name) => {
+      api[name] = (...args) => actionsRef.current[name](...args);
+    });
+    return api;
+  }, []);
+
+  const dataValue = useMemo(() => ({ downloads }), [downloads]);
+
+  const appValue = useMemo(() => ({
+    ...stableActions,
     settings,
-    updateSettings,
     addons,
-    addAddon,
-    removeAddon,
-    refreshAddons,
     likedItems,
-    toggleLikeItem,
     isPlayerActive,
     setIsPlayerActive,
     providers,
-    installProvider,
-    uninstallProvider,
-    toggleProvider,
-    enableAllProviders,
-    syncProviders,
     isContextReady,
-  ]);
+  }), [stableActions, settings, addons, likedItems, isPlayerActive, providers, isContextReady]);
 
   return (
-    <DownloadContext.Provider value={contextValue}>
-      {children}
-    </DownloadContext.Provider>
+    <DownloadDataContext.Provider value={dataValue}>
+      <DownloadAppContext.Provider value={appValue}>
+        {children}
+      </DownloadAppContext.Provider>
+    </DownloadDataContext.Provider>
   );
 };

@@ -1,5 +1,5 @@
-import React from 'react';
-import { Animated, Easing, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 
 /**
@@ -16,18 +16,43 @@ import Ionicons from '@expo/vector-icons/Ionicons';
  *   style   – extra styles for the outer track
  */
 const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style }) => {
-  const thumbScale = React.useRef(new Animated.Value(0.96)).current;
+  const segmentCount = Math.max(1, segments.length);
   const activeIndex = Math.max(0, segments.findIndex((s) => s.key === active));
-  const segmentWidth = segments.length > 0 ? 100 / segments.length : 100;
+  // Measure the first segment instead of the track: its x/width live in the
+  // same coordinate space as the thumb, so the slide stays pixel-accurate
+  // regardless of track padding/border.
+  const [segmentBox, setSegmentBox] = useState(null);
+  // Driving translateX (instead of animating `left` percentages) keeps the
+  // slide entirely on the native thread.
+  const thumbIndex = React.useRef(new Animated.Value(activeIndex)).current;
+  const thumbScale = React.useRef(new Animated.Value(1)).current;
+  const lastIndexRef = React.useRef(activeIndex);
 
   React.useEffect(() => {
-    Animated.timing(thumbScale, {
-      toValue: 1,
-      duration: 240,
-      easing: Easing.out(Easing.back(1.6)),
+    if (lastIndexRef.current !== activeIndex) {
+      lastIndexRef.current = activeIndex;
+      thumbScale.setValue(0.94);
+      Animated.spring(thumbScale, {
+        toValue: 1,
+        tension: 220,
+        friction: 14,
+        useNativeDriver: true,
+      }).start();
+    }
+    Animated.spring(thumbIndex, {
+      toValue: activeIndex,
+      tension: 180,
+      friction: 22,
       useNativeDriver: true,
     }).start();
-  }, [active, thumbScale]);
+  }, [activeIndex, thumbIndex, thumbScale]);
+
+  const translateX = segmentCount > 1
+    ? thumbIndex.interpolate({
+        inputRange: [0, segmentCount - 1],
+        outputRange: [0, (segmentCount - 1) * (segmentBox?.width || 0)],
+      })
+    : 0;
 
   const thumbBg = colors.primary || '#8B5CF6';
   const trackBg = colors.trackBg || 'rgba(127,127,127,0.12)';
@@ -36,20 +61,22 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
   return (
     <View style={[styles.track, { backgroundColor: trackBg, borderColor: trackBorder }, style]}>
       {/* Sliding active thumb rendered under the active segment */}
-      <Animated.View
-        style={[
-          styles.thumb,
-          {
-            left: `${activeIndex * segmentWidth}%`,
-            width: `${segmentWidth}%`,
-            backgroundColor: thumbBg,
-            shadowColor: thumbBg,
-            transform: [{ scaleX: thumbScale }],
-          },
-        ]}
-        pointerEvents="none"
-      />
-      {segments.map((seg) => {
+      {segmentBox && segmentBox.width > 0 && (
+        <Animated.View
+          style={[
+            styles.thumb,
+            {
+              left: segmentBox.x,
+              width: segmentBox.width,
+              backgroundColor: thumbBg,
+              shadowColor: thumbBg,
+              transform: [{ translateX }, { scaleX: thumbScale }],
+            },
+          ]}
+          pointerEvents="none"
+        />
+      )}
+      {segments.map((seg, index) => {
         const isActive = seg.key === active;
         const labelColor = isActive ? '#fff' : (colors.labelMuted || 'rgba(127,127,127,0.9)');
         return (
@@ -58,6 +85,10 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
             style={styles.segment}
             activeOpacity={0.7}
             onPress={() => onChange?.(seg.key)}
+            onLayout={index === 0 ? (e) => {
+              const { x, width } = e.nativeEvent.layout;
+              setSegmentBox((prev) => (prev && prev.x === x && prev.width === width ? prev : { x, width }));
+            } : undefined}
           >
             {seg.icon ? (
               <Ionicons name={seg.icon} size={15} color={isActive ? '#fff' : labelColor} />

@@ -1,41 +1,42 @@
 import axios from 'axios';
-import { NativeModules } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import { COMMON_HEADERS } from '../../utils/wafResolver';
-import { getCookieHeader, setCookieString } from '../../utils/cookieManager';
+import {
+  buildRequestCookieHeader,
+  storeSetCookies,
+  updateRedirectCookieHeader,
+  providerAuthor,
+} from './providerCookieJar';
 import { bytesToBase64, base64ToBytes } from './base64';
 import { providerRateLimiter } from './rateLimiter';
 import { PROVIDER_FETCH_MAX_BYTES } from './protocol';
 import { isPrivateHostname, validateProviderUrl } from './urlGuard';
 
 const REQUEST_TIMEOUT_MS = 30_000;
-
-/**
- * Vega parity: provider fetches route through the native OkHttp bridge when
- * available. RN's XHR layer cannot send raw byte bodies — provider modules'
- * multipart FormData POSTs (drive-leecher flows like UHDMovies modExtractor)
- * arrive corrupted through axios and the leecher replies HTTP 400. The
- * native module sends bodyBase64 byte-perfect (see ProviderHttpModule.kt).
- */
-const getNativeProviderHttp = () => {
-    try {
-        return NativeModules?.ProviderHttpModule?.fetch ? NativeModules.ProviderHttpModule : null;
-    } catch (_) {
-        return null;
-    }
-};
-
-const flattenHeaderPairs = (pairs) => {
-    const entries = [];
-    for (const pair of (pairs || [])) {
-        if (Array.isArray(pair) && pair.length >= 2 && pair[0] != null) {
-            entries.push([String(pair[0]), String(pair[1])]);
-        }
-    }
-    return entries;
-};
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+let nextRequestId = 0;
 
 /** `Set-Cookie` is response-only. `Cookie` remains allowed for provider WAF flows. */
 const BLOCKED_REQUEST_HEADERS = new Set(['set-cookie', 'set-cookie2']);
+
+const getNativeProviderHttp = () => {
+  try {
+    return NativeModules?.ProviderHttpModule?.fetch ? NativeModules.ProviderHttpModule : null;
+  } catch (_) {
+    return null;
+  }
+};
+
+const flattenHeaderPairs = (pairs) => {
+  const entries = [];
+  for (const pair of (pairs || [])) {
+    if (Array.isArray(pair) && pair.length >= 2 && pair[0] != null) {
+      entries.push([String(pair[0]), String(pair[1])]);
+    }
+  }
+  return entries;
+};
 
 const toAxiosBody = (body) => {
   if (!body || body.kind === 'none') {
@@ -65,6 +66,14 @@ const normalizeHeaders = (entries) => {
 
 const hasHeader = (headers, name) =>
   Object.keys(headers || {}).some(key => key.toLowerCase() === (name || '').toLowerCase());
+
+const deleteHeader = (headers, name) => {
+  for (const key of Object.keys(headers || {})) {
+    if (key.toLowerCase() === (name || '').toLowerCase()) {
+      delete headers[key];
+    }
+  }
+};
 
 const toBytes = (data) => {
   if (data == null) {
@@ -110,13 +119,50 @@ const flattenResponseHeaders = (raw) => {
   return entries;
 };
 
-export const providerFetch = async (rawUrl, request) => {
-  const url = validateProviderUrl(rawUrl);
-  const release = await providerRateLimiter.acquire(url.hostname);
+export const providerFetch = async (authorRaw, rawUrl, request, signal = null) => {
+  // Support both (rawUrl, request) and (author, rawUrl, request, signal) signatures
+  let author = 'default';
+  let targetUrl = rawUrl;
+  let req = request;
+  let abortSignal = signal;
+
+  if (typeof authorRaw === 'string' && (typeof rawUrl === 'string' || (rawUrl && typeof rawUrl === 'object' && rawUrl.hostname))) {
+    author = providerAuthor(authorRaw);
+    targetUrl = rawUrl;
+    req = request;
+    abortSignal = signal;
+  } else {
+    // Legacy 2-argument call: (rawUrl, request)
+    author = 'default';
+    targetUrl = authorRaw;
+    req = rawUrl;
+    abortSignal = request;
+  }
+
+  if (abortSignal?.aborted) {
+    throw new Error('Provider request aborted');
+  }
+
+  const url = validateProviderUrl(targetUrl);
+  const release = await providerRateLimiter.acquire(url.hostname, abortSignal);
+
+  const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const requestId = `provider-http-${++nextRequestId}`;
+  const onAbort = () => {
+    try { abortController?.abort(); } catch (_) {}
+    try { NativeModules?.ProviderHttpModule?.cancel?.(requestId); } catch (_) {}
+  };
+  if (abortSignal) {
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+  }
 
   try {
-    const headers = normalizeHeaders(request?.headers ?? []);
-    const body = request?.body ?? { kind: 'none' };
+    if (abortSignal?.aborted) {
+      throw new Error('Provider request aborted');
+    }
+
+    const headers = normalizeHeaders(req?.headers ?? []);
+    const body = req?.body ?? { kind: 'none' };
     if (
       body.kind === 'base64' &&
       body.contentType &&
@@ -124,100 +170,151 @@ export const providerFetch = async (rawUrl, request) => {
     ) {
       headers['Content-Type'] = body.contentType;
     }
+
+    // Attach cookies from author's jar
     const cookieKey = Object.keys(headers).find(
       key => key.toLowerCase() === 'cookie',
     );
-    if (cookieKey && headers[cookieKey]) {
-      // Sync manual Cookie header into native Android CookieManager so OkHttpClient sends it
-      await setCookieString(url.toString(), headers[cookieKey]);
+    const cookieHeader = buildRequestCookieHeader(
+      author,
+      url.toString(),
+      cookieKey ? headers[cookieKey] : undefined,
+    );
+    if (cookieKey) {
+      delete headers[cookieKey];
     }
-    const nativeCookieHeader = await getCookieHeader(url.toString());
-    if (nativeCookieHeader) {
-      if (cookieKey && headers[cookieKey]) {
-        const suppliedCookieNames = new Set(
-          headers[cookieKey]
-            .split(';')
-            .map(cookie => cookie.split('=', 1)[0]?.trim())
-            .filter(Boolean),
-        );
-        const missingNativeCookies = nativeCookieHeader
-          .split(';')
-          .map(cookie => cookie.trim())
-          .filter(cookie => !suppliedCookieNames.has(cookie.split('=', 1)[0]));
-        if (missingNativeCookies.length) {
-          headers[cookieKey] =
-            `${headers[cookieKey]}; ${missingNativeCookies.join('; ')}`;
-        }
-      } else {
-        headers.Cookie = nativeCookieHeader;
-      }
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
     }
 
-    // Abort the request the moment it exceeds the size cap — checking only the
-    // finished body would still have buffered the whole (possibly multi-GB)
-    // response into the Java heap before the check could run.
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let abortedForSize = false;
-
-    // Preferred transport: native OkHttp bridge (binary-safe bodies, Vega
-    // parity). Falls back to axios when the native module is unavailable
-    // (e.g. iOS, tests).
+    // Preferred transport: native OkHttp bridge with cookie recording and cancellation
     const nativeHttp = getNativeProviderHttp();
     if (nativeHttp) {
-      const options = {
-        method: (request?.method || 'GET').toUpperCase(),
-        headers: Object.entries(headers),
-        redirect: request?.redirect === 'manual' ? 'manual' : 'follow',
-        timeoutMs: REQUEST_TIMEOUT_MS,
-      };
-      if (body.kind === 'base64') {
-        options.bodyBase64 = body.value;
-        if (body.contentType) options.contentType = body.contentType;
-      } else if (body.kind === 'text') {
-        options.bodyText = body.value;
-      }
+      const followRedirects = req?.redirect !== 'manual';
+      let hopUrl = url;
+      let method = (req?.method || 'GET').toUpperCase();
+      let hopBody = body;
 
-      const res = await nativeHttp.fetch(url.toString(), options);
-      const nativeFinalUrl = res.url || url.toString();
-      try {
-        const resolved = new URL(nativeFinalUrl);
-        if (isPrivateHostname(resolved.hostname)) {
+      for (let redirects = 0; ; redirects++) {
+        if (abortSignal?.aborted) throw new Error('Provider request aborted');
+        const headerPairs = Object.entries(headers);
+        const options = {
+          method,
+          headers: headerPairs,
+          redirect: 'manual', // Manual hops so we record Set-Cookie from every hop
+          timeoutMs: REQUEST_TIMEOUT_MS,
+          requestId,
+        };
+        if (hopBody.kind === 'base64') {
+          options.bodyBase64 = hopBody.value;
+          if (hopBody.contentType) options.contentType = hopBody.contentType;
+        } else if (hopBody.kind === 'text') {
+          options.bodyText = hopBody.value;
+        }
+
+        const res = await nativeHttp.fetch(hopUrl.toString(), options);
+        if (abortSignal?.aborted) throw new Error('Provider request aborted');
+
+        const finalUrl = res.url || hopUrl.toString();
+
+        // Record Set-Cookie from this hop
+        for (const pair of (res.cookies || [])) {
+          if (Array.isArray(pair) && pair.length >= 2) {
+            storeSetCookies(author, pair[0], [pair[1]]);
+          }
+        }
+
+        const location = (flattenHeaderPairs(res.headers)).find(
+          pair => pair && pair.length >= 2 && pair[0].toLowerCase() === 'location',
+        )?.[1];
+
+        if (!followRedirects || !REDIRECT_STATUSES.has(res.status) || !location) {
+          return {
+            status: res.status,
+            statusText: res.statusText || '',
+            url: finalUrl,
+            headers: (() => {
+              const out = [];
+              for (const pair of (res.headers || [])) {
+                if (Array.isArray(pair) && pair.length >= 2) {
+                  out.push(pair);
+                  if (String(pair[0]).toLowerCase() === 'set-cookie') {
+                    out.push(['x-set-cookie', pair[1]]);
+                  }
+                }
+              }
+              return out;
+            })(),
+            bodyBase64: res.bodyBase64 || '',
+          };
+        }
+
+        if (redirects >= MAX_REDIRECTS) {
+          throw new Error('Too many provider redirects');
+        }
+
+        let nextUrl;
+        try {
+          nextUrl = validateProviderUrl(new URL(location, hopUrl).toString());
+        } catch {
           throw new Error('Provider request redirected to a blocked host');
         }
-      } catch (error) {
-        if (error instanceof Error && error.message.includes('blocked host')) {
-          throw error;
+
+        if (
+          res.status === 303 ||
+          ((res.status === 301 || res.status === 302) && method !== 'GET' && method !== 'HEAD')
+        ) {
+          if (method !== 'HEAD') {
+            method = 'GET';
+          }
+          hopBody = { kind: 'none' };
+          deleteHeader(headers, 'content-type');
+          deleteHeader(headers, 'content-length');
         }
+        if (nextUrl.host !== hopUrl.host) {
+          deleteHeader(headers, 'authorization');
+        }
+
+        const hopCookie = nextUrl.hostname === hopUrl.hostname
+          ? updateRedirectCookieHeader(
+              hopUrl.toString(),
+              headers.Cookie,
+              (res.cookies || []).filter(p => Array.isArray(p) && p.length >= 2).map(p => p[1]),
+            )
+          : buildRequestCookieHeader(author, nextUrl.toString());
+
+        deleteHeader(headers, 'cookie');
+        if (hopCookie) {
+          headers.Cookie = hopCookie;
+        }
+        hopUrl = nextUrl;
       }
-      return {
-        status: res.status,
-        statusText: res.statusText ?? '',
-        url: nativeFinalUrl,
-        headers: flattenHeaderPairs(res.headers),
-        bodyBase64: res.bodyBase64 ?? '',
-      };
     }
+
+    // Axios fallback (e.g. tests or environments without native module)
+    const isManualRedirect = req?.redirect === 'manual';
+    let abortedForSize = false;
 
     const config = {
       url: url.toString(),
-      method: (request?.method || 'GET').toUpperCase(),
+      method: (req?.method || 'GET').toUpperCase(),
       headers,
       data: toAxiosBody(body),
       responseType: 'arraybuffer',
       timeout: REQUEST_TIMEOUT_MS,
-      maxRedirects: request?.redirect === 'manual' ? 0 : 5,
-      signal: controller?.signal,
+      maxRedirects: isManualRedirect ? 0 : 5,
+      signal: abortController?.signal,
+      withCredentials: false,
+      validateStatus: () => true,
+      transformResponse: [],
       onDownloadProgress: (event) => {
         if (Number(event?.loaded || 0) > PROVIDER_FETCH_MAX_BYTES) {
           abortedForSize = true;
           try {
-            controller?.abort();
-          } catch (_) { }
+            abortController?.abort();
+          } catch (_) {}
         }
       },
-      // Providers inspect non-2xx responses (WAF detection), so never throw.
-      validateStatus: () => true,
-      transformResponse: [],
     };
 
     let response;
@@ -230,8 +327,7 @@ export const providerFetch = async (rawUrl, request) => {
       throw error;
     }
 
-    const finalUrl =
-      (response.request?.responseURL) || url.toString();
+    const finalUrl = response.request?.responseURL || url.toString();
     try {
       const resolved = new URL(finalUrl);
       if (isPrivateHostname(resolved.hostname)) {
@@ -243,9 +339,14 @@ export const providerFetch = async (rawUrl, request) => {
       }
     }
 
+    // Save any Set-Cookie headers in fallback
+    const rawSetCookie = response.headers?.['set-cookie'];
+    if (rawSetCookie) {
+      const cookieHeaders = Array.isArray(rawSetCookie) ? rawSetCookie : [rawSetCookie];
+      storeSetCookies(author, finalUrl, cookieHeaders);
+    }
+
     const bytes = toBytes(response.data);
-    // Backstop for engines that never fire progress events: the download cap
-    // is the primary guard, this only catches already-buffered overflow.
     if (bytes.byteLength > PROVIDER_FETCH_MAX_BYTES) {
       throw new Error('Provider response is too large');
     }
@@ -258,6 +359,9 @@ export const providerFetch = async (rawUrl, request) => {
       bodyBase64: bytesToBase64(bytes),
     };
   } finally {
+    if (abortSignal) {
+      abortSignal.removeEventListener('abort', onAbort);
+    }
     release();
   }
 };

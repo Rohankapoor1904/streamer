@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { DownloadProvider, useDownloads } from '../context/DownloadContext';
+import { DownloadProvider, useDownloadApp, useDownloadData } from '../context/DownloadContext';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import HomeScreen from '../screens/HomeScreen';
@@ -51,14 +51,30 @@ const DiscoverStack = React.memo(function DiscoverStack() {
     );
 });
 
+// Lives inside MainTabs but outside the navigator: it subscribes to the
+// high-frequency downloads array and only notifies the parent when the active
+// count actually changes, so progress ticks don't re-render the whole tab tree.
+const ActiveDownloadsSync = React.memo(function ActiveDownloadsSync({ onChange }) {
+    const { downloads } = useDownloadData();
+    const activeCount = useMemo(
+        () => (downloads ? downloads.filter(d => d.status !== 'Completed').length : 0),
+        [downloads]
+    );
+    useEffect(() => {
+        onChange(activeCount);
+    }, [activeCount, onChange]);
+    return null;
+});
+
 const MainTabs = React.memo(function MainTabs() {
-    const { downloads } = useDownloads();
+    const [activeCount, setActiveCount] = useState(0);
     const { theme, isDark } = useTheme();
-    const activeCount = downloads ? downloads.filter(d => d.status !== 'Completed').length : 0;
     const insets = useSafeAreaInsets();
 
     return (
-        <Tab.Navigator
+        <>
+            <ActiveDownloadsSync onChange={setActiveCount} />
+            <Tab.Navigator
             screenOptions={({ route }) => ({
                 tabBarIcon: ({ focused, color }) => {
                     let iconName;
@@ -77,21 +93,25 @@ const MainTabs = React.memo(function MainTabs() {
 
                     return (
                         <View style={navStyles.tabItemContainer}>
-                            <View style={focused ? [navStyles.activeIconGlow, { shadowColor: color }] : null}>
+                            <View
+                                style={[
+                                    navStyles.iconPill,
+                                    focused && [
+                                        navStyles.iconPillActive,
+                                        {
+                                            backgroundColor: withAlpha(color, 0.16),
+                                            borderColor: withAlpha(color, 0.32),
+                                            shadowColor: color,
+                                        },
+                                    ],
+                                ]}
+                            >
                                 <Ionicons
                                     name={iconName}
-                                    size={focused ? 23 : 21}
+                                    size={focused ? 21 : 20}
                                     color={color}
                                 />
                             </View>
-                            {focused && (
-                                <View
-                                    style={[
-                                        navStyles.activeIndicatorPill,
-                                        { backgroundColor: color }
-                                    ]}
-                                />
-                            )}
                         </View>
                     );
                 },
@@ -166,12 +186,13 @@ const MainTabs = React.memo(function MainTabs() {
             <Tab.Screen name="Library" component={LibraryScreen} />
             <Tab.Screen name="Addons" component={AddonsScreen} />
             <Tab.Screen name="Settings" component={SettingsScreen} />
-        </Tab.Navigator>
+            </Tab.Navigator>
+        </>
     );
 });
 
 function AppContent() {
-    const { isContextReady } = useDownloads();
+    const { isContextReady } = useDownloadApp();
     const { theme, isDark } = useTheme();
     const [showOnboarding, setShowOnboarding] = useState(null);
 
@@ -280,17 +301,29 @@ const navStyles = StyleSheet.create({
     tabItemContainer: {
         alignItems: 'center',
         justifyContent: 'center',
-        height: 32,
+        height: 34,
     },
-    activeIconGlow: {
+    iconPill: {
+        width: 40,
+        height: 28,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: 'transparent',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    iconPillActive: {
         shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.5,
-        shadowRadius: 9,
-    },
-    activeIndicatorPill: {
-        width: 16,
-        height: 2.5,
-        borderRadius: 2,
-        marginTop: 3,
+        shadowOpacity: 0.45,
+        shadowRadius: 8,
+        elevation: 3,
     },
 });
+
+const withAlpha = (color, alpha) => {
+    if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) {
+        const hex = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, '0');
+        return `${color}${hex}`;
+    }
+    return color;
+};

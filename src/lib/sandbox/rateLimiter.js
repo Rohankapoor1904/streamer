@@ -1,11 +1,8 @@
 export const DEFAULT_RATE_LIMIT = {
-  requestsPerSecond: 5,
-  burst: 10,
-  // Headroom sized for Phase-1 fan-out (10 providers) running alongside
-  // Phase-2 auto stream extraction (5 targets each) — too small a pool makes
-  // queued requests hit maxQueueWaitMs and fail whole provider invokes.
-  maxConcurrentPerHost: 8,
-  maxConcurrentTotal: 32,
+  requestsPerSecond: 20,
+  burst: 30,
+  maxConcurrentPerHost: 12,
+  maxConcurrentTotal: 48,
   maxQueueWaitMs: 25_000,
   maxQueuedPerHost: 64,
 };
@@ -105,7 +102,10 @@ export class DomainRateLimiter {
     }, delay);
   }
 
-  async acquire(host) {
+  async acquire(host, signal = null) {
+    if (signal?.aborted) {
+      throw new Error('Rate limit wait aborted');
+    }
     const key = this.getBucketKey(host);
     const state = this.getHost(key);
     this.refill(state, Date.now());
@@ -117,24 +117,43 @@ export class DomainRateLimiter {
       }
       await new Promise((resolve, reject) => {
         let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) {
-            return;
+        let onAbort = null;
+
+        const cleanup = () => {
+          if (onAbort && signal) {
+            signal.removeEventListener('abort', onAbort);
           }
-          settled = true;
           const index = state.queue.indexOf(release);
           if (index >= 0) {
             state.queue.splice(index, 1);
           }
+        };
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
           reject(new Error(`Rate limit wait exceeded for ${key}`));
         }, this.options.maxQueueWaitMs);
 
+        if (signal) {
+          onAbort = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            cleanup();
+            reject(new Error('Rate limit wait aborted'));
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
         function release() {
-          if (settled) {
-            return;
-          }
+          if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (onAbort && signal) {
+            signal.removeEventListener('abort', onAbort);
+          }
           resolve();
         }
 

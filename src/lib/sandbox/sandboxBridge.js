@@ -142,7 +142,7 @@ class SandboxBridge {
         if (!entry) {
           return;
         }
-        handleProviderRpc(entry.providerValue, message.operation, message.args)
+        handleProviderRpc(entry.providerValue, message.operation, message.args, entry.signal, entry.author)
           .then(result => {
             this.post({
               type: 'rpc-result',
@@ -180,7 +180,7 @@ class SandboxBridge {
   };
 
   invoke(params) {
-    const { moduleCode, providerValue, exportName, args, state, signal } = params;
+    const { moduleCode, providerValue, exportName, args, state, signal, author = 'default' } = params;
 
     if (!moduleCode || moduleCode.length > MAX_MODULE_SIZE) {
       return Promise.reject(new Error('Provider module is missing or too large'));
@@ -211,6 +211,7 @@ class SandboxBridge {
 
       this.pending.set(token, {
         providerValue,
+        author,
         resolve,
         reject,
         timer,

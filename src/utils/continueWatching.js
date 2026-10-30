@@ -430,7 +430,7 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
     // 2b. Priority: Addon if user previously used one
     if (freshStreams.length === 0 && (item.targetAddonId || item.targetAddonName)) {
       try {
-        const storedAddons = await AsyncStorage.getItem('@adm_installed_addons_v1');
+        const storedAddons = await AsyncStorage.getItem('@adm_addons_v1');
         const addons = storedAddons ? JSON.parse(storedAddons) : [];
         const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
         const allAddons = [...(Array.isArray(addons) ? addons : []), ...(Array.isArray(inbuilt) ? inbuilt : [])];
@@ -449,7 +449,7 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
     // 2c. Query all active addons
     if (freshStreams.length === 0) {
       try {
-        const storedAddons = await AsyncStorage.getItem('@adm_installed_addons_v1');
+        const storedAddons = await AsyncStorage.getItem('@adm_addons_v1');
         const addons = storedAddons ? JSON.parse(storedAddons) : [];
         const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
         const effectiveAddons = [...(Array.isArray(addons) ? addons : [])];

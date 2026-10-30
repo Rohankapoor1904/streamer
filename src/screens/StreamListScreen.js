@@ -16,7 +16,7 @@ import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { getInbuiltAddons, fetchStreamsFromAddon, isStreamCapableAddon } from '../utils/addons';
 import { fetchMetaDetail } from '../utils/cinemeta';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import * as Network from 'expo-network';
@@ -524,7 +524,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading, hasError }
 
 const StreamListScreen = ({ route, navigation }) => {
   const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon, targetAddonId, targetAddonName } = route.params || {};
-  const { settings, addons, addDownload } = useDownloads();
+  const { settings, addons, addDownload } = useDownloadApp();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
 
@@ -814,7 +814,7 @@ const StreamListScreen = ({ route, navigation }) => {
         // Auto-resolve the first few matched providers so playable streams
         // start appearing without the user tapping cards one by one.
         (providerStreams) => queueStreams(providerStreams, signal),
-        3 // bandwidth guard — remaining providers stay tap-to-load
+        15 // auto-resolve matched providers up to limit; remaining providers stay tap-to-load
       ).catch(err => {
         console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
         return [];
@@ -1339,7 +1339,7 @@ const StreamListScreen = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   headerInfo: { paddingHorizontal: 20, paddingVertical: 20, borderBottomWidth: 1 },
-  headerTitle: { fontSize: 22, fontWeight: '800', marginBottom: 4 },
+  headerTitle: { fontFamily: 'Inter-Bold', fontSize: 22, fontWeight: '800', marginBottom: 4 },
   headerSubtitle: { fontSize: 15, fontWeight: '600' },
   streamsSection: { flex: 1, paddingTop: 16 },
   addonTabs: { flexDirection: 'row', marginBottom: 16, maxHeight: 36, minHeight: 36 },

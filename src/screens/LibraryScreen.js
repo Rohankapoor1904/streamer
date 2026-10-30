@@ -17,7 +17,8 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp, useDownloadData } from '../context/DownloadContext';
+import AmbientGlow from '../components/AmbientGlow';
 import { useTheme } from '../context/ThemeContext';
 import { formatBytes } from '../utils/formatters';
 import { darkTheme, lightTheme, timeAgo } from '../styles/theme';
@@ -114,15 +115,15 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
 });
 
 export default function LibraryScreen() {
+  const { downloads = [] } = useDownloadData();
   const {
-    downloads = [],
     clearCompleted = () => {},
     cancelDownload = () => {},
     saveFileToMediaLibrary,
     settings = {},
     likedItems = [],
     toggleLikeItem,
-  } = useDownloads() || {};
+  } = useDownloadApp() || {};
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
@@ -411,6 +412,7 @@ export default function LibraryScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
+      <AmbientGlow color={theme.colors.primary} />
 
       {/* Screen Header */}
       <View style={styles.headerWrap}>
@@ -664,7 +666,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   headerTitleWrap: { flex: 1 },
-  title: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  title: { fontFamily: 'Inter-ExtraBold', fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
   subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
   clearBtn: {
     borderRadius: 12,

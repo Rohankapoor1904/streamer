@@ -20,13 +20,14 @@ import InlineStreamList from '../components/InlineStreamList';
 import AnimatedCard from '../components/AnimatedCard';
 import { getInbuiltAddons, isStreamCapableAddon } from '../utils/addons';
 import { extensionManager } from '../utils/ExtensionManager';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 
 const HERO_HEIGHT = 380;
+const EPISODE_PAGE_SIZE = 12;
 
 const formatRuntime = (runtime) => {
   if (!runtime) return '';
@@ -102,6 +103,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const [playTrailerOnBanner, setPlayTrailerOnBanner] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [, setSelectedEpisode] = useState(null);
+  // A season can carry 50+ episodes; mounting every card (AnimatedCard + thumbnail)
+  // at once stalls the first frame after meta loads, so render in chunks.
+  const [visibleEpisodeCount, setVisibleEpisodeCount] = useState(EPISODE_PAGE_SIZE);
   const [watchedEpisodes, setWatchedEpisodes] = useState({});
   const [isPlotExpanded, setIsPlotExpanded] = useState(false);
 
@@ -141,6 +145,15 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       .filter((v) => v.season === selectedSeason)
       .sort((a, b) => (a.episode || 0) - (b.episode || 0));
   }, [meta?.videos, selectedSeason]);
+
+  const visibleEpisodes = useMemo(
+    () => currentSeasonEpisodes.slice(0, visibleEpisodeCount),
+    [currentSeasonEpisodes, visibleEpisodeCount]
+  );
+
+  useEffect(() => {
+    setVisibleEpisodeCount(EPISODE_PAGE_SIZE);
+  }, [selectedSeason]);
   const [logoImgError, setLogoImgError] = useState(false);
   const abortControllerRef = useRef(null);
   const isMovieWatched = watchedEpisodes['movie'] === true;
@@ -156,7 +169,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     return unsubscribe;
   }, [navigation]);
 
-  const { settings, addDownload, addons, likedItems, toggleLikeItem } = useDownloads();
+  const { settings, addDownload, addons, likedItems, toggleLikeItem } = useDownloadApp();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
   const mediaType = meta?.type || item?.type || type || 'movie';
@@ -356,7 +369,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
         addSource,
         handleProviderStatus,
         handleAutoStreams,
-        3 // auto-resolve the first few matched providers; the rest stay tap-to-load
+        15 // auto-resolve matched providers up to limit; the rest stay tap-to-load
       ).catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
       await scraperPostsPromise;
@@ -1002,7 +1015,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   {/* Vertical Episode Cards */}
                   {meta.videos && (
                     <View style={styles.episodesList}>
-                      {currentSeasonEpisodes.map((ep) => {
+                      {visibleEpisodes.map((ep) => {
                         const videoId = `${ep.season}:${ep.episode}`;
                         const isWatched = watchedEpisodes[videoId];
 
@@ -1101,6 +1114,25 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                           </AnimatedCard>
                         );
                       })}
+
+                      {currentSeasonEpisodes.length > visibleEpisodes.length && (
+                        <TouchableOpacity
+                          style={[
+                            styles.loadMoreEpisodes,
+                            {
+                              backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+                              borderColor: theme.colors.glassBorder,
+                            },
+                          ]}
+                          activeOpacity={0.8}
+                          onPress={() => setVisibleEpisodeCount((count) => count + EPISODE_PAGE_SIZE)}
+                        >
+                          <Ionicons name="chevron-down-circle-outline" size={16} color={theme.colors.primary} />
+                          <Text style={[styles.loadMoreEpisodesText, { color: theme.colors.primary }]}>
+                            Show more episodes ({currentSeasonEpisodes.length - visibleEpisodes.length} left)
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
                   )}
                 </View>
@@ -1162,6 +1194,7 @@ const styles = StyleSheet.create({
     resizeMode: 'contain',
   },
   title: {
+    fontFamily: 'Inter-ExtraBold',
     fontSize: 28,
     fontWeight: '800',
     marginBottom: 12,
@@ -1317,6 +1350,20 @@ const styles = StyleSheet.create({
   },
   episodesList: {
     gap: 12,
+  },
+  loadMoreEpisodes: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginTop: 2,
+  },
+  loadMoreEpisodesText: {
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   episodeCard: {
     borderRadius: 18,

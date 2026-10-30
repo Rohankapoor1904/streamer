@@ -3,7 +3,7 @@ import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, Alert,
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { lightTheme, darkTheme } from '../styles/theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -20,7 +20,7 @@ const TEST_STREAMS = [
 
 export default function DevTorrentScreen() {
   const nav = useNavigation();
-  const { settings } = useDownloads();
+  const { settings } = useDownloadApp();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
 

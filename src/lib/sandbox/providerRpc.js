@@ -4,6 +4,7 @@ import { openWebView } from '../../utils/wafResolver';
 import { bytesToBase64 } from './base64';
 import { providerFetch } from './providerFetch';
 import { validateProviderUrl } from './urlGuard';
+import { getJarCookieMap } from './providerCookieJar';
 
 const MAX_KV_KEY_LENGTH = 256;
 const MAX_KV_VALUE_BYTES = 1_000_000;
@@ -147,15 +148,17 @@ const handleOpenWebView = async (providerValue, args) => {
   return { ...result, cookie: result.cookies };
 };
 
-export const handleProviderRpc = async (providerValue, operation, args) => {
+export const handleProviderRpc = async (providerValue, operation, args, signal = null, author = 'default') => {
   switch (operation) {
     case 'fetch':
       return providerFetch(
+        author,
         args?.url,
         args?.init ?? {
           headers: [],
           body: { kind: 'none' },
         },
+        signal,
       );
 
     case 'getBaseUrl': {
@@ -166,6 +169,9 @@ export const handleProviderRpc = async (providerValue, operation, args) => {
       }
       return '';
     }
+
+    case 'getCookies':
+      return getJarCookieMap(author, validateProviderUrl(args?.url).toString());
 
     case 'openWebView':
       return handleOpenWebView(providerValue, args);

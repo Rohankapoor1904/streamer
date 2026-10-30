@@ -20,12 +20,10 @@ const DEFAULT_SOURCE = {
 
 // Phase 1 (source-card discovery) budget per query. Fast 10s budget prevents
 // unresponsive mirrors from blocking concurrent discovery slots.
-const PHASE1_POSTS_TIMEOUT_MS = 10000;
-// Phase-1 provider fan-out. The sandbox rate limiter caps total in-flight
-// HTTP at 24 across all hosts; reserving headroom for Phase-2 auto stream
-// extraction keeps requests from queueing up to maxQueueWaitMs (20s) and
-// then failing with "Rate limit wait exceeded".
-const PHASE1_CONCURRENCY = 10;
+// Phase 1 (source-card discovery) budget per query aligned with Vega (25s).
+const PHASE1_POSTS_TIMEOUT_MS = 25000;
+// Phase-1 provider fan-out. Increased to 16 to utilize upgraded rate limiter (48 max total).
+const PHASE1_CONCURRENCY = 16;
 
 // Providers whose stream modules decode `link` with JSON.parse (module-side
 // decodeLink/encodeLink contract — the meta module returns JSON-encoded
@@ -270,7 +268,14 @@ const ALLOWED_RELEASE_TAGS = new Set([
   'movie', 'full', 'cinema', 'print', 'cam', 'hdcam', 'pre', 'rip', 'version',
   'edition', 'imax', 'uhd', 'fhd', 'hd', 'sd', 'download', 'stream', 'links',
   'ita', 'eng', 'spa', 'fra', 'ger', 'rus', 'jpn', 'kor', 'chi', 'tam', 'tel',
-  'the', 'a', 'an'
+  'the', 'a', 'an',
+  'hdr', 'hdr10', 'hdr10plus', 'dv', 'dovi', 'dolby', 'vision', 'amzn', 'nf',
+  'dsnp', 'atvp', 'hmax', 'bcore', 'zee5', 'sonyliv', 'hotstar', 'v2', 'v3',
+  'hq', 'hc', 'pack', 'batch', 'complete', 'collection', 'fastdl', 'hubcloud',
+  'gdrive', 'drive', 'pixeldrain', 'dropgalaxy', 'mega', 'katdrive', 'watch',
+  'online', 'free', 'all', 'episodes', 'season', 'seasons', 'series', 'episode',
+  'ep', 's1', 's2', 's3', 's4', 's5', 'part', 'part1', 'part2', 'telugu',
+  'tamil', 'malayalam', 'kannada', 'bengali', 'marathi', 'punjabi', 'gujarati'
 ]);
 
 const SUBSTANTIVE_SEQUEL_MARKERS = new Set([
@@ -418,55 +423,69 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
 };
 
 export const DEFAULT_MANIFEST = [
-  { value: 'vega', display_name: 'VMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'autoEmbed', display_name: 'MultiStream', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'drive', display_name: 'MoviesDrive', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'multi', display_name: 'MultiMovies', version: '1.0.0', type: 'global', disabled: true },
-  { value: '4khdhub', display_name: '4khdHub', version: '1.0.0', type: 'global', disabled: false },
-  { value: '1cinevood', display_name: 'Cinewood', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'world4u', display_name: 'World4uFree', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'katmovies', display_name: 'KatMoviesHd', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'mod', display_name: 'MoviesMod', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'uhd', display_name: 'UHDMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'protonMovies', display_name: 'ProtonMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'filmyfly', display_name: 'FilmyFly', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'movieBox', display_name: 'MovieBox App', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'movieBoxWeb', display_name: 'MovieBox Web', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'gokuHD', display_name: 'GokuHD', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'mkvDrama', display_name: 'MKVDrama', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'eonMovies', display_name: 'EonMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'movies4u', display_name: 'Movies4U', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'kmMovies', display_name: 'KmMovies', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'zeefliz', display_name: 'Zeefliz', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'katMovieFix', display_name: 'KatMovieFix', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'ringz', display_name: 'Ringz', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'netflixMirror', display_name: 'NetflixMirror', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'primeMirror', display_name: 'PrimeMirror', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'hdhub4u', display_name: 'HdHub4u', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'ogomovies', display_name: 'Ogomovies', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'a111477', display_name: 'A.111477', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'vadapav', display_name: 'VadaPav', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'moviesApi', display_name: 'MoviesAPI', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'moviezwap', display_name: 'MoviezWap', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'showbox', display_name: 'ShowBox', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'flixhq', display_name: 'FlixHQ', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'primewire', display_name: 'Primewire', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'hiAnime', display_name: 'HiAnime', version: '1.0.0', type: 'anime', disabled: true },
-  { value: 'animetsu', display_name: 'Animetsu', version: '1.0.0', type: 'anime', disabled: true },
-  { value: 'tokyoInsider', display_name: 'TokyoInsider', version: '1.0.0', type: 'anime', disabled: false },
-  { value: 'kissKh', display_name: 'KissKh', version: '1.0.0', type: 'anime', disabled: false },
-  { value: 'dooflix', display_name: 'Dooflix', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'luxMovies', display_name: 'RogMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'topmovies', display_name: 'TopMovies', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'guardahd', display_name: 'GuardaHD', version: '1.0.0', type: 'anime', disabled: true },
-  { value: 'skyMovieHD', display_name: 'SkyMovieHD', version: '1.0.0', type: 'global', disabled: false },
-  { value: 'Joya9tv', display_name: 'Joya9tv', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'uniquestream', display_name: 'AnimeStream', version: '1.0.0', type: 'anime', disabled: true },
-  { value: 'cinefreak', display_name: 'CineFreak', version: '1.0.0', type: 'global', disabled: true },
-  { value: 'anikoto', display_name: 'Anikoto', version: '1.8', type: 'anime', disabled: false },
-  { value: 'kickAssAnime', display_name: 'KickAssAnime', version: '1.4', type: 'anime', disabled: false },
+  { value: 'vega', display_name: 'VMovies', version: '2.51', type: 'global', disabled: false },
+  { value: 'autoEmbed', display_name: 'MultiStream', version: '3.6', type: 'global', disabled: false },
+  { value: 'drive', display_name: 'MoviesDrive', version: '2.29', type: 'global', disabled: false },
+  { value: 'multi', display_name: 'MultiMovies', version: '1.5', type: 'global', disabled: true },
+  { value: '4khdhub', display_name: '4khdHub', version: '2.20', type: 'global', disabled: false },
+  { value: '1cinevood', display_name: 'Cinewood', version: '1.38', type: 'global', disabled: false },
+  { value: 'world4u', display_name: 'World4uFree', version: '1.8', type: 'global', disabled: false },
+  { value: 'katmovies', display_name: 'KatMoviesHd', version: '1.38', type: 'global', disabled: false },
+  { value: 'mod', display_name: 'MoviesMod', version: '2.0', type: 'global', disabled: false },
+  { value: 'uhd', display_name: 'UHDMovies', version: '2.1', type: 'global', disabled: false },
+  { value: 'protonMovies', display_name: 'ProtonMovies', version: '1.6', type: 'global', disabled: true },
+  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.20', type: 'global', disabled: true },
+  { value: 'filmyfly', display_name: 'FilmyFly', version: '1.9', type: 'global', disabled: true },
+  { value: 'movieBox', display_name: 'MovieBox App', version: '2.5', type: 'global', disabled: true },
+  { value: 'movieBoxWeb', display_name: 'MovieBox Web', version: '2.6', type: 'global', disabled: false },
+  { value: 'gokuHD', display_name: 'GokuHD', version: '1.7', type: 'global', disabled: false },
+  { value: 'dramacool', display_name: 'DramaCool', version: '1.3', type: 'global', disabled: false },
+  { value: 'mkvDrama', display_name: 'MKVDrama', version: '1.74', type: 'global', disabled: true },
+  { value: 'eonMovies', display_name: 'EonMovies', version: '1.15', type: 'global', disabled: false },
+  { value: 'movies4u', display_name: 'Movies4U', version: '1.31', type: 'global', disabled: false },
+  { value: 'kmMovies', display_name: 'KmMovies', version: '2.34', type: 'global', disabled: false },
+  { value: 'zeefliz', display_name: 'Zeefliz', version: '1.33', type: 'global', disabled: false },
+  { value: 'katMovieFix', display_name: 'KatMovieFix', version: '1.18', type: 'global', disabled: true },
+  { value: 'ringz', display_name: 'Ringz', version: '1.2', type: 'global', disabled: true },
+  { value: 'netflixMirror', display_name: 'NetflixMirror', version: '2.11', type: 'global', disabled: false },
+  { value: 'primeMirror', display_name: 'PrimeMirror', version: '2.10', type: 'global', disabled: false },
+  { value: 'disneyMirror', display_name: 'DisneyMirror', version: '2.2', type: 'global', disabled: false },
+  { value: 'hdhub4u', display_name: 'HdHub4u', version: '2.27', type: 'global', disabled: false },
+  { value: 'ogomovies', display_name: 'Ogomovies', version: '1.1', type: 'india', disabled: true },
+  { value: 'a111477', display_name: 'A.111477', version: '1.7', type: 'english', disabled: true },
+  { value: 'vadapav', display_name: 'VadaPav', version: '1.1', type: 'global', disabled: true },
+  { value: 'moviesApi', display_name: 'MoviesApi', version: '1.1', type: 'english', disabled: true },
+  { value: 'moviezwap', display_name: 'MoviezWap', version: '1.3', type: 'india', disabled: false },
+  { value: 'showbox', display_name: 'ShowBox', version: '1.8', type: 'english', disabled: false },
+  { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.4', type: 'english', disabled: true },
+  { value: 'flixhq', display_name: 'FlixHQ', version: '1.1', type: 'english', disabled: true },
+  { value: 'primewire', display_name: 'Primewire', version: '1.4', type: 'english', disabled: true },
+  { value: 'hiAnime', display_name: 'HiAnime', version: '1.2', type: 'english', disabled: true },
+  { value: 'animetsu', display_name: 'Animetsu', version: '1.10', type: 'english', disabled: true },
+  { value: 'tokyoInsider', display_name: 'TokyoInsider', version: '1.1', type: 'english', disabled: true },
+  { value: 'kissKh', display_name: 'KissKh', version: '1.5', type: 'english', disabled: false },
+  { value: 'dooflix', display_name: 'Dooflix', version: '1.5', type: 'india', disabled: true },
+  { value: 'luxMovies', display_name: 'RogMovies', version: '2.36', type: 'india', disabled: false },
+  { value: 'topmovies', display_name: 'TopMovies', version: '1.17', type: 'india', disabled: false },
+  { value: 'guardahd', display_name: 'GuardaHD', version: '2.0', type: 'italy', disabled: true },
+  { value: 'skyMovieHD', display_name: 'SkyMovieHD', version: '1.18', type: 'global', disabled: true },
+  { value: 'Joya9tv', display_name: 'Joya9tv', version: '1.20', type: 'india', disabled: true },
+  { value: 'uniquestream', display_name: 'AnimeStream', version: '1.2', type: 'english', disabled: true },
+  { value: 'torrentio', display_name: 'Torrentio', version: '1.21', type: 'global', disabled: false },
+  { value: 'cinefreak', display_name: 'CineFreak', version: '1.99', type: 'global', disabled: true },
+  { value: 'anikoto', display_name: 'Anikoto', version: '2.1', type: 'anime', disabled: false },
+  { value: 'kickAssAnime', display_name: 'KickAssAnime', version: '1.6', type: 'anime', disabled: false },
+  { value: 'animesub', display_name: 'AnimeSub+', version: '1.7', type: 'anime', disabled: false },
+  { value: 'everything', display_name: 'Everything', version: '1.5', type: 'global', disabled: false },
+  { value: 'castle', display_name: 'Castle TV', version: '1.0', type: 'global', disabled: false },
+  { value: 'animesalt', display_name: 'AnimeSalt', version: '1.2', type: 'anime', disabled: false },
+  { value: 'animeworld', display_name: 'AnimeWorld', version: '1.0', type: 'anime', disabled: false },
+  { value: 'movielinkdb', display_name: 'MovieLinkBD', version: '1.01', type: 'india', disabled: false },
+  { value: 'mxplayer', display_name: 'MX Player', version: '1.1', type: 'india', disabled: false },
+  { value: 'youtube', display_name: 'YouTube', version: '1.4', type: 'global', disabled: false },
+  { value: 'kartoons', display_name: 'Kartoons', version: '1.10', type: 'anime', disabled: false },
+  { value: '1flex', display_name: '1Flex', version: '1.0.5', type: 'global', disabled: false },
+  { value: 'internetArchive', display_name: 'Internet Archive', version: '1.0', type: 'global', disabled: false },
 ];
 
 export class ExtensionManager {
@@ -710,11 +729,18 @@ export class ExtensionManager {
 
       this.isInitialized = true;
       this._notifyProvidersUpdated();
-      void this.ensureDomainRegistries();
-      // Pre-warm provider module code in the background. Without this, the
-      // first Phase-1 query for each provider pays a 4-file download inside
-      // its posts-timeout window — cold starts would drop slow providers.
-      void this.prefetchProviderModules();
+      // Defer network warm-up so app launch and the user's first search aren't
+      // competing with ~100 background module downloads on a cold start.
+      if (!this._warmupTimer) {
+        this._warmupTimer = setTimeout(() => {
+          this._warmupTimer = null;
+          void this.ensureDomainRegistries();
+          // Pre-warm provider module code in the background. Without this, the
+          // first Phase-1 query for each provider pays a 4-file download inside
+          // its posts-timeout window — cold starts would drop slow providers.
+          void this.prefetchProviderModules();
+        }, 6000);
+      }
     } catch (e) {
       console.warn('[ExtensionManager] Initialization error:', e?.message || e);
       this.installedProviders = DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: DEFAULT_SOURCE }));
@@ -947,6 +973,16 @@ export class ExtensionManager {
         }));
         this.installedProviders = providers;
         await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
+        // Sync disabled state from upstream: re-enable providers marked active upstream
+        // and disable any marked disabled upstream, ensuring parity with Vega.
+        for (const p of providers) {
+          if (!p.disabled && this.disabledProviders.has(p.value)) {
+            this.disabledProviders.delete(p.value);
+          } else if (p.disabled) {
+            this.disabledProviders.add(p.value);
+          }
+        }
+        await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders)));
         // Vega reference: the repo manifest carries per-provider versions.
         // Evict cached module bundles that no longer match so provider code
         // stays fresh (providers rotate their site handling constantly).
@@ -995,6 +1031,7 @@ export class ExtensionManager {
     const moduleBundle = {
       ...modules,
       version,
+      sourceAuthor: sourceAuthor || this.activeSource?.author || DEFAULT_SOURCE.author,
       cachedAt: Date.now(),
     };
     this.cachedModules.set(providerValue, moduleBundle);
@@ -1152,6 +1189,33 @@ export class ExtensionManager {
       }
     }
 
+    // IMDB → TMDB fallback (critical for autoEmbed / MultiStream)
+    const effectiveImdbId = (effectiveMeta.imdbId || effectiveMeta.imdb_id || '').startsWith('tt')
+      ? (effectiveMeta.imdbId || effectiveMeta.imdb_id)
+      : (String(effectiveMeta.id || '').startsWith('tt') ? String(effectiveMeta.id) : '');
+    const hasTmdb = effectiveMeta.tmdbId || effectiveMeta.tmdb_id;
+    if (effectiveImdbId && !hasTmdb) {
+      try {
+        const res = await withTimeout(
+          axios.get(`https://api.tmdb.org/3/find/${effectiveImdbId}`, {
+            params: {
+              api_key: '4ef0d7355d9ffb5151e987764708ce96',
+              external_source: 'imdb_id',
+            },
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            timeout: 6000,
+          }),
+          7000, 'imdb-find-tmdb-p1'
+        );
+        const movieRes = res?.data?.movie_results?.[0];
+        const tvRes = res?.data?.tv_results?.[0];
+        const matched = streamType === 'series' ? (tvRes || movieRes) : (movieRes || tvRes);
+        if (matched?.id) {
+          effectiveMeta = { ...effectiveMeta, tmdbId: matched.id, tmdb_id: matched.id };
+        }
+      } catch (_) {}
+    }
+
     if (!metaName) return [];
 
     const cleanMetaName = metaName.replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1181,18 +1245,7 @@ export class ExtensionManager {
         });
       }
 
-      const providerBaseUrl = await this.resolveBaseUrl(provider.value);
-      if (!providerBaseUrl) {
-        if (onProviderStatus) {
-          onProviderStatus({
-            providerValue: provider.value,
-            providerName: provider.display_name,
-            status: 'unavailable',
-            reason: 'no base URL configured',
-          });
-        }
-        return;
-      }
+      const providerBaseUrl = (await this.resolveBaseUrl(provider.value).catch(() => '')) || '';
       let posts = [];
       let lastError = null;
       const tried = new Set();
@@ -1204,6 +1257,9 @@ export class ExtensionManager {
       const variants = [metaName];
       if (cleanMetaName && cleanMetaName !== metaName) {
         variants.push(cleanMetaName);
+      }
+      if (effectiveMeta.year && /^\d{4}$/.test(String(effectiveMeta.year))) {
+        variants.push(`${cleanMetaName || metaName} ${effectiveMeta.year}`);
       }
       if (metaName.includes('&')) {
         variants.push(metaName.replace(/&/g, 'and').replace(/\s+/g, ' ').trim());
@@ -1524,6 +1580,9 @@ export class ExtensionManager {
       if (isEmbedProvider) {
         const matchedImdb = (absolutePostLink || '').match(/(tt\d+)/i) || (meta?.imdbId || meta?.imdb_id || '').match(/(tt\d+)/i);
         const effectiveImdb = matchedImdb ? matchedImdb[1] : (meta?.imdbId || meta?.imdb_id || '');
+        const rawIdStr = String(meta?.id || '');
+        const effectiveTmdb = meta?.tmdbId || meta?.tmdb_id ||
+          (rawIdStr.startsWith('tmdb:') ? rawIdStr.replace('tmdb:', '') : (/^\d+$/.test(rawIdStr) ? rawIdStr : ''));
         let linkParam = absolutePostLink;
         if (pVal === 'torrentio') {
           linkParam = effectiveImdb || absolutePostLink;
@@ -1531,7 +1590,7 @@ export class ExtensionManager {
           linkParam = JSON.stringify({
             title: metaName,
             imdbId: effectiveImdb,
-            tmdbId: meta?.tmdbId || meta?.tmdb_id || meta?.id || '',
+            tmdbId: effectiveTmdb || '',
             type: streamType === 'series' ? 'series' : 'movie',
             season: String(season || '1'),
             episode: String(episode || '1'),

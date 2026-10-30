@@ -18,7 +18,7 @@ import { FlashList } from '@shopify/flash-list';
 import { useFocusEffect } from '@react-navigation/native';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { useTheme } from '../context/ThemeContext';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import EmptyState from '../components/EmptyState';
 import AnimatedCard from '../components/AnimatedCard';
@@ -131,7 +131,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
 });
 
 const SeeAllScreen = ({ navigation }) => {
-    const { settings } = useDownloads() || {};
+    const { settings } = useDownloadApp() || {};
     const { theme: contextTheme } = useTheme();
     const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
 
@@ -194,7 +194,6 @@ const SeeAllScreen = ({ navigation }) => {
                     numColumns={3}
                     estimatedItemSize={210}
                     drawDistance={Math.round(Dimensions.get('window').height * 0.8)}
-                    removeClippedSubviews={Platform.OS === 'android'}
                     contentContainerStyle={styles.listContainer}
                 />
             )}

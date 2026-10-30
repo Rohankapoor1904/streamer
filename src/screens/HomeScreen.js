@@ -19,13 +19,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp, useDownloadData } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatBytes } from '../utils/formatters';
 import { darkTheme, lightTheme, timeAgo } from '../styles/theme';
 import { useNavigation } from '@react-navigation/native';
 import SegmentedControl from '../components/SegmentedControl';
 import EmptyState from '../components/EmptyState';
+import AmbientGlow from '../components/AmbientGlow';
 
 const getFileIcon = (filename) => {
   if (!filename) return 'document-outline';
@@ -62,8 +63,8 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 }
 
 export default function HomeScreen() {
+  const { downloads } = useDownloadData();
   const {
-    downloads,
     addDownload,
     pauseDownload,
     resumeDownload,
@@ -71,7 +72,7 @@ export default function HomeScreen() {
     clearCompleted,
     saveFileToMediaLibrary,
     settings,
-  } = useDownloads();
+  } = useDownloadApp();
   const [url, setUrl] = useState('');
   const [activeSegment, setActiveSegment] = useState('queue'); // 'queue' or 'finished'
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -506,6 +507,7 @@ export default function HomeScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
+      <AmbientGlow color={theme.colors.primary} />
 
       {/* Cinematic Header */}
       <View style={styles.headerWrap}>
@@ -722,7 +724,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   headerTitleWrap: { flex: 1 },
-  heroTitle: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  heroTitle: { fontFamily: 'Inter-ExtraBold', fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
   subtitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 },
   heroSubtitle: { fontSize: 13, fontWeight: '500' },
   speedHeaderBadge: {

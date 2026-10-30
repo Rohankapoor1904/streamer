@@ -1905,3 +1905,244 @@ npm run type-check  # Run compiler diagnostics check
     - [`android/app/build.gradle`](file:///d:/streamer/adm/android/app/build.gradle)
     - [`BRAIN.md`](file:///d:/streamer/adm/BRAIN.md)
 
+- **v1.2.55 - Player Modernization, Micro-Performance & UI Ergonomics Overhaul (Session 85 - 2026-10-28)**:
+  * **USER DIRECTIVE**: "player ko or jda smooth , optimized , modernize , attratice , usefull , and bettter kese banaye find out karo , deeply dig into the app codebase find bottlenecks , lags , issues , hangs .... proceed to phase 1 ... proceeed phase 2 ... build the apk"
+  * **ROOT CAUSES & IMPLEMENTED ENHANCEMENTS**:
+    1. **PanResponder Lifecycle Decoupling**:
+       - Root cause: `panResponder` had `[currentTime, duration]` in its `useMemo` dependency array. Every 250ms during VLC progress ticks, the gesture responder was completely destroyed and recreated, causing micro-stutter and dropped touch events during scrubbing.
+       - Fix: Bound `panResponder` to `seekPositionRef.current`, `vlcDurationRef.current`, and `hasEpisodesRef.current`, completely decoupling it from frequent React state ticks.
+    2. **Timeline Scrubbing Throttling (JS Thread Starvation Prevention)**:
+       - Root cause: Fast finger dragging across the timeline fired 60-120Hz React state dispatches (`setCurrentTime`, `setDragPreviewTime`), causing severe Yoga re-layout thrashing and JS bridge congestion.
+       - Fix: Throttled state updates to ~40ms (25fps) while maintaining instantaneous, synchronous ref tracking. On touch release (`onTimelineResponderRelease`), exact unthrottled time is committed instantly.
+    3. **Isolated Live Clock HUD Component**:
+       - Root cause: `clockTime` state and a 10s timer sat directly on root `PlayerScreen`, triggering full 7,100+ line tree re-renders every 10 seconds.
+       - Fix: Extracted `LiveClockHud` into an isolated `React.memo` component with its own internal interval, eliminating root screen invalidation.
+    4. **Continue Watching Periodic I/O Throttled**:
+       - Throttled disk JSON serialization from every 5s to 15s during active playback, while preserving instantaneous saves on pause, seek, and close.
+    5. **Frosted Glass Center Controls & Ambient Accent Glow**:
+       - Upgraded primary Play/Pause button with deep frosted backdrop (`rgba(15, 20, 32, 0.72)`), specular border ring, and dynamic theme glow (`shadowColor: accentColor`, `shadowRadius: 16`).
+       - Refined 10s Rewind and Fast-Forward controls with tactile glass styling and smooth spring animations.
+    6. **Modernized Bottom Menu Row & Active Status Badges**:
+       - Active subtitle detection formatted with compact language badges (`CC • ENG`, `CC • HI`).
+       - Active audio track detection with glowing theme border and indicator dot.
+       - Fixed `onSnapshot` vs `onTakeSnapshot` callback mismatch.
+    7. **Cinematic End-Credits Floating "Next Episode" Glass Card**:
+       - Replaced legacy button and overlapping countdown banner with an integrated Netflix/Prime Video-style glass card docked at bottom-right.
+       - Features next episode thumbnail, title, season/episode tags, live 8-second progress line, instant "Play Now" button, and "Dismiss" button.
+  * **VERIFICATION & QUALITY ASSURANCE**:
+    - `npm run type-check` (`tsc --noEmit`) -> 0 errors.
+    - `npm test` -> 38 passed, 38 total test suites (401 passed, 0 failed).
+    - `cd android && .\gradlew.bat compileDebugKotlin` -> BUILD SUCCESSFUL in 27s.
+    - Version bumped to `1.2.55` (versionCode `1255`).
+  * **DOCUMENTATION & MEMORY SYNCHRONIZATION**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/rohan/adm/streamer/src/screens/PlayerScreen.js)
+    - [`package.json`](file:///d:/rohan/adm/streamer/package.json)
+    - [`app.json`](file:///d:/rohan/adm/streamer/app.json)
+    - [`android/app/build.gradle`](file:///d:/rohan/adm/streamer/android/app/build.gradle)
+    - [`BRAIN.md`](file:///d:/rohan/adm/streamer/BRAIN.md)
+
+- **v1.2.56 - Player UI Clean-Up & Resolution Switch Multi-Selection Hotfix (Session 85 - 2026-10-28)**:
+  * **USER DIRECTIVE**: "- bottom buttom jo higlighted unme dot show ho raha h remove it\n- play , previous , forward , button m jo background shape use clear karo ( button k background m hexagon shape jesa h )\n- streams button remove karo\n- audio button m only lagiuage text show ho - audio nahi\n- player resolution k aage ? kyu show ho rahah and resolutio button pr click karne pr , 3 resolution sected show kar raha h 4k , and two 1080 options ? fix karo ....."
+  * **ROOT CAUSES & IMPLEMENTED FIXES**:
+    1. **Bottom Menu Highlight Dots Removed**:
+       - Removed `renderActiveDot` and all indicator dots from bottom menu buttons. Active status is communicated purely through vibrant translucent glass backgrounds and theme border outlines.
+    2. **Clear Center Controls Background (No Dark Discs/Hexagons)**:
+       - Removed dark circular/polygonal background discs, elevation, and borders from `centerBtnPrimary` and `centerBtnSecondary`. Play, Rewind 10, and Fast-Forward 10 now float with pure transparent backgrounds and crisp white icons directly over video.
+    3. **Streams Button Removed from Bottom Bar**:
+       - Removed the `Streams (${streamsCount})` button from the bottom menu row as requested.
+    4. **Audio Track Shows Only Language Code**:
+       - Audio chip in the bottom bar strips the redundant `Audio: ` prefix, cleanly displaying only the language text (e.g. `🎵 HI`, `🎵 ENG`).
+    5. **Resolution '?' Icon & Multi-Checkmark Selection Bug Fixed**:
+       - Root cause for '?': `qualityIconName` only inspected `activeVideoHeight`. When video height was unpopulated/0, it fell through to `help-circle-outline` ('?'). Updated to inspect `activeQualityLabel` and `selectedQuality`, returning `film-outline` or `sparkles-outline` (4K). It will never render `help-circle-outline`.
+       - Root cause for multi-selection: `availableQualityOptions` and the modal map evaluated `opt.quality.toLowerCase() === activeQualityLabel.toLowerCase()`, causing every single 1080p stream to be marked active simultaneously alongside the active stream.
+       - Fix: Resolved exact single active stream index in `availableQualityOptions` (`poolIdx === activePoolIndex`), and simplified modal map to `const isActive = Boolean(opt.isActive)`. Exactly one stream is ever active with a checkmark.
+  * **VERIFICATION & QUALITY ASSURANCE**:
+    - `npm run type-check` (`tsc --noEmit`) -> 0 errors.
+    - `npm test` -> 38 passed, 38 total test suites (401 passed, 0 failed).
+    - `cd android && .\gradlew.bat compileDebugKotlin` -> BUILD SUCCESSFUL in 54s.
+    - Version bumped to `1.2.56` (versionCode `1256`).
+  * **DOCUMENTATION & MEMORY SYNCHRONIZATION**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/rohan/adm/streamer/src/screens/PlayerScreen.js)
+    - [`package.json`](file:///d:/rohan/adm/streamer/package.json)
+    - [`app.json`](file:///d:/rohan/adm/streamer/app.json)
+    - [`android/app/build.gradle`](file:///d:/rohan/adm/streamer/android/app/build.gradle)
+    - [`BRAIN.md`](file:///d:/rohan/adm/streamer/BRAIN.md)
+
+- **v1.2.57 - Complete Provider Parity with Vega App (Session 86 - 2026-10-28)**:
+  * **USER DIRECTIVE & OBJECTIVE**:
+    - Diagnose and fix discrepancy in provider stream resolution between Streamer App (Target) and Vega App (Reference).
+    - Vega consistently extracted 10-15+ provider sources for identical queries while Streamer yielded only 5-7.
+    - Inspect both codebases, isolate all root causes, patch Streamer directly for full provider parity, and verify.
+  * **ISOLATED ROOT CAUSES**:
+    1. **Artificial Auto-Extraction Cap (`autoExtractLimit = 3`)**:
+       - `MovieDetailsScreen.js` (L359) and `StreamListScreen.js` (L817) passed a hardcoded cap of 3 to `getProviderPosts`. Even when 12+ providers matched, only the first 3 were ever extracted.
+    2. **Premature Base URL Abort in Phase 1**:
+       - `ExtensionManager.js` (L1184) aborted search execution if `resolveBaseUrl` returned empty. Vega never checks or aborts on empty base URL; provider modules contain internal domain fallbacks. Providers lacking domain registry entries (`castle`, `everything`, `animesub`, `dramacool`, etc.) were instantly dropped.
+    3. **Phase-1 Posts Timeout Mismatch (10s vs 25s)**:
+       - `PHASE1_POSTS_TIMEOUT_MS` was 10,000ms in Streamer versus 25,000ms in Vega. Cloudflare-protected or slower mirror providers taking 11-18s timed out and were discarded in Streamer.
+    4. **Sandbox Rate Limiter Under-Provisioning**:
+       - Streamer limited HTTP throughput to 5 req/s with 24 max concurrent connections. Vega allocates 20 req/s, 30 burst, and 48 max concurrent connections. Streamer queued requests up to timeout, triggering "Rate limit wait exceeded".
+    5. **Stale / Artificially Disabled Providers in Default Manifest**:
+       - Streamer hardcoded 16 providers as `disabled: true` (e.g. `kmMovies` was active in upstream v2.34 but blocked in Streamer), and lacked 14 providers added upstream (`disneyMirror`, `everything`, `castle`, `animesub`, etc.). Remote manifest updates failed to synchronize the `disabledProviders` set.
+    6. **Missing Cookie Jar & Clearance Headers**:
+       - `ProviderHttpModule.kt` did not record `Set-Cookie` headers across HTTP redirects. Streamer lacked Vega's per-author `providerCookieJar` and `withJarCookies`, stripping Cloudflare clearance tokens and session cookies from video streams.
+    7. **WAF WebView Fingerprinting**:
+       - `wafResolver.js` specified `"Android WebView";v="120"` in `sec-ch-ua` headers, triggering immediate Cloudflare 403 Forbidden blocks.
+    8. **Missing IMDB-to-TMDB ID Bridging**:
+       - `autoEmbed` (MultiStream) parses JSON payloads requiring a numeric TMDB ID. When queried via IMDB ID (`tt...`), `tmdbId` was empty, causing MultiStream to fail.
+    9. **Overly Restrictive Release Tag Filtering**:
+       - `ALLOWED_RELEASE_TAGS` in title matching dropped posts with modern tags (`hdr`, `dv`, `fastdl`, `hubcloud`, `gdrive`, `pixeldrain`, etc.).
+  * **IMPLEMENTED CODE FIXES**:
+    1. **Native Android OkHttp Module Upgrade (`ProviderHttpModule.kt`)**:
+       - Added OkHttp `recordingJar` capturing all `Set-Cookie` responses into `receivedCookies` and returning `res.cookies`.
+       - Added `Executors.newFixedThreadPool(8)` and implemented native cancel API (`@ReactMethod fun cancel`).
+       - Upgraded streaming response buffer to 32MB (`ByteArrayOutputStream`).
+    2. **Provider Cookie Jar & Host Cookies Integration (`providerCookieJar.js`, `ProviderManager.js`)**:
+       - Implemented `providerCookieJar.js` porting Vega's cookie management.
+       - Integrated `withJarCookies(author, streams)` in `ProviderManager.js` to auto-attach clearance cookies to resolved stream URLs.
+       - Added RPC `getCookies` support in `providerRpc.js` and registered it in sandbox runtime `K2` (`sandboxRuntime.generated.js`).
+    3. **Rate Limiter & Buffer Scaling (`rateLimiter.js`, `protocol.js`)**:
+       - Aligned with Vega: 20 req/s, 30 burst, 12 per host, 48 total concurrent.
+       - Added AbortSignal cancellation support in `acquire(host, signal)`.
+       - Increased `PROVIDER_FETCH_MAX_BYTES` to 32MB.
+    4. **Anti-Bot Fingerprint Normalization (`wafResolver.js`)**:
+       - Replaced `"Android WebView"` with `"Google Chrome";v="120"` and added `Accept-Language: en-US,en;q=0.9`.
+    5. **Extension Manager & Manifest Parity (`ExtensionManager.js`)**:
+       - Replaced `DEFAULT_MANIFEST` with all 63 active/disabled providers matching Vega upstream.
+       - Enabled automatic synchronization of `disabledProviders` during manifest refresh.
+       - Raised `PHASE1_POSTS_TIMEOUT_MS` to 25,000ms and `PHASE1_CONCURRENCY` to 16.
+       - Removed blocking empty `providerBaseUrl` check in `runProviderPostsOnly`.
+       - Added IMDB -> TMDB ID bridging via TMDB Find API for embed scrapers.
+       - Expanded `ALLOWED_RELEASE_TAGS` with modern release/host tags and added year query variant.
+    6. **Uncapped Screen Extraction Limits (`MovieDetailsScreen.js`, `StreamListScreen.js`)**:
+       - Increased `autoExtractLimit` from 3 to 15.
+  * **VERIFICATION & PROOF**:
+    - `npm run type-check` (`tsc --noEmit`) -> 0 errors.
+    - `npm test` -> 38/38 test suites passed, 401/401 tests passed.
+    - Native Kotlin compilation: `cmd /c "cd android && gradlew.bat compileDebugKotlin"` -> BUILD SUCCESSFUL in 46s.
+  * **FILES MODIFIED**:
+    - [`android/app/src/main/java/com/rohan/admclone/ProviderHttpModule.kt`](file:///d:/rohan/adm/streamer/android/app/src/main/java/com/rohan/admclone/ProviderHttpModule.kt)
+    - [`src/lib/sandbox/providerCookieJar.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/providerCookieJar.js)
+    - [`src/lib/sandbox/protocol.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/protocol.js)
+    - [`src/lib/sandbox/rateLimiter.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/rateLimiter.js)
+    - [`src/lib/sandbox/providerFetch.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/providerFetch.js)
+    - [`src/lib/sandbox/providerRpc.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/providerRpc.js)
+    - [`src/lib/sandbox/sandboxBridge.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/sandboxBridge.js)
+    - [`src/lib/sandbox/generated/sandboxRuntime.generated.js`](file:///d:/rohan/adm/streamer/src/lib/sandbox/generated/sandboxRuntime.generated.js)
+    - [`src/utils/wafResolver.js`](file:///d:/rohan/adm/streamer/src/utils/wafResolver.js)
+    - [`src/utils/ProviderManager.js`](file:///d:/rohan/adm/streamer/src/utils/ProviderManager.js)
+    - [`src/utils/ExtensionManager.js`](file:///d:/rohan/adm/streamer/src/utils/ExtensionManager.js)
+    - [`src/screens/MovieDetailsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/MovieDetailsScreen.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/rohan/adm/streamer/src/screens/StreamListScreen.js)
+    - [`package.json`](file:///d:/rohan/adm/streamer/package.json)
+    - [`app.json`](file:///d:/rohan/adm/streamer/app.json)
+    - [`android/app/build.gradle`](file:///d:/rohan/adm/streamer/android/app/build.gradle)
+    - [`BRAIN.md`](file:///d:/rohan/adm/streamer/BRAIN.md)
+
+- **P0 Crash Fixes (Session 87 - 2026-10-29)**:
+  * **ROOT CAUSES**:
+    1. Uncommitted PlayerScreen reorder left render-time references before their `const` declarations (TDZ): `autoNextCountdown` (L1176 used, L4536 declared), `progressAnim` (deps L1534, declared L1555), `hasLandedAtResumeTarget` (deps L2403, declared L2484), `onEpisodesOpenCb` (deps L3878, declared L4132). Player screen threw ReferenceError on render.
+    2. `hasEpisodesRef` used at L3768 but never declared (ESLint `no-undef` confirmed) — right-edge episode swipe crashed.
+    3. Download progress was never persisted: the 1.5 s debounce was reset by every progress tick (<1.5 s apart), so the timer never fired; app kill/background lost progress + resumeData.
+    4. Continue-watching read legacy key `@adm_installed_addons_v1`, while the app writes `@adm_addons_v1` — addon-based resume always fell back to a full 6 s addon search.
+  * **IMPLEMENTED FIXES**:
+    - Moved `AUTO_NEXT_SECONDS`/`autoNextCountdown`, `progressAnim`, `hasLandedAtResumeTarget`, `onEpisodesOpenCb` above their first use.
+    - Added `hasEpisodesRef` + sync effect next to the `hasEpisodes` derivation.
+    - Replaced debounce with 1.5 s leading+trailing throttle reading `downloadsRef` (no stale closures), hydration guard so mount cannot overwrite storage, AppState `background` flush, unmount flush; removed now-dead `saveData`.
+    - Unified the addons storage key in `continueWatching.js`.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test` -> 38/38 suites, 401/401 tests passed.
+    - ESLint `no-undef` + `no-use-before-define` on PlayerScreen/DownloadContext/continueWatching -> no new findings (only pre-existing deferred-closure ordering).
+  * **FILES MODIFIED**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/rohan/adm/streamer/src/screens/PlayerScreen.js)
+    - [`src/context/DownloadContext.js`](file:///d:/rohan/adm/streamer/src/context/DownloadContext.js)
+    - [`src/utils/continueWatching.js`](file:///d:/rohan/adm/streamer/src/utils/continueWatching.js)
+
+- **P1 Architecture & Robustness (Session 87 - 2026-10-29)**:
+  * **ROOT CAUSES**:
+    1. `DownloadContext` was a single god-context: every 250-500 ms progress tick rebuilt `downloads` + all 16 action closures, busting the context memo and re-rendering every consumer (player, details, settings, addons, tab navigator).
+    2. `probeDownloadEndpoint` shared one AbortController between HEAD and GET; the HEAD abort made the GET fallback fail instantly, so servers that reject HEAD were never detected.
+    3. Launch ran `cleanupStaleStorageKeys()` (getAllKeys + parse every `@cinemeta_` key) and provider warm-up (`ensureDomainRegistries` + `prefetchProviderModules`, ~16 providers × 4-6 files ≈ 96 requests) immediately, competing with the first search/UI.
+    4. `isFirstFrameRendered` React state was write-only (only `setIsFirstFrameRendered` was called); every set re-rendered the 7k-line player tree for no visual effect.
+  * **IMPLEMENTED FIXES**:
+    - Split into `DownloadDataContext` ({ downloads }) and `DownloadAppContext` (settings/addons/providers/liked/flags + stable action facade). Actions are wrapped once and forwarded to the latest closure via a ref, so the app context identity is stable across ticks. `useDownloads()` kept as a merged compatibility hook.
+    - Migrated all 11 consumers to `useDownloadData` / `useDownloadApp`; `MainTabs` badge now updates through a null-rendering `ActiveDownloadsSync` so tab navigator only re-renders when the active count changes.
+    - Probe: per-request AbortController + timer, cleared in `finally`.
+    - Deferred storage cleanup + update check by 3 s, and provider warm-up by 6 s (`_warmupTimer` guard).
+    - Removed write-only `isFirstFrameRendered` state and dead `UIManager`, `introSkipSeconds`, unused `BottomMenuRow` props.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test` -> 38/38 suites, 401/401 tests passed.
+    - ESLint (project config) on all 13 touched source files -> 0 errors.
+  * **DEFERRED (next pass)**: PlayerScreen hook extraction (7.3k lines), torrent pause/resume resumeData, hardcoded TMDB key + gateway auth, dead "Playback & Options" modal.
+  * **FILES MODIFIED**:
+    - [`src/context/DownloadContext.js`](file:///d:/rohan/adm/streamer/src/context/DownloadContext.js)
+    - [`src/utils/ExtensionManager.js`](file:///d:/rohan/adm/streamer/src/utils/ExtensionManager.js)
+    - [`src/navigation/AppNavigator.js`](file:///d:/rohan/adm/streamer/src/navigation/AppNavigator.js)
+    - [`src/screens/PlayerScreen.js`](file:///d:/rohan/adm/streamer/src/screens/PlayerScreen.js)
+    - [`src/screens/HomeScreen.js`](file:///d:/rohan/adm/streamer/src/screens/HomeScreen.js)
+    - [`src/screens/LibraryScreen.js`](file:///d:/rohan/adm/streamer/src/screens/LibraryScreen.js)
+    - [`src/screens/CompletedScreen.js`](file:///d:/rohan/adm/streamer/src/screens/CompletedScreen.js)
+    - [`src/screens/AddonsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/AddonsScreen.js)
+    - [`src/screens/DevTorrentScreen.js`](file:///d:/rohan/adm/streamer/src/screens/DevTorrentScreen.js)
+    - [`src/screens/MovieDetailsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/MovieDetailsScreen.js)
+    - [`src/screens/SeeAllScreen.js`](file:///d:/rohan/adm/streamer/src/screens/SeeAllScreen.js)
+    - [`src/screens/SettingsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/SettingsScreen.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/rohan/adm/streamer/src/screens/StreamListScreen.js)
+
+- **v1.2.58 — Smoothness & Perceived Performance Pass (Session 88 - 2026-10-29)**:
+  * **ROOT CAUSES**:
+    1. `expo-file-system` `createDownloadResumable` progress callback fires per written chunk (tens/sec on fast links), and each call ran a full `setDownloads` map → every visible download card + Library screen re-rendered continuously during a download.
+    2. `MovieDetailsScreen` rendered every episode of the selected season with `.map()` inside the screen `ScrollView`; each episode mounts an `AnimatedCard` (5 Animated values), an expo-image thumbnail and Ionicons. A 50-100 episode season mounted hundreds of views in the frame right after meta arrived.
+    3. `SegmentedControl` thumb jumped between segments (`left: %`) and only animated `scaleX`; the position change was an un-animated layout jump.
+    4. Cold start awaited `extensionManager.initialize()` before the storage reads, serialising the `isContextReady` gate (settings → providers → downloads → addons).
+    5. `SeeAllScreen` passed `removeClippedSubviews` to `FlashList`, which ignores it and warns.
+  * **IMPLEMENTED FIXES**:
+    - HTTP download progress is now leading-edge throttled to 250 ms (`PROGRESS_UI_THROTTLE_MS`); completion/pause paths still write authoritative final values.
+    - Episode list renders in chunks of 12 (`EPISODE_PAGE_SIZE`) with a "Show more episodes (N left)" row; the chunk resets when the season changes.
+    - `SegmentedControl` measures the first segment's `x/width` and springs `translateX` (native driver) + a small scale pop, so the thumb slides instead of jumping; measurement is immune to track padding/border rounding.
+    - `loadData()` now runs provider-registry init and a single `AsyncStorage.multiGet` concurrently, and a provider-init failure no longer discards settings/downloads (warns and continues).
+    - Removed the unsupported `removeClippedSubviews` prop from the SeeAll `FlashList`.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test` -> 38/38 suites, 401/401 tests passed.
+    - ESLint on the 4 touched source files -> 0 errors (only pre-existing inline-style warnings).
+  * **FILES MODIFIED**:
+    - [`src/context/DownloadContext.js`](file:///d:/rohan/adm/streamer/src/context/DownloadContext.js)
+    - [`src/screens/MovieDetailsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/MovieDetailsScreen.js)
+    - [`src/components/SegmentedControl.js`](file:///d:/rohan/adm/streamer/src/components/SegmentedControl.js)
+    - [`src/screens/SeeAllScreen.js`](file:///d:/rohan/adm/streamer/src/screens/SeeAllScreen.js)
+    - `package.json`, `app.json` (version 1.2.58)
+
+- **v1.2.59 — Visual Attractiveness Pass (Session 89 - 2026-10-29)**:
+  * **ROOT CAUSES**:
+    1. `App.js` loads the full Inter family (`Inter-Regular/Medium/SemiBold/Bold/ExtraBold`) before first render, but no screen style referenced `fontFamily` — the entire app rendered in the system font, so the font load cost was paid for nothing.
+    2. Screen headers were flat text on a flat background (`0A0B0E` / `F8FAFC`), producing a visibly "web-app" look with no depth at the top of each tab.
+    3. The bottom tab bar indicated the active tab with a 4px dot under the icon — no container, no accent tint, so the active state read weakly.
+    4. `EmptyState` used a flat chip with a blurred ellipse behind the icon; library/addon empty screens looked unfinished.
+  * **IMPLEMENTED FIXES** (all with already-installed deps: `expo-linear-gradient`, `@expo/vector-icons`, loaded Inter families):
+    - New `src/components/AmbientGlow.js`: memoised absolute `LinearGradient` from `accent @ opacity` to transparent, used as a top ambient accent behind the header on Home, Library, Addons, Settings and Discover.
+    - Tab bar: dot indicator replaced by a 40x28 rounded "pill" behind the focused icon, filled with `accent @ 16%`, 1px `accent @ 32%` border and an accent-colored shadow/elevation; icon grows 20 → 21 when focused.
+    - `EmptyState`: icon tile now carries a diagonal `LinearGradient` halo (accent 34% → 4%) plus an accent border; the icon itself is drawn in the accent color instead of muted grey; the action chip gets a tinted background.
+    - Typography: `fontFamily` applied to headings only (Home `heroTitle`, Library `title`, Addons `title`/`sectionTitle`, Settings `pageTitle`/`sectionTitle`, Discover `headline`/`heroTitle`/`sectionTitle`/`cwSectionTitle`, StreamList `headerTitle`, MovieDetails `title`) using ExtraBold/Bold. Body styles untouched to avoid layout shifts.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test` -> 38/38 suites, 401/401 tests passed.
+    - ESLint on all 13 touched source files -> 0 errors (only pre-existing inline-style warnings).
+    - Release APK built via `build_release.ps1` -> `BUILD SUCCESSFUL`, 5 APKs in `android/app/build/outputs/apk/release/`.
+    - **Version drift found during the build**: `android/app/build.gradle` still had `versionCode 1257 / versionName "1.2.57"`, so the first APK reported 1.2.57 even though `package.json`/`app.json` were 1.2.59. Gradle is the source of truth for the APK manifest — it was bumped to `1259 / "1.2.59"` and the APK rebuilt; `aapt2 dump badging` now reports `versionCode='1259' versionName='1.2.59'`. Future bumps must update all three files.
+    - **NOT verified on device**: no adb device attached, so visuals/animation were not seen running.
+  * **FILES MODIFIED**:
+    - [`src/components/AmbientGlow.js`](file:///d:/rohan/adm/streamer/src/components/AmbientGlow.js) (new)
+    - [`src/components/EmptyState.js`](file:///d:/rohan/adm/streamer/src/components/EmptyState.js)
+    - [`src/navigation/AppNavigator.js`](file:///d:/rohan/adm/streamer/src/navigation/AppNavigator.js)
+    - [`src/screens/HomeScreen.js`](file:///d:/rohan/adm/streamer/src/screens/HomeScreen.js)
+    - [`src/screens/LibraryScreen.js`](file:///d:/rohan/adm/streamer/src/screens/LibraryScreen.js)
+    - [`src/screens/AddonsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/AddonsScreen.js)
+    - [`src/screens/SettingsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/SettingsScreen.js)
+    - [`src/screens/DiscoverScreen.js`](file:///d:/rohan/adm/streamer/src/screens/DiscoverScreen.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/rohan/adm/streamer/src/screens/StreamListScreen.js)
+    - [`src/screens/MovieDetailsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/MovieDetailsScreen.js)
+    - [`android/app/build.gradle`](file:///d:/rohan/adm/streamer/android/app/build.gradle)
+    - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.59 / versionCode 1259)

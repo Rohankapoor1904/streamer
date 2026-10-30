@@ -18,7 +18,8 @@ import {
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
+import AmbientGlow from '../components/AmbientGlow';
 import { useTheme } from '../context/ThemeContext';
 import { fetchAddonManifest, RECOMMENDED_ADDONS } from '../utils/addons';
 import { lightTheme, darkTheme } from '../styles/theme';
@@ -66,7 +67,7 @@ export default function AddonsScreen() {
     toggleProvider,
     enableAllProviders,
     syncProviders,
-  } = useDownloads();
+  } = useDownloadApp();
 
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
@@ -287,6 +288,8 @@ export default function AddonsScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
+
+      <AmbientGlow color={theme.colors.primary} />
 
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1193,7 +1196,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
-  title: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  title: { fontFamily: 'Inter-ExtraBold', fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
   subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
   refreshBtn: {
     width: 40,
@@ -1244,7 +1247,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
-  sectionTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
+  sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
   sectionActionText: { fontSize: 12, fontWeight: '800' },
   errorText: { fontSize: 13, marginBottom: 8 },
 

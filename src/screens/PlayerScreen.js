@@ -48,7 +48,6 @@ import {
     View,
     StatusBar,
     findNodeHandle,
-    UIManager,
 } from 'react-native';
 import * as NavigationBar from 'expo-navigation-bar';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
@@ -67,7 +66,7 @@ import { fetchMetaDetail } from '../utils/cinemeta';
 import { extensionManager } from '../utils/ExtensionManager';
 import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon } from '../utils/addons';
 import { languageLabels } from '../utils/languages';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import * as DocumentPicker from 'expo-document-picker';
@@ -504,6 +503,40 @@ const ChipButton = React.memo(({ icon, label, onPress, accent = false, family = 
 ));
 
 
+// LiveClockHud is extracted as an isolated React.memo component with its own 10s timer
+// so that the clock update never triggers a root re-render of PlayerScreen.
+const LiveClockHud = React.memo(({ clockMode, endsAtText, onCycleClockMode }) => {
+    const [clockTime, setClockTime] = useState(() => {
+        const d = new Date();
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    });
+    useEffect(() => {
+        const timer = setInterval(() => {
+            const d = new Date();
+            setClockTime(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        }, 10000);
+        return () => clearInterval(timer);
+    }, []);
+
+    return (
+        <TouchableOpacity
+            style={styles.clockPill}
+            onPress={onCycleClockMode}
+            activeOpacity={0.75}
+            accessibilityLabel="Toggle clock display"
+        >
+            <Ionicons name="time-outline" size={12} color="rgba(255, 255, 255, 0.7)" />
+            <Text style={styles.clockPillText}>
+                {clockMode === 'clock'
+                    ? clockTime
+                    : clockMode === 'ends' && endsAtText
+                        ? endsAtText
+                        : `${clockTime}${endsAtText ? ` • ${endsAtText}` : ''}`}
+            </Text>
+        </TouchableOpacity>
+    );
+});
+
 // BottomMenuRow is extracted as a React.memo component so it never re-renders
 // on every VLC progress tick (currentTime changes). On Android TV the JS thread
 // is slower; without memoization the ScrollView inside re-measured and re-laid
@@ -511,7 +544,7 @@ const ChipButton = React.memo(({ icon, label, onPress, accent = false, family = 
 const BottomMenuRow = React.memo(({
     torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
     contentFit = 'contain', muted = false, isExternalLoading = false,
-    streamsCount = 0, onStreamsOpen, isSeries = false, onEpisodesOpen,
+    isSeries = false, onEpisodesOpen,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
     onCycleContentFit, onToggleMute, onExternalPlay, onTrimOpen,
     audioLabel, activeQualityLabel, qualityIconName = 'help-circle-outline', activeVideoHeight = 0,
@@ -522,22 +555,36 @@ const BottomMenuRow = React.memo(({
     isRepeat = false,
     onToggleRepeat,
     onSnapshot,
+    onTakeSnapshot,
+    availableAudioTracksCount = 0,
+    selectedAudioTrack = -1,
 }) => {
     const subtitleLabel = selectedTextTrack === -1
         ? 'Subtitles'
         : (() => {
             const found = availableTextTracks.find(t => t.id === selectedTextTrack);
             const name = found?.name;
-            return name ? `Sub: ${name}` : `Sub: Track ${selectedTextTrack}`;
+            if (!name) return `CC • Track ${selectedTextTrack}`;
+            const lower = name.toLowerCase();
+            if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'CC • HI';
+            if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'CC • ENG';
+            if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'CC • ESP';
+            if (lower.includes('french') || lower === 'fr' || lower === 'fra') return 'CC • FRA';
+            if (lower.includes('german') || lower === 'de' || lower === 'ger') return 'CC • GER';
+            if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'CC • TAM';
+            if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'CC • TEL';
+            if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'CC • KOR';
+            if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'CC • JPN';
+            const clean = name.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase();
+            return `CC • ${clean || 'ON'}`;
         })();
 
     const isQualityCustom = QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0;
     const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
     const isAspectCustom = contentFit !== 'contain';
-
-    const renderActiveDot = (color = accentColor) => (
-        <View style={[styles.activeDotIndicator, { backgroundColor: color }]} />
-    );
+    const isAudioActive = selectedAudioTrack !== -1 || availableAudioTracksCount > 1 || (Boolean(audioLabel) && !audioLabel.includes('Default') && !audioLabel.includes('AUD'));
+    const handleSnapshotPress = onSnapshot || onTakeSnapshot;
+    const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
 
     return (
         <ScrollView
@@ -545,22 +592,6 @@ const BottomMenuRow = React.memo(({
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.bottomMenuRow}
         >
-            {/* Streams Switcher (if > 1) */}
-            {streamsCount > 1 && (
-                <TouchableOpacity
-                    style={[styles.menuButton, styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]}
-                    onPress={onStreamsOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel={`Streams (${streamsCount})`}
-                >
-                    <Ionicons name="server-outline" size={15} color={accentColor} />
-                    <Text style={[styles.menuButtonText, { color: accentColor }]}>
-                        {`Streams (${streamsCount})`}
-                    </Text>
-                    {renderActiveDot(accentColor)}
-                </TouchableOpacity>
-            )}
-
             {/* Torrent Files (if > 1) */}
             {torrentFilesCount > 1 && (
                 <TouchableOpacity
@@ -573,7 +604,6 @@ const BottomMenuRow = React.memo(({
                     <Text style={[styles.menuButtonText, { color: accentColor }]}>
                         {`Files (${torrentFilesCount})`}
                     </Text>
-                    {renderActiveDot(accentColor)}
                 </TouchableOpacity>
             )}
 
@@ -595,18 +625,26 @@ const BottomMenuRow = React.memo(({
                 <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]}>
                     {subtitleLabel}
                 </Text>
-                {selectedTextTrack !== -1 && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
-            {/* Audio track selector */}
+            {/* Audio track selector - shows only language text */}
             <TouchableOpacity
-                style={styles.menuButton}
+                style={[
+                    styles.menuButton,
+                    isAudioActive && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
+                ]}
                 onPress={onAudioOpen}
                 activeOpacity={0.7}
                 accessibilityLabel="Audio Track"
             >
-                <Ionicons name="musical-notes-outline" size={15} color="#fff" />
-                <Text style={styles.menuButtonText}>{audioLabel}</Text>
+                <Ionicons
+                    name="musical-notes-outline"
+                    size={15}
+                    color={isAudioActive ? accentColor : '#fff'}
+                />
+                <Text style={[styles.menuButtonText, isAudioActive && { color: accentColor }]}>
+                    {displayAudioLabel}
+                </Text>
             </TouchableOpacity>
 
             {/* Episodes (for series) */}
@@ -640,7 +678,6 @@ const BottomMenuRow = React.memo(({
                 <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]}>
                     {activeQualityLabel}
                 </Text>
-                {isQualityCustom && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Playback Speed */}
@@ -661,7 +698,6 @@ const BottomMenuRow = React.memo(({
                 <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]}>
                     {`${SPEED_OPTIONS[speedIndex]}x`}
                 </Text>
-                {isSpeedCustom && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Aspect Ratio / Content Fit */}
@@ -678,7 +714,6 @@ const BottomMenuRow = React.memo(({
                 <Text style={[styles.menuButtonText, isAspectCustom && { color: accentColor }]}>
                     {CONTENT_FIT_LABELS[contentFit]}
                 </Text>
-                {isAspectCustom && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Sleep Timer */}
@@ -701,7 +736,6 @@ const BottomMenuRow = React.memo(({
                         ? (sleepTimerMinutes === 'end' ? 'Sleep: End' : `Sleep: ${Math.ceil((sleepRemainingSec || 0) / 60)}m`)
                         : 'Sleep'}
                 </Text>
-                {Boolean(sleepTimerMinutes) && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Repeat Mode */}
@@ -722,13 +756,12 @@ const BottomMenuRow = React.memo(({
                 <Text style={[styles.menuButtonText, isRepeat && { color: accentColor }]}>
                     {isRepeat ? 'Repeat: On' : 'Repeat'}
                 </Text>
-                {isRepeat && renderActiveDot(accentColor)}
             </TouchableOpacity>
 
             {/* Frame Snapshot */}
             <TouchableOpacity
                 style={styles.menuButton}
-                onPress={onSnapshot}
+                onPress={handleSnapshotPress}
                 activeOpacity={0.7}
                 accessibilityLabel="Capture Frame"
             >
@@ -751,7 +784,6 @@ const BottomMenuRow = React.memo(({
                 <Text style={[styles.menuButtonText, muted && { color: "#ef4444" }]}>
                     {muted ? 'Muted' : 'Mute'}
                 </Text>
-                {muted && renderActiveDot('#ef4444')}
             </TouchableOpacity>
 
             {/* Trim Clip */}
@@ -789,7 +821,7 @@ export default function PlayerScreen() {
     const navigation = useNavigation();
     const route = useRoute();
     const insets = useSafeAreaInsets();
-    const { setIsPlayerActive, settings, addClipDownload, addons } = useDownloads();
+    const { setIsPlayerActive, settings, addClipDownload, addons } = useDownloadApp();
     // Accent-aware player skin: the loading intro, spinners and highlights
     // follow the accent chosen in Settings instead of a hardcoded violet.
     const { theme: playerTheme } = useTheme();
@@ -936,24 +968,10 @@ export default function PlayerScreen() {
 
     // Standard intro duration: 90s for anime (standard OP duration), 85s for TV/web series
     const introEndTime = useMemo(() => (isAnime ? 90 : 85), [isAnime]);
-    const introSkipSeconds = introEndTime;
     const hasResumedPastIntro = Boolean(startTime && Number(startTime) >= introEndTime);
     const [introSkipped, setIntroSkipped] = useState(hasResumedPastIntro);
     const [canSkipMoreIntro, setCanSkipMoreIntro] = useState(false);
     const skipMoreTimerRef = useRef(null);
-
-    // Live Clock HUD (HH:MM AM/PM) for landscape immersion
-    const [clockTime, setClockTime] = useState(() => {
-        const d = new Date();
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    });
-    useEffect(() => {
-        const timer = setInterval(() => {
-            const d = new Date();
-            setClockTime(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-        }, 10000);
-        return () => clearInterval(timer);
-    }, []);
 
     // Dynamic cumulative double-tap seek seconds tracking
     const [doubleTapAmount, setDoubleTapAmount] = useState(SEEK_STEP_S);
@@ -1003,6 +1021,13 @@ export default function PlayerScreen() {
     }, [episodesList]);
 
     const hasEpisodes = isSeries || sortedEpisodes.length > 1;
+    // Read synchronously inside the PanResponder callbacks below; kept in a ref
+    // because those callbacks close over the value from the render they were
+    // created in.
+    const hasEpisodesRef = useRef(hasEpisodes);
+    useEffect(() => {
+        hasEpisodesRef.current = hasEpisodes;
+    }, [hasEpisodes]);
 
     const currentEpIndex = useMemo(() => {
         if (!sortedEpisodes.length) return -1;
@@ -1131,6 +1156,10 @@ export default function PlayerScreen() {
     // duration/currentTime/isLocked state hooks above — reading them any
     // earlier is a temporal-dead-zone ReferenceError that crashes the screen
     // for every series.
+    // Auto-next countdown state + duration live here too: `shouldShowNextEpCard`
+    // below reads them during render, so declaring them later would be a TDZ crash.
+    const AUTO_NEXT_SECONDS = 8;
+    const [autoNextCountdown, setAutoNextCountdown] = useState(null);
     const showNextEpOverlay = Boolean(
         nextEpisodeObj &&
         duration > 120 &&
@@ -1138,6 +1167,29 @@ export default function PlayerScreen() {
         (((duration > 0 ? duration - currentTime : 0) <= 75 && (currentTime / duration >= 0.88)) || (currentTime / duration >= 0.95)) &&
         !isLocked
     );
+    const [dismissedNextEpKey, setDismissedNextEpKey] = useState(null);
+    const nextEpKey = useMemo(() => {
+        if (!nextEpisodeObj) return null;
+        const s = nextEpisodeObj.season ?? currentSeason ?? 1;
+        const e = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
+        return `S${s}:E${e}`;
+    }, [nextEpisodeObj, currentSeason, currentEpisode]);
+    const isNextEpDismissed = Boolean(nextEpKey && dismissedNextEpKey === nextEpKey);
+    const handleDismissNextEp = useCallback(() => {
+        if (nextEpKey) setDismissedNextEpKey(nextEpKey);
+        if (autoNextCancelRef.current) autoNextCancelRef.current();
+    }, [nextEpKey]);
+
+    const shouldShowNextEpCard = Boolean(
+        nextEpisodeObj &&
+        (showNextEpOverlay || autoNextCountdown !== null) &&
+        !isLocked &&
+        !isNextEpDismissed
+    );
+    const nextSeasonNum = nextEpisodeObj?.season ?? currentSeason ?? 1;
+    const nextEpisodeNum = nextEpisodeObj?.episodeNumber ?? nextEpisodeObj?.episode ?? (currentEpisode + 1);
+    const nextEpTitle = nextEpisodeObj?.title || nextEpisodeObj?.name || (`Episode ${nextEpisodeNum}`);
+    const nextEpThumb = nextEpisodeObj?.thumbnail || nextEpisodeObj?.poster || nextEpisodeObj?.image || (nextEpisodeObj?.still_path ? `https://image.tmdb.org/t/p/w300${nextEpisodeObj.still_path}` : null);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [audioMenuOpen, setAudioMenuOpen] = useState(false);
     const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
@@ -1437,7 +1489,6 @@ export default function PlayerScreen() {
     const progressTicksRef = useRef(0);
     // Track first decoded frame rendered to eliminate double-wait blank screen glitch
     const isFirstFrameRenderedRef = useRef(false);
-    const [isFirstFrameRendered, setIsFirstFrameRendered] = useState(false);
     // Once the initial overlay has been dismissed, prevent onVlcBuffer from
     // ever restoring isBuffering=true (which re-shows the overlay when audio
     // is already playing). Set permanently on first overlay dismiss.
@@ -1451,6 +1502,9 @@ export default function PlayerScreen() {
     const overlayDismissTimerRef = useRef(null);
     const [showInitialLoad, setShowInitialLoad] = useState(true);
     const overlayOpacity = useRef(new Animated.Value(1)).current;
+    // Declared before resetInitialLoadState below, whose dependency array reads
+    // it during render (a later declaration would be a TDZ crash).
+    const progressAnim = useRef(new Animated.Value(0)).current;
     const [isExiting, setIsExiting] = useState(false);
     const exitOpacity = useRef(new Animated.Value(0)).current;
     // Scrubber drag state â€” when true, onVlcProgress must NOT overwrite currentTime
@@ -1468,7 +1522,6 @@ export default function PlayerScreen() {
         hasReceivedProgressRef.current = false;
         progressTicksRef.current = 0;
         isFirstFrameRenderedRef.current = false;
-        setIsFirstFrameRendered(false);
         overlayDismissedRef.current = false;
         isResolvingNextEpRef.current = false;
         setIsResolvingNextEp(false);
@@ -1508,8 +1561,7 @@ export default function PlayerScreen() {
     // Prevents duplicate goBack calls when users tap back repeatedly.
     const isClosingRef = useRef(false);
 
-    // Loading intro animations (progress wipe + pulse — see effects below)
-    const progressAnim = useRef(new Animated.Value(0)).current;
+    // Loading intro animations (pulse + controls — see effects below)
     const stremioPulseAnim = useRef(new Animated.Value(0)).current;
     const controlsOpacity = useRef(new Animated.Value(1)).current;
 
@@ -2298,6 +2350,33 @@ export default function PlayerScreen() {
     const isMidPlayBuffering = (isBuffering || isSeekingRef.current) && !showInitialLoad;
     const isLoadingActive = (isInitialLoading || isMidPlayBuffering) && !errorMsg;
 
+    // True once VLC's live playback position has reached the resume target (when
+    // one exists). Until this is true the initial overlay must keep covering the
+    // screen — dismissing earlier exposes the raw black surface, then the visible
+    // timeline snap to the resume point, and only then the first decoded frame.
+    // Uses refs (not state) so it can be read synchronously inside VLC callbacks.
+    // Declared BEFORE the loading-progress effect below, which lists it in its
+    // dependency array (a later declaration would be a TDZ crash).
+    const hasLandedAtResumeTarget = useCallback(() => {
+        const isExplicitZeroStart = route.params?.startTime === 0 || startTime === 0;
+        const effectiveStartTime = isExplicitZeroStart
+            ? 0
+            : (route.params?.startTime !== undefined ? Number(route.params.startTime) : Number(startTime));
+        const targetPos = isExplicitZeroStart
+            ? 0
+            : (Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
+                ? effectiveStartTime
+                : (savedPositionRef.current || savedPosition || 0));
+        // Dismissal allowed as soon as first decoded frame is rendered or progress advances
+        if (targetPos <= 10) return isFirstFrameRenderedRef.current || progressTicksRef.current >= 1;
+        // Resume seek: allow instant dismissal if seek sent and frames rendered or live position is advancing
+        if (!initialSeekDoneRef.current) return false;
+        const livePos = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0);
+        if (livePos >= targetPos - 5 || progressTicksRef.current >= 2 || isFirstFrameRenderedRef.current) return true;
+        if (progressTicksRef.current >= 4) return true;
+        return false;
+    }, [startTime, savedPosition, route.params]);
+
     // Smoothly animate the title progress fill to match actual download progress
     useEffect(() => {
         // The dismiss sequence owns progressAnim from here on (wipe completion
@@ -2433,31 +2512,6 @@ export default function PlayerScreen() {
         };
     }, [safeUrl, showInitialLoad, isBuffering]);
 
-    // True once VLC's live playback position has reached the resume target (when
-    // one exists). Until this is true the initial overlay must keep covering the
-    // screen — dismissing earlier exposes the raw black surface, then the visible
-    // timeline snap to the resume point, and only then the first decoded frame.
-    // Uses refs (not state) so it can be read synchronously inside VLC callbacks.
-    const hasLandedAtResumeTarget = useCallback(() => {
-        const isExplicitZeroStart = route.params?.startTime === 0 || startTime === 0;
-        const effectiveStartTime = isExplicitZeroStart
-            ? 0
-            : (route.params?.startTime !== undefined ? Number(route.params.startTime) : Number(startTime));
-        const targetPos = isExplicitZeroStart
-            ? 0
-            : (Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
-                ? effectiveStartTime
-                : (savedPositionRef.current || savedPosition || 0));
-        // Dismissal allowed as soon as first decoded frame is rendered or progress advances
-        if (targetPos <= 10) return isFirstFrameRenderedRef.current || progressTicksRef.current >= 1;
-        // Resume seek: allow instant dismissal if seek sent and frames rendered or live position is advancing
-        if (!initialSeekDoneRef.current) return false;
-        const livePos = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0);
-        if (livePos >= targetPos - 5 || progressTicksRef.current >= 2 || isFirstFrameRenderedRef.current) return true;
-        if (progressTicksRef.current >= 4) return true;
-        return false;
-    }, [startTime, savedPosition, route.params]);
-
     // Shared helper: trigger the initial overlay dismiss sequence.
     // Called from onVlcPlaying, onVlcProgress, onVlcBuffer (rate=100), onVlcLoad, or the
     // wall-clock fallback timer. Idempotent — safe to call multiple times.
@@ -2521,7 +2575,6 @@ export default function PlayerScreen() {
 
     const onVlcPlaying = useCallback(() => {
         isFirstFrameRenderedRef.current = true;
-        setIsFirstFrameRendered(true);
         cancelErrorDebounce();
         setIsBuffering(false);
         if (hasLandedAtResumeTarget()) {
@@ -2645,7 +2698,6 @@ export default function PlayerScreen() {
         if (ct > 0 || progressTicksRef.current >= 2) {
             hasReceivedProgressRef.current = true;
             isFirstFrameRenderedRef.current = true;
-            setIsFirstFrameRendered(true);
             if (isResolvingNextEpRef.current) {
                 isResolvingNextEpRef.current = false;
                 setIsResolvingNextEp(false);
@@ -2750,7 +2802,7 @@ export default function PlayerScreen() {
         // Persist continue-watching position. Use setTimeout(0) to yield the JS
         // event loop so AsyncStorage I/O never blocks the progress callback, which
         // is critical on TV where memory pressure can make storage writes slow.
-        if (routeId && ct > 5 && (dur <= 0 || ct < dur - 8) && nowMs - lastSavedRef.current > 5000) {
+        if (routeId && ct > 5 && (dur <= 0 || ct < dur - 8) && nowMs - lastSavedRef.current > 15000) {
             lastSavedRef.current = nowMs;
             setTimeout(() => {
                 saveCurrentProgress(ct, dur, true);
@@ -3709,6 +3761,10 @@ export default function PlayerScreen() {
         setSelectedAudioIndex(idx);
     }, []);
 
+    // Used by the PanResponder below (right-edge swipe) and as a prop later.
+    // Must be declared before panResponder's useMemo dependency array runs.
+    const onEpisodesOpenCb = useCallback(() => { setIsControlsVisible(false); setEpisodesModalOpen(true); }, []);
+
     // Gesture PanResponder (Vertical Brightness/Volume + Horizontal Precision Scrubbing + Right-Edge Episode Swipe)
     const panResponder = useMemo(() => PanResponder.create({
         onStartShouldSetPanResponder: () => false,
@@ -3722,12 +3778,12 @@ export default function PlayerScreen() {
             lastTouchYRef.current = typeof pageY === 'number' ? pageY : 0;
 
             // Check if user initiated swipe from the right edge to open episodes
-            if (pageX > screenWidth - 55 && hasEpisodes) {
+            if (pageX > screenWidth - 55 && hasEpisodesRef.current) {
                 activeControlRef.current = 'edge-swipe';
                 return;
             }
 
-            scrubStartPosRef.current = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
+            scrubStartPosRef.current = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || 0);
             scrubDeltaRef.current = 0;
 
             // Skip brightness controls on Android TV and fall back to volume adjusting on the left side too
@@ -3757,7 +3813,7 @@ export default function PlayerScreen() {
 
             if (activeControlRef.current === 'seek') {
                 isDraggingRef.current = true;
-                const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+                const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : (savedDurationRef.current || 0);
                 const scale = dur > 3600 ? 0.35 : 0.25;
                 const deltaSec = g.dx * scale;
                 scrubDeltaRef.current = deltaSec;
@@ -3832,7 +3888,7 @@ export default function PlayerScreen() {
             isDraggingRef.current = false;
             activeControlRef.current = null;
         },
-    }), [clearIndicatorLater, showIndicator, hasEpisodes, currentTime, duration, onEpisodesOpenCb, seekBy]);
+    }), [clearIndicatorLater, showIndicator, onEpisodesOpenCb, seekBy]);
 
     // --- Timeline touch handlers (raw responder, no PanResponder) ---------------
     // Using the raw responder system (not PanResponder) avoids the nested-
@@ -3884,8 +3940,9 @@ export default function PlayerScreen() {
         }
     }, [isPlaying]);
 
+    const lastTimelineMoveMsRef = useRef(0);
     const onTimelineResponderMove = useCallback((evt) => {
-        // Compute current bar position from pageX delta â€” always correct.
+        // Compute current bar position from pageX delta
         const dx = evt.nativeEvent.pageX - touchStartPageXRef.current;
         const x = clamp(touchStartBarXRef.current + dx, 0, progressWidthRef.current);
         if (vlcDurationRef.current > 0 && progressWidthRef.current > 0) {
@@ -3893,10 +3950,16 @@ export default function PlayerScreen() {
             const targetSec = vlcDurationRef.current * ratio;
             seekPositionRef.current = targetSec;
             dragPreviewPositionRef.current = targetSec;
-            // setCurrentTime is safe because isDraggingTimelineRef.current === true
-            // makes onVlcProgress skip its own setCurrentTime â€” no positional conflict.
-            setCurrentTime(targetSec);
-            setDragPreviewTime(targetSec);
+
+            // Throttle React state updates to ~40ms (approx 25fps) during active touch-move.
+            // This prevents 60-120 full-tree re-renders per second while keeping the
+            // scrubber display completely fluid and lag-free.
+            const now = Date.now();
+            if (now - lastTimelineMoveMsRef.current >= 40) {
+                lastTimelineMoveMsRef.current = now;
+                setCurrentTime(targetSec);
+                setDragPreviewTime(targetSec);
+            }
         }
     }, []);
 
@@ -3913,6 +3976,10 @@ export default function PlayerScreen() {
 
         if (dur > 0 && w > 0) {
             const targetSec = dur * (x / w);
+            seekPositionRef.current = targetSec;
+            dragPreviewPositionRef.current = targetSec;
+            setCurrentTime(targetSec);
+            setDragPreviewTime(targetSec);
             seekTo(targetSec);
             // Restore playback state if it was playing before drag
             if (wasPlayingBeforeDragRef.current) {
@@ -4014,8 +4081,23 @@ export default function PlayerScreen() {
 
         const pool = sameProviderStreams.length > 0 ? sameProviderStreams : streamsList.map((st, idx) => ({ st, idx }));
 
+        // Identify the EXACT ONE active stream
+        let activePoolIndex = pool.findIndex(({ st }) => st && st.url && safeUrl && st.url === safeUrl);
+        if (activePoolIndex === -1 && selectedStreamIndex >= 0) {
+            activePoolIndex = pool.findIndex(({ idx }) => idx === selectedStreamIndex);
+        }
+        if (activePoolIndex === -1) {
+            activePoolIndex = pool.findIndex(({ st }) => {
+                const rawQ = st.quality || extractQualityFromText(st.title || st.name || '') || 'HD';
+                return rawQ.toLowerCase() === activeQualityLabel.toLowerCase();
+            });
+        }
+        if (activePoolIndex === -1 && pool.length > 0) {
+            activePoolIndex = 0;
+        }
+
         const options = [];
-        pool.forEach(({ st, idx }) => {
+        pool.forEach(({ st, idx }, poolIdx) => {
             const rawQ = st.quality || extractQualityFromText(st.title || st.name || '') || 'HD';
             const serverName = st.name || st.server || st.providerName || st.addonName || `Server ${idx + 1}`;
             const sizeStr = st.size ? formatBytes(st.size) : (st.formattedSize || '');
@@ -4028,7 +4110,7 @@ export default function PlayerScreen() {
                 isStreamSwitch: true,
                 stream: st,
                 streamIndex: idx,
-                isActive: (st.url && st.url === safeUrl) || idx === selectedStreamIndex || (rawQ.toLowerCase() === activeQualityLabel.toLowerCase()),
+                isActive: poolIdx === activePoolIndex,
                 key,
             });
         });
@@ -4036,17 +4118,17 @@ export default function PlayerScreen() {
         return options;
     }, [streamsList, currentProviderName, safeUrl, selectedStreamIndex, selectedQuality, activeQualityLabel]);
 
-    // Icon that summarises the actual playback resolution. Falls back to the
-    // requested quality when the stream hasn't reported its real height yet.
+    // Icon that summarises the actual playback resolution. Never returns help-circle-outline (?).
     const qualityIconName = useMemo(() => {
         const height = activeVideoHeight;
-        if (height >= 2160) return 'sparkles-outline';      // 4K
-        if (height >= 1440) return 'rocket-outline';        // 2K
-        if (height >= 1080) return 'desktop-outline';       // FHD
-        if (height >= 720) return 'tablet-landscape-outline'; // HD
-        if (height > 0) return 'phone-portrait-outline';    // SD
-        return 'help-circle-outline';
-    }, [activeVideoHeight]);
+        const qStr = String(activeQualityLabel || selectedQuality || '').toLowerCase();
+        if (height >= 2160 || qStr.includes('4k') || qStr.includes('2160')) return 'sparkles-outline';      // 4K
+        if (height >= 1440 || qStr.includes('1440') || qStr.includes('2k')) return 'sparkles-outline';      // 2K
+        if (height >= 1080 || qStr.includes('1080')) return 'film-outline';                                  // FHD
+        if (height >= 720 || qStr.includes('720')) return 'film-outline';                                    // HD
+        if (height > 0) return 'film-outline';                                                               // SD
+        return 'film-outline';
+    }, [activeVideoHeight, activeQualityLabel, selectedQuality]);
 
     // (displayTitle / loading flags are declared earlier, above the animation
     // effects that consume them.)
@@ -4060,7 +4142,6 @@ export default function PlayerScreen() {
     const onSpeedOpenCb    = useCallback(() => { setIsControlsVisible(false); setSettingsOpen(true); }, []);
     const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
     const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setStreamsModalOpen(true); }, []);
-    const onEpisodesOpenCb = useCallback(() => { setIsControlsVisible(false); setEpisodesModalOpen(true); }, []);
     const onTrimOpenCb     = useCallback(() => {
         // Quick HLS guard - HLS cannot be trimmed via MediaExtractor, would be blank.
         const lowerUrl = (safeUrl || '').toLowerCase();
@@ -4463,8 +4544,8 @@ export default function PlayerScreen() {
     // ── Auto-next on episode end (Vega AutoNextOverlay parity) ─────────────
     // When an episode finishes, show a short countdown; the next episode
     // starts automatically unless the user cancels.
-    const AUTO_NEXT_SECONDS = 8;
-    const [autoNextCountdown, setAutoNextCountdown] = useState(null);
+    // Countdown state and AUTO_NEXT_SECONDS are declared near the top because
+    // the render-time `shouldShowNextEpCard` computation reads them.
     const autoNextIntervalRef = useRef(null);
 
     const cancelAutoNext = useCallback(() => {
@@ -4833,15 +4914,7 @@ export default function PlayerScreen() {
                     </Animated.View>
                 )}
 
-                {/* Lock overlay */}
-                {isLocked && (
-                    <TouchableOpacity style={styles.lockOverlay} onPress={() => setIsLocked(false)} activeOpacity={0.85}>
-                        <View style={styles.lockBadge}>
-                            <Ionicons name="lock-closed" size={20} color="#A78BFA" />
-                            <Text style={styles.lockBadgeText}>Tap to unlock</Text>
-                        </View>
-                    </TouchableOpacity>
-                )}
+                
 
                 {/* Controls */}
                 <Animated.View
@@ -4920,21 +4993,11 @@ export default function PlayerScreen() {
                                     </TouchableOpacity>
                                 )}
                                 {/* Live Clock & Ends-At Pill */}
-                                <TouchableOpacity
-                                    style={styles.clockPill}
-                                    onPress={cycleClockMode}
-                                    activeOpacity={0.75}
-                                    accessibilityLabel="Toggle clock display"
-                                >
-                                    <Ionicons name="time-outline" size={12} color="rgba(255, 255, 255, 0.7)" />
-                                    <Text style={styles.clockPillText}>
-                                        {clockMode === 'clock'
-                                            ? clockTime
-                                            : clockMode === 'ends' && endsAtText
-                                                ? endsAtText
-                                                : `${clockTime}${endsAtText ? ` • ${endsAtText}` : ''}`}
-                                    </Text>
-                                </TouchableOpacity>
+                                <LiveClockHud
+                                    clockMode={clockMode}
+                                    endsAtText={endsAtText}
+                                    onCycleClockMode={cycleClockMode}
+                                />
                                 {hasEpisodes && (
                                     <TouchableOpacity
                                         style={styles.headerCircleBtn}
@@ -4969,10 +5032,10 @@ export default function PlayerScreen() {
                             </View>
                         </LinearGradient>
 
-                        {/* Center play/pause & 10s seek controls */}
+                        {/* Center play/pause & 10s seek controls (Pure clear floating icons) */}
                         {!isBuffering && (
                             <View style={styles.centerControls} pointerEvents="box-none">
-                                {/* Rewind 10s (Tactile spring bounce + tilt) */}
+                                {/* Rewind 10s */}
                                 <Animated.View
                                     style={{
                                         transform: [
@@ -4987,36 +5050,36 @@ export default function PlayerScreen() {
                                     }}
                                 >
                                     <TouchableOpacity
-                                        style={[styles.centerBtnSecondary, { borderColor: `${accentColor}33` }]}
+                                        style={styles.centerBtnSecondary}
                                         onPress={triggerRewindBtnPress}
-                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                        activeOpacity={0.7}
+                                        hitSlop={{ top: 20, left: 20, right: 20, bottom: 20 }}
+                                        activeOpacity={0.65}
                                         accessibilityLabel="Rewind 10 seconds"
                                     >
-                                        <MaterialIcons name="replay-10" size={32} color="#fff" />
+                                        <MaterialIcons name="replay-10" size={40} color="#ffffff" />
                                     </TouchableOpacity>
                                 </Animated.View>
 
                                 {/* Hero Play / Pause */}
                                 <TouchableOpacity
-                                    style={[styles.centerBtnPrimary, { borderColor: `${accentColor}55`, shadowColor: accentColor }]}
+                                    style={styles.centerBtnPrimary}
                                     onPress={togglePlayPause}
                                     onPressIn={startBoost}
                                     onPressOut={endBoost}
                                     delayLongPress={450}
-                                    hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                    activeOpacity={0.75}
+                                    hitSlop={{ top: 20, left: 20, right: 20, bottom: 20 }}
+                                    activeOpacity={0.7}
                                     accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
                                 >
                                     <Ionicons
                                         name={isPlaying ? 'pause' : 'play'}
-                                        size={42}
-                                        color="#fff"
-                                        style={isPlaying ? undefined : { marginLeft: 3 }}
+                                        size={50}
+                                        color="#ffffff"
+                                        style={isPlaying ? undefined : { marginLeft: 4 }}
                                     />
                                 </TouchableOpacity>
 
-                                {/* Forward 10s (Tactile spring bounce + tilt) */}
+                                {/* Forward 10s */}
                                 <Animated.View
                                     style={{
                                         transform: [
@@ -5031,13 +5094,13 @@ export default function PlayerScreen() {
                                     }}
                                 >
                                     <TouchableOpacity
-                                        style={[styles.centerBtnSecondary, { borderColor: `${accentColor}33` }]}
+                                        style={styles.centerBtnSecondary}
                                         onPress={triggerForwardBtnPress}
-                                        hitSlop={{ top: 16, left: 16, right: 16, bottom: 16 }}
-                                        activeOpacity={0.7}
+                                        hitSlop={{ top: 20, left: 20, right: 20, bottom: 20 }}
+                                        activeOpacity={0.65}
                                         accessibilityLabel="Fast forward 10 seconds"
                                     >
-                                        <MaterialIcons name="forward-10" size={32} color="#fff" />
+                                        <MaterialIcons name="forward-10" size={40} color="#ffffff" />
                                     </TouchableOpacity>
                                 </Animated.View>
                             </View>
@@ -5184,6 +5247,9 @@ export default function PlayerScreen() {
                                 sleepRemainingSec={sleepRemainingSec}
                                 onSleepOpen={() => setSleepModalOpen(true)}
                                 onTakeSnapshot={handleTakeSnapshot}
+                                onSnapshot={handleTakeSnapshot}
+                                availableAudioTracksCount={availableAudioTracks?.length || 0}
+                                selectedAudioTrack={selectedVlcAudioTrack}
                             />
                         </LinearGradient>
                 </Animated.View>
@@ -5331,25 +5397,102 @@ export default function PlayerScreen() {
                 )}
 
 
-                {/* Next Episode Floating Button */}
-                {showNextEpOverlay && !isLocked && (
-                    <TouchableOpacity
-                        style={[styles.nextEpisodeOverlayBtn, { bottom: isControlsVisible ? 90 : 30 }]}
-                        activeOpacity={0.8}
-                        onPress={handlePlayNextEpisode}
-                        disabled={isResolvingNextEp}
+                {/* Modernized Floating "Next Episode" Glass Card */}
+                {shouldShowNextEpCard && (
+                    <View
+                        style={[
+                            styles.nextEpisodeCard,
+                            {
+                                bottom: isControlsVisible ? 94 : 28,
+                                borderColor: `${accentColor}44`,
+                            }
+                        ]}
                     >
-                        <Text style={styles.nextEpisodeOverlayText}>
-                            {isResolvingNextEp
-                                ? 'Loading...'
-                                : `Next Ep (S${nextEpisodeObj?.season ?? currentSeason} E${nextEpisodeObj?.episodeNumber ?? nextEpisodeObj?.episode ?? (currentEpisode + 1)})`}
-                        </Text>
-                        {isResolvingNextEp ? (
-                            <ActivityIndicator size="small" color="#fff" style={{ marginLeft: 6 }} />
-                        ) : (
-                            <Ionicons name="play-skip-forward-circle" size={20} color="#fff" />
+                        {/* Header: Up Next Badge + Dismiss Button */}
+                        <View style={styles.nextEpisodeCardHeader}>
+                            <View style={styles.nextEpisodeTagRow}>
+                                <Ionicons name="play-skip-forward" size={13} color={accentColor} />
+                                <Text style={[styles.nextEpisodeTagText, { color: accentColor }]}>
+                                    UP NEXT • S{nextSeasonNum} E{nextEpisodeNum}
+                                </Text>
+                            </View>
+                            <TouchableOpacity
+                                onPress={handleDismissNextEp}
+                                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                style={styles.nextEpisodeCloseBtn}
+                                accessibilityLabel="Dismiss next episode preview"
+                            >
+                                <Ionicons name="close" size={16} color="rgba(255, 255, 255, 0.65)" />
+                            </TouchableOpacity>
+                        </View>
+
+                        {/* Middle: Thumbnail + Title + Status */}
+                        <View style={styles.nextEpisodeBodyRow}>
+                            {nextEpThumb ? (
+                                <Image
+                                    source={{ uri: nextEpThumb }}
+                                    style={styles.nextEpisodeThumbnail}
+                                    contentFit="cover"
+                                    cachePolicy="memory-disk"
+                                />
+                            ) : (
+                                <View style={styles.nextEpisodeThumbPlaceholder}>
+                                    <Ionicons name="film-outline" size={20} color="rgba(255, 255, 255, 0.45)" />
+                                </View>
+                            )}
+                            <View style={styles.nextEpisodeInfoCol}>
+                                <Text style={styles.nextEpisodeTitleText} numberOfLines={1}>
+                                    {nextEpTitle}
+                                </Text>
+                                <Text style={styles.nextEpisodeStatusText} numberOfLines={1}>
+                                    {autoNextCountdown !== null
+                                        ? `Playing automatically in ${autoNextCountdown}s`
+                                        : `Episode ${nextEpisodeNum}`}
+                                </Text>
+                            </View>
+                        </View>
+
+                        {/* Action: Play Now */}
+                        <TouchableOpacity
+                            style={[
+                                styles.nextEpisodePlayBtn,
+                                { backgroundColor: accentColor, shadowColor: accentColor }
+                            ]}
+                            onPress={handlePlayNextEpisode}
+                            disabled={isResolvingNextEp}
+                            activeOpacity={0.82}
+                            accessibilityLabel="Play Next Episode Now"
+                        >
+                            {isResolvingNextEp ? (
+                                <>
+                                    <ActivityIndicator size="small" color="#fff" />
+                                    <Text style={styles.nextEpisodePlayBtnText}>Loading Episode...</Text>
+                                </>
+                            ) : (
+                                <>
+                                    <Ionicons name="play" size={14} color="#fff" />
+                                    <Text style={styles.nextEpisodePlayBtnText}>
+                                        {autoNextCountdown !== null ? `Play Now (${autoNextCountdown}s)` : 'Play Now'}
+                                    </Text>
+                                </>
+                            )}
+                        </TouchableOpacity>
+
+                        {/* Countdown progress indicator */}
+                        {autoNextCountdown !== null && (
+                            <View style={styles.nextEpisodeProgressTrack}>
+                                <View
+                                    style={[
+                                        styles.nextEpisodeProgressFill,
+                                        {
+                                            width: `${Math.min(100, Math.max(0, ((AUTO_NEXT_SECONDS - autoNextCountdown) / AUTO_NEXT_SECONDS) * 100))}%`,
+                                            backgroundColor: accentColor,
+                                        }
+                                    ]}
+                                />
+                            </View>
                         )}
-                    </TouchableOpacity>
+                    </View>
                 )}
 
                 {/* ── Persistent "Loading next episode" banner ────────────────
@@ -5366,24 +5509,6 @@ export default function PlayerScreen() {
                             Loading next episode…
                         </Text>
                     </Animated.View>
-                )}
-
-                {/* Auto-next countdown banner — shown while the finished
-                    episode's countdown runs. Cancel keeps the user on screen. */}
-                {autoNextCountdown !== null && !isLocked && !isResolvingNextEp && (
-                    <View style={[styles.autoNextBanner, { bottom: isControlsVisible ? 150 : 44 }]}>
-                        <Ionicons name="play-skip-forward-circle" size={17} color="#fff" />
-                        <Text style={styles.autoNextBannerText}>
-                            Next episode in {autoNextCountdown}s
-                        </Text>
-                        <TouchableOpacity
-                            style={styles.autoNextCancelBtn}
-                            activeOpacity={0.8}
-                            onPress={cancelAutoNext}
-                        >
-                            <Text style={styles.autoNextCancelText}>Cancel</Text>
-                        </TouchableOpacity>
-                    </View>
                 )}
 
                 {/* Error card */}
@@ -5697,7 +5822,7 @@ export default function PlayerScreen() {
                         </Text>
                         <ScrollView style={{ maxHeight: 260, marginTop: 4 }} keyboardShouldPersistTaps="handled">
                             {availableQualityOptions.map((opt) => {
-                                const isActive = opt.isActive || (opt.quality.toLowerCase() === activeQualityLabel.toLowerCase());
+                                const isActive = Boolean(opt.isActive);
                                 return (
                                     <TouchableOpacity
                                         key={opt.key || opt.quality}
@@ -6466,35 +6591,19 @@ const styles = StyleSheet.create({
     },
     centerControls: { position: 'absolute', top: '44%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
     centerBtnPrimary: {
-        width: 76,
-        height: 76,
-        borderRadius: 38,
+        width: 72,
+        height: 72,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(20, 22, 34, 0.70)',
-        borderWidth: 2,
-        borderColor: 'rgba(255, 255, 255, 0.35)',
-        elevation: 8,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.45,
-        shadowRadius: 14,
+        backgroundColor: 'transparent',
     },
     centerBtnSecondary: {
         width: 54,
         height: 54,
-        borderRadius: 27,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'rgba(255, 255, 255, 0.10)',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.18)',
+        backgroundColor: 'transparent',
         marginHorizontal: 36,
-        elevation: 4,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.3,
-        shadowRadius: 6,
     },
     bottomDock: {
         position: 'absolute',
@@ -6570,26 +6679,40 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 6.5,
         paddingVertical: 7,
-        paddingHorizontal: 13,
+        paddingHorizontal: 12.5,
         borderRadius: 999,
-        backgroundColor: 'rgba(255, 255, 255, 0.10)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
+        backgroundColor: 'rgba(18, 22, 36, 0.65)',
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
     },
     menuButtonActive: {
         backgroundColor: 'rgba(139, 92, 246, 0.22)',
-        borderColor: 'rgba(139, 92, 246, 0.55)',
+        borderColor: 'rgba(139, 92, 246, 0.65)',
+        shadowColor: '#8B5CF6',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.35,
+        shadowRadius: 5,
+        elevation: 3,
     },
     menuButtonMuted: {
-        backgroundColor: 'rgba(239, 68, 68, 0.18)',
-        borderColor: 'rgba(239, 68, 68, 0.45)',
+        backgroundColor: 'rgba(239, 68, 68, 0.20)',
+        borderColor: 'rgba(239, 68, 68, 0.55)',
+        shadowColor: '#ef4444',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.35,
+        shadowRadius: 5,
+        elevation: 3,
     },
     menuButtonText: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 12.5, fontWeight: '600', letterSpacing: 0.2 },
     activeDotIndicator: {
-        width: 5,
-        height: 5,
-        borderRadius: 2.5,
-        marginLeft: 2,
+        width: 5.5,
+        height: 5.5,
+        borderRadius: 3,
+        marginLeft: 3,
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: 0.8,
+        shadowRadius: 3,
+        elevation: 2,
     },
 
     moreOptionsCard: {
@@ -6976,30 +7099,108 @@ const styles = StyleSheet.create({
     fileSizeTextActive: { color: '#A78BFA' },
     modalDescription: { color: '#9DB6CC', fontSize: 13, lineHeight: 18, marginBottom: 12 },
     noTracksText: { color: '#9DB6CC', fontSize: 13, textAlign: 'center', marginVertical: 24, fontWeight: '500' },
-    nextEpisodeOverlayBtn: {
+    nextEpisodeCard: {
         position: 'absolute',
-        bottom: 90,
-        right: 32,
+        right: 20,
+        width: 290,
+        maxWidth: '82%',
+        backgroundColor: 'rgba(14, 18, 30, 0.94)',
+        borderRadius: 16,
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        padding: 12,
+        elevation: 12,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.55,
+        shadowRadius: 14,
+        zIndex: 100,
+    },
+    nextEpisodeCardHeader: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
-        backgroundColor: 'rgba(167, 139, 250, 0.95)', // Theme violet
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.2)',
-        elevation: 6,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 3 },
-        shadowOpacity: 0.35,
-        shadowRadius: 5,
-        zIndex: 50,
+        justifyContent: 'space-between',
+        marginBottom: 8,
     },
-    nextEpisodeOverlayText: {
-        color: '#fff',
-        fontSize: 14,
+    nextEpisodeTagRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+    },
+    nextEpisodeTagText: {
+        fontSize: 11,
+        fontWeight: '800',
+        letterSpacing: 0.8,
+        textTransform: 'uppercase',
+    },
+    nextEpisodeCloseBtn: {
+        padding: 2,
+    },
+    nextEpisodeBodyRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        marginBottom: 10,
+    },
+    nextEpisodeThumbnail: {
+        width: 68,
+        height: 42,
+        borderRadius: 6,
+        backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    },
+    nextEpisodeThumbPlaceholder: {
+        width: 68,
+        height: 42,
+        borderRadius: 6,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    nextEpisodeInfoCol: {
+        flex: 1,
+        justifyContent: 'center',
+    },
+    nextEpisodeTitleText: {
+        color: '#FFFFFF',
+        fontSize: 13,
         fontWeight: '700',
+        letterSpacing: 0.2,
+    },
+    nextEpisodeStatusText: {
+        color: 'rgba(255, 255, 255, 0.65)',
+        fontSize: 11.5,
+        marginTop: 2,
+        fontWeight: '500',
+    },
+    nextEpisodePlayBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingVertical: 7.5,
+        paddingHorizontal: 12,
+        borderRadius: 8,
+        elevation: 4,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.4,
+        shadowRadius: 6,
+    },
+    nextEpisodePlayBtnText: {
+        color: '#FFFFFF',
+        fontSize: 12.5,
+        fontWeight: '700',
+        letterSpacing: 0.3,
+    },
+    nextEpisodeProgressTrack: {
+        height: 3,
+        backgroundColor: 'rgba(255, 255, 255, 0.12)',
+        borderRadius: 1.5,
+        marginTop: 8,
+        overflow: 'hidden',
+    },
+    nextEpisodeProgressFill: {
+        height: '100%',
+        borderRadius: 1.5,
     },
     // Persistent loading banner shown while playTargetEpisode() is running
     resolvingNextEpBanner: {

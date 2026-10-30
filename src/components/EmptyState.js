@@ -1,6 +1,15 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
+
+const withAlpha = (color, alpha) => {
+  if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) {
+    const hex = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, '0');
+    return `${color}${hex}`;
+  }
+  return color;
+};
 
 /**
  * EmptyState
@@ -21,9 +30,15 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
 
   return (
     <View style={styles.wrap}>
-      <View style={[styles.iconWrap, { backgroundColor: chipBg }]}>
-        <View style={[styles.iconGlow, { backgroundColor: primary }]} pointerEvents="none" />
-        <Ionicons name={icon} size={34} color={muted} />
+      <View style={[styles.iconWrap, { backgroundColor: chipBg, borderColor: withAlpha(primary, 0.28) }]}>
+        <LinearGradient
+          colors={[withAlpha(primary, 0.34), withAlpha(primary, 0.04)]}
+          start={{ x: 0.15, y: 0 }}
+          end={{ x: 0.85, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+        <Ionicons name={icon} size={34} color={primary} />
       </View>
       {title ? <Text style={[styles.title, { color: text }]}>{title}</Text> : null}
       {subtitle ? (
@@ -31,7 +46,10 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
       ) : null}
       {action?.label ? (
         <Text
-          style={[styles.actionBtn, { color: primary, borderColor: `${primary}55` }]}
+          style={[
+            styles.actionBtn,
+            { color: primary, borderColor: `${primary}55`, backgroundColor: withAlpha(primary, 0.12) },
+          ]}
           onPress={action.onPress}
         >
           {action.label}
@@ -57,17 +75,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 16,
     overflow: 'hidden',
-  },
-  iconGlow: {
-    position: 'absolute',
-    top: -34,
-    alignSelf: 'center',
-    width: 120,
-    height: 60,
-    borderRadius: 60,
-    opacity: 0.14,
+    borderWidth: 1,
   },
   title: {
+    fontFamily: 'Inter-Bold',
     fontSize: 18,
     fontWeight: '800',
     letterSpacing: -0.2,

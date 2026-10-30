@@ -11,7 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp, useDownloadData } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatBytes } from '../utils/formatters';
 import { darkTheme, lightTheme, timeAgo } from '../styles/theme';
@@ -19,7 +19,8 @@ import { useNavigation } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 
 export default function CompletedScreen() {
-  const { downloads, clearCompleted, cancelDownload, saveFileToMediaLibrary, settings } = useDownloads();
+  const { downloads } = useDownloadData();
+  const { clearCompleted, cancelDownload, saveFileToMediaLibrary, settings } = useDownloadApp();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();

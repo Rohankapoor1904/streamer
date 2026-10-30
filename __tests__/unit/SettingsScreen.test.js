@@ -39,6 +39,12 @@ const mockUpdateSettings = jest.fn((updates) => {
 const mockClearCompleted = jest.fn();
 
 jest.mock('../../src/context/DownloadContext', () => ({
+  useDownloadApp: () => ({
+    settings: mockSettings,
+    updateSettings: mockUpdateSettings,
+    clearCompleted: mockClearCompleted,
+  }),
+  useDownloadData: () => ({ downloads: [] }),
   useDownloads: () => ({
     settings: mockSettings,
     updateSettings: mockUpdateSettings,

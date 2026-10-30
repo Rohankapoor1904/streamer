@@ -1,12 +1,13 @@
 import React, { useState, useCallback } from 'react';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useDownloads } from '../context/DownloadContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import ErrorLogsModal from '../components/ErrorLogsModal';
+import AmbientGlow from '../components/AmbientGlow';
 import { clearContinueList } from '../utils/continueWatching';
 import * as FileSystem from 'expo-file-system/legacy';
 import Constants from 'expo-constants';
@@ -64,7 +65,7 @@ const getDirectorySizeRecursive = async (dirUri) => {
 };
 
 export default function SettingsScreen() {
-  const { settings, updateSettings, clearCompleted } = useDownloads();
+  const { settings, updateSettings, clearCompleted } = useDownloadApp();
   const safeSettings = settings || {};
   const { theme, themeMode, setThemeMode, accentColor, setAccentColor, accents } = useTheme();
   const navigation = useNavigation();
@@ -304,6 +305,7 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <AmbientGlow color={theme.colors.primary} />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={{ flex: 1 }}
@@ -688,14 +690,14 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { padding: 20, paddingBottom: 100 },
-  pageTitle: { fontSize: 32, fontWeight: '800', letterSpacing: -0.8, marginBottom: 16 },
+  pageTitle: { fontFamily: 'Inter-ExtraBold', fontSize: 32, fontWeight: '800', letterSpacing: -0.8, marginBottom: 16 },
   sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, marginTop: 14 },
   sectionIcon: {
     width: 26, height: 26, borderRadius: 8,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1,
   },
-  sectionTitle: { fontSize: 15, fontWeight: '800', letterSpacing: 0.2 },
+  sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 15, fontWeight: '800', letterSpacing: 0.2 },
   card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14, overflow: 'hidden' },
   statusDot: {
     width: 10, height: 10, borderRadius: 5,

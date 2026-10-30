@@ -61,17 +61,17 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
     });
 
     describe('Issue 2: Audio & Video Frame Synchronization during Initial Loading', () => {
-        test('isFirstFrameRendered state is destructured and managed', () => {
-            expect(playerScreenSrc).toContain('const [isFirstFrameRendered, setIsFirstFrameRendered] = useState(false);');
+        test('isFirstFrameRendered is tracked via ref without write-only state', () => {
+            expect(playerScreenSrc).toContain('const isFirstFrameRenderedRef = useRef(false);');
+            expect(playerScreenSrc).not.toContain('setIsFirstFrameRendered');
         });
 
         test('VLC muted prop reliably handles mute state without permanent silencing from async load state', () => {
             expect(playerScreenSrc).toContain('muted={muted || isMutedSeeking || volume <= 0.001}');
         });
 
-        test('onVlcPlaying sets isFirstFrameRendered to true', () => {
+        test('onVlcPlaying sets isFirstFrameRendered ref to true', () => {
             expect(playerScreenSrc).toContain('isFirstFrameRenderedRef.current = true;');
-            expect(playerScreenSrc).toContain('setIsFirstFrameRendered(true);');
         });
     });
 
