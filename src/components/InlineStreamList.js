@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, Vibration, View } from 'react-native';
 import { isGatewayReady, waitForGatewayReady, markGatewayReady, startGatewayHealthPolling } from '../utils/GatewayReady';
 import AnimatedCard from './AnimatedCard';
@@ -108,12 +108,31 @@ const extractStreamSpecs = (title) => {
   return specs;
 };
 
-const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
+const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
   const isCachedDebrid = !!(stream.isCached && isDirectHttp);
   const specs = extractStreamSpecs(stream.title || stream.name || '');
+
+  // Strip redundant provider name prefix when scoped inside that provider's tab
+  const cleanDisplayName = useMemo(() => {
+    const raw = stream.name || stream.addonName || 'Stream';
+    const providerName = stream.addonName || stream.providerName || '';
+    if (selectedTab && selectedTab !== 'All' && selectedTab !== 'all' && providerName) {
+      const isMatchingTab =
+        providerName.toLowerCase() === selectedTab.toLowerCase() ||
+        (stream.addonId && stream.addonId.toLowerCase().includes(selectedTab.toLowerCase()));
+      if (isMatchingTab) {
+        const prefixRegex = new RegExp(`^${providerName}\\s*[•·\\-|]\\s*`, 'i');
+        if (prefixRegex.test(raw)) {
+          const stripped = raw.replace(prefixRegex, '').trim();
+          if (stripped.length > 0) return stripped;
+        }
+      }
+    }
+    return raw;
+  }, [stream.name, stream.addonName, stream.providerName, stream.addonId, selectedTab]);
 
   const cardBorder = isCachedDebrid
     ? 'rgba(163, 196, 168, 0.45)'   // sage border for cached debrid
@@ -157,11 +176,14 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
       onLongPress={handleLongPress}
       delayLongPress={2000}
     >
+      {/* Uncluttered Header: only play icon, title (full flex: 1), and primary quality badge on right */}
       <View style={localStyles.streamHeader}>
         <View style={[localStyles.playIconContainer, { backgroundColor: playIconBg }]}>
           <Ionicons name={stream.isTorrent ? 'magnet-outline' : 'play'} size={12} color="#fff" />
         </View>
-        <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>{stream.name || stream.addonName}</Text>
+        <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
+          {cleanDisplayName}
+        </Text>
         {stream.quality && stream.quality !== 'Unknown' && (
           <View style={[
             localStyles.qualityBadge,
@@ -184,11 +206,19 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
             </Text>
           </View>
         )}
+      </View>
+
+      <Text style={[localStyles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>{stream.title}</Text>
+
+      {/* Stream Footer with badges & metadata wrapped gracefully */}
+      <View style={[localStyles.streamFooter, { flexWrap: 'wrap', gap: 6 }]}>
+        {/* Debrid provider tag (RD / AD / PM …) */}
         {stream.debridTag && (
           <View style={[localStyles.streamPill, { backgroundColor: 'rgba(163,196,168,0.18)', borderColor: 'rgba(163,196,168,0.45)', borderWidth: 1 }]}>
             <Text style={[localStyles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>{stream.debridTag}</Text>
           </View>
         )}
+        {/* Cached badge — guaranteed instant playback */}
         {isCachedDebrid && (
           <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.22)', borderColor: '#10B981', borderWidth: 1.2 }]}>
             <Ionicons name="flash" size={10} color="#10B981" />
@@ -211,11 +241,11 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
             <Text style={[localStyles.streamPillText, { color: '#8EAEC6' }]}>Torrent</Text>
           </View>
         )}
-      </View>
-
-      <Text style={[localStyles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>{stream.title}</Text>
-
-      <View style={localStyles.streamFooter}>
+        {stream.isProvider && (
+          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(142,174,198,0.15)', borderColor: 'rgba(142,174,198,0.35)', borderWidth: 1 }]}>
+            <Text style={[localStyles.streamPillText, { color: '#8EAEC6' }]}>Site Stream</Text>
+          </View>
+        )}
         {stream.size ? (
           <View style={[localStyles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
             <Ionicons name="save-outline" size={11} color="#10B981" />
@@ -340,7 +370,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
         }]}>
           <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#A78BFA"} />
           <Text style={[localStyles.streamPillText, { color: isAddon ? "#3B82F6" : "#A78BFA", fontWeight: '800' }]}>
-            {isLoading ? 'Loading...' : 'Tap to load'}
+            {isLoading ? 'Loading...' : 'Load'}
           </Text>
         </View>
       </View>
@@ -452,6 +482,14 @@ const InlineStreamList = ({
           id: meta?.id || meta?.imdb_id,
           mediaType: meta?.type || 'movie',
           availableStreams: streams,
+          stream: stream,
+          selectedStream: stream,
+          targetProvider: stream.addonId?.replace('provider.', '') || stream.providerValue || null,
+          targetProviderName: stream.addonName || stream.providerName || null,
+          targetAddonId: stream.addonId || null,
+          targetAddonName: stream.addonName || null,
+          targetPostLink: stream.postLink || null,
+          targetPostTitle: stream.postTitle || null,
           meta: meta,
         });
       } else if (stream.url) {
@@ -467,6 +505,14 @@ const InlineStreamList = ({
           mediaType: meta?.type || 'movie',
           headers: stream.headers || null,
           availableStreams: streams,
+          stream: stream,
+          selectedStream: stream,
+          targetProvider: stream.addonId?.replace('provider.', '') || stream.providerValue || null,
+          targetProviderName: stream.addonName || stream.providerName || null,
+          targetAddonId: stream.addonId || null,
+          targetAddonName: stream.addonName || null,
+          targetPostLink: stream.postLink || null,
+          targetPostTitle: stream.postTitle || null,
           meta: meta,
         });
       } else {
@@ -708,6 +754,7 @@ const InlineStreamList = ({
             stream={stream}
             index={idx}
             theme={theme}
+            selectedTab={activeAddonTab}
             onPlay={handlePlay}
             onLongPress={handleLongPress}
           />

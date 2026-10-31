@@ -46,6 +46,11 @@ export const isPrivateHostname = (hostname) => {
   }
 
   if (normalized.includes(':')) {
+    const mappedIpv4 = normalized.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mappedIpv4) {
+      const mappedParts = mappedIpv4[1].split('.').map(Number);
+      return isPrivateIpv4(mappedParts);
+    }
     return (
       normalized.startsWith('fc') ||
       normalized.startsWith('fd') ||

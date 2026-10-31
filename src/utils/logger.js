@@ -62,12 +62,43 @@ export const LogLevel = {
  * @param {Object} metadata - Additional metadata
  * @returns {Object} Log entry
  */
+const SENSITIVE_KEY_PATTERN = /(token|secret|password|cookie|credential|bearer|apikey|api_key|auth_token|access_token|private_key)/i;
+const SENSITIVE_URL_PATTERN = /([?&](?:api_key|token|auth|signature|sig|key|access_token)=)[^&]+/gi;
+const MAGNET_EXACT_PATTERN = /magnet:\?[^\s"']+/gi;
+
+export const redactSensitiveData = (val, depth = 0) => {
+  if (depth > 6 || val === null || val === undefined) return val;
+  if (typeof val === 'string') {
+    let str = val;
+    str = str.replace(SENSITIVE_URL_PATTERN, '$1[REDACTED]');
+    str = str.replace(MAGNET_EXACT_PATTERN, 'magnet:?[REDACTED]');
+    return str;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => redactSensitiveData(item, depth + 1));
+  }
+  if (typeof val === 'object') {
+    const cleaned = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (SENSITIVE_KEY_PATTERN.test(k) && typeof v === 'string' && v.length > 4) {
+        cleaned[k] = '[REDACTED]';
+      } else {
+        cleaned[k] = redactSensitiveData(v, depth + 1);
+      }
+    }
+    return cleaned;
+  }
+  return val;
+};
+
 const createLogEntry = (level, message, metadata = {}) => {
+  const cleanMsg = typeof message === 'string' ? redactSensitiveData(message) : message;
+  const cleanMeta = redactSensitiveData(metadata);
   return {
     timestamp: new Date().toISOString(),
     level,
-    message,
-    metadata,
+    message: cleanMsg,
+    metadata: cleanMeta,
   };
 };
 

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Streamer",
     "slug": "react-native-adm-clone",
-    "version": "1.2.59",
+    "version": "1.2.71",
     "orientation": "default",
     "scheme": "admclone",
     "updates": {
@@ -76,7 +76,7 @@
           ]
         }
       ],
-      "versionCode": 1257
+      "versionCode": 1271
     },
     "web": {
       "favicon": "./assets/favicon.png"

@@ -6,6 +6,7 @@ import {
   saveContinuePosition,
   removeContinueItem,
   clearContinueList,
+  markWatched,
 } from '../../src/utils/continueWatching';
 
 describe('ContinueWatching Service Unit Tests', () => {
@@ -309,6 +310,23 @@ describe('ContinueWatching Service Unit Tests', () => {
       expect(list[0].id).toBe('tt1375666');
 
       await clearContinueList();
+      list = await getContinueList();
+      expect(list.length).toBe(0);
+    });
+
+    it('marks item watched by removing it from the active continue watching list', async () => {
+      await saveContinuePosition({
+        id: 'tt1375666',
+        url: 'http://stream.example.com/movie.mp4',
+        title: 'Inception',
+        position: 1000,
+        duration: 8000,
+      });
+
+      let list = await getContinueList();
+      expect(list.length).toBe(1);
+
+      await markWatched('tt1375666');
       list = await getContinueList();
       expect(list.length).toBe(0);
     });

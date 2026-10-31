@@ -1,3 +1,4 @@
+import { TMDB_API_KEY } from '../config/tmdb';
 /**
  * Stremio Cinemeta API Wrapper
  * Provides movie and series metadata, catalogs, and search results.
@@ -255,7 +256,7 @@ export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
     try {
       const endpoint = type === 'series' ? 'tv/on_the_air' : 'movie/now_playing';
       const tmdbRes = await fetchWithTimeout(
-        `https://api.tmdb.org/3/${endpoint}?api_key=4ef0d7355d9ffb5151e987764708ce96&page=1`,
+        `https://api.tmdb.org/3/${endpoint}?api_key=${TMDB_API_KEY}&page=1`,
         7000
       );
       const tmdbData = await tmdbRes.json();
@@ -311,7 +312,7 @@ export const searchMetas = async (type = 'movie', query) => {
   const result = await swrFetch(key, async () => {
     const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
     const tmdbPromise = fetchWithTimeout(
-      `https://api.tmdb.org/3/search/${tmdbEndpoint}?api_key=4ef0d7355d9ffb5151e987764708ce96&query=${encodeURIComponent(trimmed)}`,
+      `https://api.tmdb.org/3/search/${tmdbEndpoint}?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(trimmed)}`,
       7000
     )
       .then(res => (res.ok ? res.json() : null))
@@ -324,7 +325,7 @@ export const searchMetas = async (type = 'movie', query) => {
           topSlice.map(async item => {
             try {
               const extRes = await fetchWithTimeout(
-                `https://api.tmdb.org/3/${tmdbEndpoint}/${item.id}/external_ids?api_key=4ef0d7355d9ffb5151e987764708ce96`,
+                `https://api.tmdb.org/3/${tmdbEndpoint}/${item.id}/external_ids?api_key=${TMDB_API_KEY}`,
                 4000
               );
               if (extRes.ok) {
@@ -426,7 +427,7 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
         try {
           const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
           const tmdbRes = await fetchWithTimeout(
-            `https://api.tmdb.org/3/${tmdbEndpoint}/${tmdbNumericId}?api_key=4ef0d7355d9ffb5151e987764708ce96&append_to_response=external_ids,credits`,
+            `https://api.tmdb.org/3/${tmdbEndpoint}/${tmdbNumericId}?api_key=${TMDB_API_KEY}&append_to_response=external_ids,credits`,
             8000
           );
           if (tmdbRes.ok) {
@@ -521,7 +522,8 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
           v.overview.trim() === '' || 
           v.overview.includes('No description available') ||
           v.title === 'TBA' ||
-          v.name === 'TBA'
+          v.name === 'TBA' ||
+          !v.thumbnail
         );
 
         if ((needsMainFallback || needsEpisodeFallback) && lookupId.startsWith('tt')) {

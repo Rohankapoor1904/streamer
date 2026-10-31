@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { NativeModules, Platform } from 'react-native';
+import { NativeModules } from 'react-native';
 import { COMMON_HEADERS } from '../../utils/wafResolver';
 import {
   buildRequestCookieHeader,

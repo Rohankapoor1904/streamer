@@ -15,12 +15,14 @@ import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,6 +45,24 @@ import java.util.concurrent.TimeUnit
  *  - Reused thread pool executor avoiding unbounded thread creation.
  */
 class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+
+    private fun assertPublicHost(url: HttpUrl) {
+        val host = url.host
+        val addresses = InetAddress.getAllByName(host)
+        if (addresses.isEmpty()) throw IOException("Provider host could not be resolved")
+        for (address in addresses) {
+            if (
+                address.isAnyLocalAddress ||
+                address.isLoopbackAddress ||
+                address.isLinkLocalAddress ||
+                address.isSiteLocalAddress ||
+                address.isMulticastAddress ||
+                address.hostAddress == "169.254.169.254"
+            ) {
+                throw IOException("Provider request target is not allowed")
+            }
+        }
+    }
 
     private class FetchTask {
         val cancelled = AtomicBoolean(false)
@@ -101,7 +121,10 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
                     .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .build()
 
-                val requestBuilder = Request.Builder().url(url)
+                val parsedUrl = url.toHttpUrlOrNull()
+                    ?: throw IOException("Provider URL is not valid")
+                assertPublicHost(parsedUrl)
+                val requestBuilder = Request.Builder().url(parsedUrl)
 
                 // Headers
                 if (options.hasKey("headers")) {

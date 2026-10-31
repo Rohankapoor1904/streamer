@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const continueWatching = require('../../src/utils/continueWatching');
 
 describe('Player Loading, Intro Skip, and Continue Watching Fixes (v1.2.52)', () => {
     const playerScreenSrc = fs.readFileSync(

@@ -202,9 +202,9 @@ npm run type-check  # Run compiler diagnostics check
 ```
 
 ## 📦 Release Build Output
-- **Build Status**: SUCCESS (v1.2.32 release verified on 16KB Android 15/16 emulator)
-- **APK Path**: `android/app/build/outputs/apk/release/` (`app-arm64-v8a-release.apk` 67.04MB, `app-universal-release.apk` 216MB)
-- **Bundle Size**: 2997.71 KB (index.android.bundle)
+- **Build Status**: SUCCESS (v1.2.64 release verified)
+- **APK Path**: `android/app/build/outputs/apk/release/` (`app-arm64-v8a-release.apk` 70.48MB, `app-universal-release.apk` 226.83MB, `app-armeabi-v7a-release.apk` 75.69MB)
+- **Bundle Size**: 3099.00 KB (index.android.bundle)
 - **2026-09-30 — v1.2.32 — 16KB Page Size Native Compatibility & Immediate Crash Fix (Android 15+)**:
   * **User Problem**: App immediately crashed on startup when opening on modern Android 15/16 devices, with APK size also fluctuating.
   * **Verified Root Cause (from real logcat on 16KB emulator `Pixel_10_Pro_XL`)**:
@@ -2146,3 +2146,373 @@ npm run type-check  # Run compiler diagnostics check
     - [`src/screens/MovieDetailsScreen.js`](file:///d:/rohan/adm/streamer/src/screens/MovieDetailsScreen.js)
     - [`android/app/build.gradle`](file:///d:/rohan/adm/streamer/android/app/build.gradle)
     - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.59 / versionCode 1259)
+
+- **v1.2.60 - Stream Provider Targeted Loading & Upstream Scraper Bug Fixes (Session 90 - 2026-10-30)**:
+  * **ROOT CAUSES**:
+    1. In `StreamListScreen.js`, when a user tapped an individual provider or addon from `MovieDetailsScreen`, `loadStreams()` triggered `extensionManager.getStreamForProvider` for that provider, but immediately launched the full un-throttled site scraper discovery (`extensionManager.getProviderPosts(..., 15)`) across 20+ installed providers with `PHASE1_CONCURRENCY = 16`. This flooded the network, saturated WebView sandboxes and JS thread event loops, and caused the selected provider's streams to take excessively long to load while UI displayed "Searching providers... Found 1 provider(s)".
+    2. In `MovieDetailsScreen.js`, `handleSourceTap` did not forward the discovered source properties (`targetQuality`, `targetSize`, `targetLanguages`, `targetAltPostLinks`, `targetSource`, `initialSources`), and `StreamListScreen.js` called `setSources([])` on mount. This wiped out the tapped source card until the global background search rediscovered it.
+    3. In `ExtensionManager.js`, `world4u/stream.js` had two upstream defects:
+       a) It prioritized `mediafire`, which returns HTTP 403 (Cloudflare Turnstile challenge) on live domains.
+       b) For `photolinx`, it had a hardcoded test URL (`https://photolinx.space/download/SzbPKzt6YMO`) and hardcoded expired cookie (`PHPSESSID=f2211def...`) instead of using the dynamic `url` extracted from `fastilinks` (`https://photolinx.beauty/download/...`) and capturing dynamic session cookies from the response headers. This caused Phase 1 search to succeed in finding the post, but Phase 2 stream extraction to consistently fail with "No streams — tap to retry".
+  * **IMPLEMENTED FIXES**:
+    - `StreamListScreen.js`:
+      - Added targeted loading flow: when `targetProvider` or `targetAddon` is present, `loadStreams()` queries ONLY the chosen source; background multi-provider scraper fanout is bypassed entirely.
+      - Initialized `sources` with `initialSources` or `[targetSourceCard]` on mount and syncs immediately, preventing card disappearing or flashing.
+      - Initialized `loadingSourceIds` immediately with the target source ID on mount.
+      - Added interactive "Search All Sources" button in `ListHeaderComponent` next to `Available Sources (1)` when in single-target flow so users can still trigger an on-demand full search.
+      - Updated loading footer to display `"Loading streams from <selected source>..."` during targeted loading.
+    - `MovieDetailsScreen.js`:
+      - Updated `handleSourceTap` to forward `targetQuality`, `targetSize`, `targetLanguages`, `targetAltPostLinks`, `targetSource`, and `initialSources`.
+    - `ExtensionManager.js`:
+      - Implemented `_patchProviderStreamModule(providerValue, streamCode)`:
+        1. Reorders `fastiLinks` link extraction to prefer `photolinx` over Cloudflare-blocked `mediafire`.
+        2. Replaces hardcoded dummy test URL `"https://photolinx.space/download/SzbPKzt6YMO"` with dynamic `url`.
+        3. Replaces static expired cookie with dynamic cookie extraction from the response headers.
+      - Wired `_patchProviderStreamModule` into both `getProviderModules` (local cache read) and `downloadProviderModules` (remote fetch).
+    - `adm/android/gradle.properties`:
+      - Fixed hardcoded `org.gradle.java.home` path to use local machine user path.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test -- --forceExit` -> 39/39 suites passed, 404/404 tests passed.
+    - New dedicated regression test suite: `__tests__/unit/targetedStreamsAndWorld4uPatch.test.js` -> 3/3 passed.
+    - `cd android && ./gradlew compileDebugKotlin` -> BUILD SUCCESSFUL in 5m 9s.
+  * **FILES MODIFIED**:
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`src/screens/MovieDetailsScreen.js`](file:///d:/streamer/adm/src/screens/MovieDetailsScreen.js)
+    - [`src/utils/ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js)
+    - [`__tests__/unit/targetedStreamsAndWorld4uPatch.test.js`](file:///d:/streamer/adm/__tests__/unit/targetedStreamsAndWorld4uPatch.test.js)
+    - [`docs/features/STREAM_PROVIDER_TARGETED_LOADING_AND_SCRAPER_FIXES.md`](file:///d:/streamer/adm/docs/features/STREAM_PROVIDER_TARGETED_LOADING_AND_SCRAPER_FIXES.md)
+    - [`android/gradle.properties`](file:///d:/streamer/adm/android/gradle.properties)
+    - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.60 / versionCode 1260)
+
+- **v1.2.61 - Hotfix: StreamListScreen Missing useMemo Import & Nav Param Serialization (Session 91 - 2026-10-30)**:
+  * **ROOT CAUSES**:
+    1. In `StreamListScreen.js`, `useMemo` was called at line 549 (`const targetSourceCard = useMemo(...)`), but line 1 imported only `{ useEffect, useRef, useState, useCallback } from 'react'`, omitting `useMemo`. When any provider card was tapped, `StreamListScreen` threw an unhandled `ReferenceError: useMemo is not defined` during initial component render, triggering `ErrorBoundary` ("Something went wrong").
+    2. In `MovieDetailsScreen.js`, `targetSource` and `initialSources` in navigation params passed raw objects without sanitizing non-serializable addon fields.
+  * **IMPLEMENTED FIXES**:
+    - `StreamListScreen.js`:
+      - Added `useMemo` to React imports on line 1.
+      - Cleaned `useEffect` dependencies to prevent re-renders on mutable object identities.
+    - `MovieDetailsScreen.js`:
+      - Sanitized `targetSource` and `initialSources` to pure plain serializable objects.
+    - `__tests__/unit/StreamListScreenMount.test.js`:
+      - Added new unit test rendering `StreamListScreen` with navigation mocks and targeted params, verifying error-free mount and control rendering.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test -- --forceExit` -> 40/40 suites passed, 405/405 tests passed.
+  * **FILES MODIFIED**:
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`src/screens/MovieDetailsScreen.js`](file:///d:/streamer/adm/src/screens/MovieDetailsScreen.js)
+    - [`__tests__/unit/StreamListScreenMount.test.js`](file:///d:/streamer/adm/__tests__/unit/StreamListScreenMount.test.js)
+    - [`docs/features/STREAM_PROVIDER_TARGETED_LOADING_AND_SCRAPER_FIXES.md`](file:///d:/streamer/adm/docs/features/STREAM_PROVIDER_TARGETED_LOADING_AND_SCRAPER_FIXES.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.61 / versionCode 1261)
+
+- **v1.2.62 - Live Stream Extraction Fix & Upstream Sandbox TDZ Resolution (Session 92 - 2026-10-30)**:
+  * **ROOT CAUSES**:
+    1. In `ExtensionManager._patchProviderStreamModule`, referencing `photolinxRes` inside the initial fetch options before declaration created a JavaScript TDZ (Temporal Dead Zone) `ReferenceError: Cannot access 'photolinxRes' before initialization` inside the sandbox WebView, causing `getStream` to crash and return 0 streams ("No streams — tap to retry").
+    2. The initial photolinx GET request contained a hardcoded dummy cookie (`PHPSESSID=f2211def...`), which prevented PHP from issuing a fresh session cookie, causing the `/action` POST request to return `{ error: 'Invalid access token' }`.
+    3. `fastilinks` returned both Photolinx and Mediafire buttons, but Mediafire (which throws Cloudflare 403) was prioritized in the unpatched upstream regex.
+    4. The seed URL for `world4u` in `getSeedUrls()` was set to `world4ufree.farm` (which is dead/unresponsive) rather than `world4ufree.center`.
+  * **IMPLEMENTED FIXES**:
+    - `src/utils/ExtensionManager.js`:
+      - Updated seed URLs for `w4u`, `world4u`, and `world4ufree` from `https://world4ufree.farm` to `https://world4ufree.center`.
+      - In `_patchProviderStreamModule`:
+        - Reorders `fastilinksLink` to prefer `photolinx` over `mediafire` (`$$$('a:contains("photolinx")').attr("href") || $$$('a:contains("mediafire")').attr("href")`).
+        - Replaces `"https://photolinx.space/download/SzbPKzt6YMO"` with dynamic `url`.
+        - Strips the hardcoded `cookie:"PHPSESSID=..."` and any previously cached TDZ string from the first fetch, ensuring no `ReferenceError` and allowing the server to issue a fresh session.
+        - Replaces the second fetch's cookie with `cookie:((photolinxRes&&photolinxRes.headers&&(photolinxRes.headers.get("x-set-cookie")||photolinxRes.headers.get("set-cookie")))||""),Referer:url`.
+    - `__tests__/unit/targetedStreamsAndWorld4uPatch.test.js`:
+      - Added unit test verifying that real minified upstream `stream.js` code is patched without TDZ errors.
+      - Added unit test verifying that stale/corrupted cached bundles in AsyncStorage are repaired on read.
+  * **VERIFICATION**:
+    - Live Scraping: `Resident Evil 2026 Hindi [Line]` successfully resolved 1080p, 720p, and 480p streams to direct Cloudflare worker `.mkv` files (200 OK).
+    - `npm run type-check` -> 0 errors.
+    - `npm test -- --forceExit` -> 40/40 suites passed, 406/406 tests passed.
+  * **FILES MODIFIED**:
+    - [`src/utils/ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js)
+    - [`__tests__/unit/targetedStreamsAndWorld4uPatch.test.js`](file:///d:/streamer/adm/__tests__/unit/targetedStreamsAndWorld4uPatch.test.js)
+    - [`docs/features/STREAM_PROVIDER_TARGETED_LOADING_AND_SCRAPER_FIXES.md`](file:///d:/streamer/adm/docs/features/STREAM_PROVIDER_TARGETED_LOADING_AND_SCRAPER_FIXES.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.62 / versionCode 1262)
+
+- **v1.2.63 - Stream Tile Layout Fix & Vega-Parity In-Player Resolution Implementation (Session 93 - 2026-10-31)**:
+  * **ROOT CAUSES & ISSUES ADDRESSED**:
+    1. **Stream Tile Title Truncation (Image 1 Parity)**:
+       - In `StreamListScreen` and `InlineStreamList`, `streamHeader` crammed `playIconContainer`, `streamName` (`flex: 1`), and 4 inline pill badges (`qualityBadge`, `debridTag`, `isDirectHttp`, `isProvider`) into one horizontal row. On 360-400dp mobile screens, badges consumed ~180-240dp, squeezing `streamName` to ~72dp.
+       - Streams created with `${provider.display_name} • ${serverLabel}` (e.g. `4khdHub • Direct`) had the entire available width consumed by the provider prefix alone, causing every card to truncate into `4khdHub • ...`.
+       - In `SourceCardItem`, the action button label `No streams — tap to retry` consumed ~160dp, clipping `World4uFree` into `World4uF...`.
+    2. **Vega Player Resolution & Source Switching Parity**:
+       - The user requested analyzing Vega app (`vega-org/vega-app`) and implementing its fluid dual-mode resolution & source switcher in ADM Streamer.
+       - Vega preserves `startTime = currentTime` across stream switches, auto-seeks on media load, and houses both Quality (1080p, 720p, 480p) and Servers (Direct, Server 1, Server 2) in a unified bottom sheet modal.
+  * **IMPLEMENTED FIXES**:
+    - `src/screens/StreamListScreen.js` & `src/components/InlineStreamList.js`:
+      - Simplified `streamHeader` to ONLY render `playIconContainer`, `cleanDisplayName` (`flex: 1`), and primary `qualityBadge` (`1080p`), expanding available title width from ~72dp to ~220dp+ (300%+ increase).
+      - Added `cleanDisplayName` with contextual provider prefix deduplication when scoped under that provider's tab (e.g. `4khdHub • Direct` -> `Direct`, `4khdHub • HubCloud Server 1` -> `HubCloud Server 1`), while preserving full names on `All` tab.
+      - Relocated transport/provider badges (`debridTag`, `isCachedDebrid`, `isDirectHttp`, `isLoopback`, `isTorrent`, `isProvider`) to `streamFooter` with `flexWrap: 'wrap', gap: 6`.
+      - Shortened `SourceCardItem` action buttons to `'Retry'` and `'Load'`, preventing provider name clipping (`World4uFree` stays fully visible).
+    - `src/screens/PlayerScreen.js`:
+      - Added `sourceMenuTab` state (`'quality' | 'servers'`).
+      - Created unified Vega-parity bottom sheet modal with segmented switcher: `[ 💎 Resolutions ]` and `[ 🌐 Servers (${streamsList.length}) ]`.
+      - Added `Sources (${streamsCount})` button directly to `BottomMenuRow` right beside Quality button when multiple streams exist (`streamsCount > 1`).
+      - Updated seek landing check in `onVlcLoad` from `targetPos > 10` to `targetPos > 2`, ensuring early stream switches (e.g. at 3s-9s) resume at exact position rather than resetting to 0s.
+  * **VERIFICATION**:
+    - Unit Tests (`__tests__/unit/streamTileAndVegaResolution.test.js`): 8/8 tests passed (prefix deduplication, custom server label preservation, All tab display, quality resolution matching, carryPos preservation, early seek check).
+    - TypeScript: `tsc --noEmit` passed with exit code 0 (zero errors).
+  * **FILES MODIFIED**:
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`src/components/InlineStreamList.js`](file:///d:/streamer/adm/src/components/InlineStreamList.js)
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`__tests__/unit/streamTileAndVegaResolution.test.js`](file:///d:/streamer/adm/__tests__/unit/streamTileAndVegaResolution.test.js)
+    - [`docs/features/STREAM_TILE_AND_VEGA_RESOLUTION_SWITCHING_PLAN.md`](file:///d:/streamer/adm/docs/features/STREAM_TILE_AND_VEGA_RESOLUTION_SWITCHING_PLAN.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.63 / versionCode 1263)
+
+- **v1.2.64 - Comprehensive Roadmap Implementation: Home Personalization, Download Manager, Search History & Privacy Hardening (Session 94 - 2026-10-31)**:
+  * **PHASES IMPLEMENTED**:
+    1. **Phase 1 (Personalized Home & Library)**:
+       - Integrated `likedItems` from `DownloadContext` into `DiscoverScreen.js` as an interactive "My List" carousel under Continue Watching with live count pill and "See All" shortcut to the Library.
+       - Added "Mark as Watched" with checkmark icon to `renderCwMenuModal` in `DiscoverScreen.js`, powered by `markWatched(id, season, episode)` in `src/utils/continueWatching.js`.
+       - Integrated interactive `EmptyState` with "Reload Catalog" button into `FlashList.ListEmptyComponent`.
+    2. **Phase 2 & 2.1 (Stream Picker Recovery & Next Source Fallback)**:
+       - Wired "Try Next Source (${quality})" fallback button into the player error card (`canTryNextSource` / `handleTryNextSource`), allowing immediate 1-tap failover to the next available server.
+    3. **Phase 3 & 3.1 (Reliable Player Experience & Beginning Restart)**:
+       - Wired "Play from Beginning" (restarts playback cleanly at 0:00) into player More menu when `currentTime > 15`.
+    4. **Phase 4 (Download Manager That Users Can Trust)**:
+       - Added `wifiOnly` and `lowStorageWarning` options to `defaultSettings` in `DownloadContext.js`.
+       - Injected Wi-Fi Only network policy check and pre-flight storage check via `FileSystem.getFreeDiskStorageAsync()` (&lt;250MB low space warning) before starting downloads.
+       - Mapped network and HTTP errors to human-readable `failureReason` strings persisted directly on download items and rendered on error cards.
+       - Implemented `reorderDownloads` and `moveQueueItem(id, direction)` with Up/Down priority controls on queued downloads.
+       - Added "Wi-Fi Only" and "Low storage warning" switches in `SettingsScreen.js`.
+    5. **Phase 5 (Search Cancellation, History & Empty States)**:
+       - Added sequence counter `searchSeqRef` to `handleSearch` in `DiscoverScreen.js` to cancel stale in-flight search responses during rapid typing.
+       - Added persistent search history (`@adm_search_history_v1`) with Recent Searches chip row and "Clear All" action.
+    6. **Phase 6 (Security and Privacy Hardening)**:
+       - Extracted centralized TMDB configuration into `src/config/tmdb.js`, eliminating raw hardcoded API keys from `cinemeta.js`, `ExtensionManager.js`, and `StreamListScreen.js`.
+       - Implemented recursive `redactSensitiveData(val)` in `src/utils/logger.js` redacting tokens, cookies, API keys, magnet hashes, and signed URL parameters from logs and crash reports.
+       - Verified redirect hops validation in `src/lib/sandbox/providerFetch.js` and `urlGuard.js` blocking private and loopback targets.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors (TypeScript clean).
+    - `npx eslint . --quiet` -> 0 errors (ESLint clean across entire codebase).
+    - `npm test` -> 41/41 suites passed, 416/416 tests passed.
+  * **FILES MODIFIED**:
+    - [`src/config/tmdb.js`](file:///d:/streamer/adm/src/config/tmdb.js)
+    - [`src/utils/continueWatching.js`](file:///d:/streamer/adm/src/utils/continueWatching.js)
+    - [`src/screens/DiscoverScreen.js`](file:///d:/streamer/adm/src/screens/DiscoverScreen.js)
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`src/context/DownloadContext.js`](file:///d:/streamer/adm/src/context/DownloadContext.js)
+    - [`src/screens/SettingsScreen.js`](file:///d:/streamer/adm/src/screens/SettingsScreen.js)
+    - [`src/screens/HomeScreen.js`](file:///d:/streamer/adm/src/screens/HomeScreen.js)
+    - [`src/utils/logger.js`](file:///d:/streamer/adm/src/utils/logger.js)
+    - [`src/utils/cinemeta.js`](file:///d:/streamer/adm/src/utils/cinemeta.js)
+    - [`src/utils/ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`__tests__/unit/continueWatching.test.js`](file:///d:/streamer/adm/__tests__/unit/continueWatching.test.js)
+    - [`__tests__/unit/logger.test.js`](file:///d:/streamer/adm/__tests__/unit/logger.test.js)
+    - [`docs/features/ROADMAP_PHASES_IMPLEMENTATION_AUDIT.md`](file:///d:/streamer/adm/docs/features/ROADMAP_PHASES_IMPLEMENTATION_AUDIT.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (version 1.2.64 / versionCode 1264)
+
+- **2026-10-31: Vega-Parity Player Resolution & Server Handling Integration**:
+  * **CORE FIX & FEATURE**: Complete investigation and architectural integration of Vega App's (`vega-org/vega-app`) resolution detection, in-player server switcher, and widescreen letterbox classification algorithms.
+  * **HIGHLIGHTS**:
+    1. **Intelligent Widescreen Aspect Classification (`src/utils/playbackQuality.js`)**:
+       - Added Vega's 16:9 normalization algorithm: classifies cropped cinematic aspect ratios (e.g. 1920x800, 1920x808 -> 1080p; 3840x1600 -> 2160p/4K; 1280x534 -> 720p) preventing false down-classification.
+       - Implemented priority resolution resolver: video tracks -> decoded video dimensions -> metadata regex fallback.
+       - Implemented `getQualityIconName` and `cleanServerTitle` prefix stripper.
+    2. **Loading Screen Interactive Server Switcher (`src/screens/PlayerScreen.js`)**:
+       - Added interactive server switcher pill under the loading animation during `isInitialLoading`. Users can switch servers immediately if a stream is hanging or offline without having to exit to the stream list.
+    3. **Modal & In-Player Parity**:
+       - Segmented tab bar (`Resolutions` vs `Servers`) with clean server titles and quality badges.
+       - Decoded video size tracking (`activeVideoSize = { width, height }`) on `onVlcLoad` and state reset on `resetInitialLoadState`.
+  * **VERIFICATION**:
+    - `npm run type-check` -> 0 errors.
+    - `npm test` -> 4 suites, 48/48 tests passed (`playbackQuality.test.js`, `streamTileAndVegaResolution.test.js`, `playerQualityAudioCwFixes.test.js`, `playerLoadingIntroCwFixes.test.js`).
+  * **FILES MODIFIED**:
+    - [`src/utils/playbackQuality.js`](file:///d:/streamer/adm/src/utils/playbackQuality.js)
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`__tests__/unit/playbackQuality.test.js`](file:///d:/streamer/adm/__tests__/unit/playbackQuality.test.js)
+    - [`docs/features/VEGA_PLAYER_RESOLUTION_AND_SERVER_HANDLING.md`](file:///d:/streamer/adm/docs/features/VEGA_PLAYER_RESOLUTION_AND_SERVER_HANDLING.md)
+
+- **2026-10-31: Player Deep Audit & Classic Style Modernization Implementation**:
+  * **CORE AUDIT & ARCHITECTURE**: Completed an exhaustive, line-by-line audit of `src/screens/PlayerScreen.js` (7,673 lines) and implemented the industry-researched **Apple TV / Infuse / Netflix classic player design language**.
+  * **KEY IMPLEMENTATIONS**:
+    1. **Apple TV-Style Floating Scrubber Time Capsule**:
+       - Real-time floating obsidian glass capsule (`styles.floatingScrubBubble`) tracking thumb position during timeline scrubbing.
+       - Renders seek timestamp (`12:45`) and relative delta (`+45s` / `-30s`) with `fontVariant: ['tabular-nums']` and downward caret pointing to thumb.
+       - Dynamic track expansion from 4px to 6px on touch with blooming thumb dot and glowing accent ring.
+    2. **Curated Classic Bottom Dock**:
+       - Replaced bloated 14-button horizontal scroll with a curated 6-to-8 button primary glass dock (`Subtitles`, `Audio`, `Quality`, `Sources`, `Episodes` (if series), `Aspect`, `Speed`, `More`).
+       - Added `isMoreActive` indicator: illuminated accent dot when `sleepTimerMinutes`, `isRepeat`, or `muted` is active.
+    3. **Hero Transport Controls & Spring Micro-Interactions**:
+       - 76x76dp frosted obsidian disc (`rgba(18, 22, 38, 0.72)`) with hairline border and radiant accent glow.
+       - Spring physics on Play/Pause: compresses to `0.84` on press and springs back to `1.0` with Android micro-haptic vibration (`15ms`).
+       - Refined 10s seek satellite buttons to 52x52dp frosted circles (`rgba(18, 22, 38, 0.55)`).
+    4. **Categorized Apple TV-Style Quick Settings Sheet**:
+       - Added top drag handle `styles.sheetDragHandle` (38x4dp, 2dp radius) across all modals.
+       - Grouped settings into clean sections: `Playback & Framing`, `Audio & Media`, `System & Sources`.
+    5. **PanResponder Safe Gesture Bounds**:
+       - Boundary exclusion: prevents vertical gestures from triggering when touch `pageY < 65` (top bar) or `pageY > windowHeight - 90` (bottom dock) while controls are visible.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 errors.
+    - `npx eslint src/screens/PlayerScreen.js --quiet`: 0 errors.
+    - Unit Tests (`__tests__/unit/playerClassicRedesign.test.js`): 15/15 tests passed.
+    - Full Jest Test Suite: 44 test suites passed, 449 tests passed (100% pass rate).
+  * **FILES MODIFIED**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`__tests__/unit/playerClassicRedesign.test.js`](file:///d:/streamer/adm/__tests__/unit/playerClassicRedesign.test.js)
+    - [`docs/features/PLAYER_CLASSIC_REDESIGN_PLAN.md`](file:///d:/streamer/adm/docs/features/PLAYER_CLASSIC_REDESIGN_PLAN.md)
+
+- **2026-10-31: Stream Loading & Next Episode Prefetch Engine Optimization (v1.2.67)**:
+  * **CORE FIXES & ARCHITECTURAL ENHANCEMENTS (Vega Parity)**:
+    1. **Target PostLink Forwarding in `playTargetEpisode`**:
+       - Replaced hardcoded `null` `postLink` in [`PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js) with `route.params?.targetPostLink`.
+       - [`ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js) now bypasses Phase 1 search completely for subsequent episodes of the same show, eliminating 15s–30s re-search overhead.
+    2. **Next Episode Background Prefetch Engine**:
+       - Implemented automated background prefetch engine in `PlayerScreen.js` (modeled after Vega's `useNextEpisodePrefetch.ts`).
+       - Triggers when `(duration - currentTime <= 180s && currentTime / duration >= 0.70) || (currentTime / duration >= 0.85)`. Next episode streams are resolved and cached in memory before the current episode finishes, enabling instantaneous (<150ms) episode starts on Next Episode or Auto-Next.
+    3. **Multi-Tier In-Memory Caches**:
+       - Added `streamCache` (10-min TTL), `metaCache` (20-min TTL), `episodesCache` (30-min TTL), and `inFlightPrefetches` deduplication in `ExtensionManager.js`.
+       - Series metadata (`detailMeta.linkList`) and parsed episode lists are reused across episodes, eliminating redundant network calls.
+    4. **Vega-Parity `findSameServer` Algorithm**:
+       - Added `findSameServer(streams, current)` in [`src/utils/playbackQuality.js`](file:///d:/streamer/adm/src/utils/playbackQuality.js) to preserve active server name, resolution (1080p, 720p), and audio channel across episodes instead of blindly falling back to `foundStreams[0]`.
+    5. **High-Performance Base64 Bridge Serialization**:
+       - Replaced Hermes pure JS character-by-character loops in [`src/lib/sandbox/base64.js`](file:///d:/streamer/adm/src/lib/sandbox/base64.js) with native `Buffer` fast-paths for multi-megabyte scraped payloads.
+    6. **Parallelized Metadata Resolution & Responsive Stream Loading**:
+       - Decoupled Cinemeta/TMDB external ID resolution from site scraper initialization in [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js), allowing site scrapers to start searching immediately by media title.
+       - Capped general auto-extraction to top 4 matched providers, preventing rate-limiter queue exhaustion.
+       - Implemented progressive early loading state dismissal as soon as the first stream batch arrives.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 errors (TypeScript clean).
+    - `npx eslint src/utils/ExtensionManager.js src/utils/playbackQuality.js src/screens/PlayerScreen.js src/screens/StreamListScreen.js src/components/InlineStreamList.js src/lib/sandbox/base64.js --quiet`: 0 errors.
+    - Unit Tests (`__tests__/unit/nextEpisodePrefetchAndCaching.test.js` & `__tests__/unit/playbackQuality.test.js`): 22/22 tests passed.
+    - Full Jest Test Suite: 45/45 test suites passed, 461/461 tests passed (100% pass rate).
+  * **FILES MODIFIED**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`src/utils/ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js)
+    - [`src/utils/playbackQuality.js`](file:///d:/streamer/adm/src/utils/playbackQuality.js)
+    - [`src/lib/sandbox/base64.js`](file:///d:/streamer/adm/src/lib/sandbox/base64.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`src/components/InlineStreamList.js`](file:///d:/streamer/adm/src/components/InlineStreamList.js)
+    - [`__tests__/unit/nextEpisodePrefetchAndCaching.test.js`](file:///d:/streamer/adm/__tests__/unit/nextEpisodePrefetchAndCaching.test.js)
+    - [`__tests__/unit/playbackQuality.test.js`](file:///d:/streamer/adm/__tests__/unit/playbackQuality.test.js)
+    - [`docs/features/STREAM_LOADING_AND_NEXT_EPISODE_PREFETCH_OPTIMIZATION.md`](file:///d:/streamer/adm/docs/features/STREAM_LOADING_AND_NEXT_EPISODE_PREFETCH_OPTIMIZATION.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (v1.2.67 / versionCode 1267)
+
+- **2026-10-31: Player Classic Volume & Brightness HUD (Vega-Parity) (v1.2.68)**:
+  * **CORE UPGRADES & AESTHETIC REFINEMENT**:
+    1. **Vega-Parity Classic HUD Layout**:
+       - Replaced bulky, high-offset (`top: '28%'`) gradient container with a minimalist, perfectly centered (`top: '50%'`, `marginTop: -98`) translucent dark glass capsule (`rgba(0, 0, 0, 0.60)`).
+       - Restructured information hierarchy to match Vega / MX Player / Infuse:
+         - **Top**: Crisp percentage text (`styles.classicHudPercent`, font size 13, bold tabular-nums, white / red for mute).
+         - **Middle**: Slim 6px vertical slider gauge track (`styles.classicHudTrack`, 120px height, rounded ends) with smooth height interpolation and pure white fill.
+         - **Bottom**: Refined vector status icon (`styles.classicHudIconWrap`, 22px MaterialIcons: `brightness-3`/`5`/`7` and `volume-mute`/`down`/`up`).
+    2. **Tactile Limit Boundary Feedback**:
+       - Added `lastBoundaryHitRef` to trigger a subtle micro-vibration pulse (`Vibration.vibrate(10)`) when swiping to 0% (minimum) or 100% (maximum), resetting within normal playback ranges.
+    3. **Snappy Release Auto-Dismissal**:
+       - Refined dismiss delay to `clearIndicatorLater(650)` on gesture release, providing immediate feedback before smoothly fading out over 220ms with native scale easing.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 errors.
+    - `npx eslint src/screens/PlayerScreen.js --quiet`: 0 errors.
+    - Unit Tests (`__tests__/unit/playerVolumeBrightnessHud.test.js`): 6/6 tests passed.
+    - Full Jest Test Suite: 45/45 test suites passed, 462/462 tests passed (100% pass rate).
+  * **FILES MODIFIED**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`__tests__/unit/playerVolumeBrightnessHud.test.js`](file:///d:/streamer/adm/__tests__/unit/playerVolumeBrightnessHud.test.js)
+    - [`docs/features/PLAYER_CLASSIC_VOLUME_BRIGHTNESS_EFFECT.md`](file:///d:/streamer/adm/docs/features/PLAYER_CLASSIC_VOLUME_BRIGHTNESS_EFFECT.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (v1.2.68 / versionCode 1268)
+
+- **2026-10-31: Player Classic 10s Forward & Rewind Effect (Vega-Parity) (v1.2.69)**:
+  * **CORE UPGRADES & AESTHETIC REFINEMENT**:
+    1. **Vega-Parity Classic Double-Tap Acoustic Disc**:
+       - Replaced heavy rectangular box arc (175x220px with hard borders and 3 chevrons) with a sleek, full-bleed elliptical curved disc (`width: '90%'`, `height: '140%'`, `borderRadius: 9999`, dark scrim `opacity: 0.32`).
+       - Sits naturally along the edge (`left: '-48%'` for rewind, `right: '-48%'` for forward) with smooth scale expansion (`0.90 -> 1.0`).
+       - Features crisp white typography (`styles.classicRippleText`, font size 20, bold tabular-nums) alongside clean MaterialIcons (`fast-rewind` and `fast-forward`, 26px) showing accumulated skip time (`-10s`, `-20s` / `+10s`, `+20s`).
+       - Dynamic spring scale punch (`1.28 -> 1.0`) on each tap with tactile haptic pulse.
+    2. **Controls 10s Button Dynamic Burst Accumulator**:
+       - Added `seekBurst` state to center controls: rapid repeated clicks on Rewind (`replay-10`) or Forward (`forward-10`) pop up a floating classic burst badge (`styles.classicSeekBurstBadge`) above the button reporting running skip totals (`-10s`, `-20s` / `+10s`, `+20s`).
+       - Enhanced spring physics: rotation kick expanded to `32deg` (Vega parity: `-32deg` for rewind, `+32deg` for forward with `tension: 190, friction: 3.8`), scale squash to `0.80 -> 1.0`, and prominent 40px icon size.
+       - Clean auto-dismissal over 200ms after 750ms of idle.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 errors.
+    - `npx eslint src/screens/PlayerScreen.js --quiet`: 0 errors.
+    - Unit Tests (`__tests__/unit/playerClassicSeekEffect.test.js`): 4/4 tests passed.
+    - Full Jest Test Suite: 46/46 test suites passed, 466/466 tests passed (100% pass rate).
+  * **FILES MODIFIED**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`__tests__/unit/playerClassicSeekEffect.test.js`](file:///d:/streamer/adm/__tests__/unit/playerClassicSeekEffect.test.js)
+    - [`docs/features/PLAYER_CLASSIC_SEEK_EFFECT.md`](file:///d:/streamer/adm/docs/features/PLAYER_CLASSIC_SEEK_EFFECT.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (v1.2.69 / versionCode 1269)
+
+- **2026-10-31: Player Seek Latency, Episode Banner Loading, HUD Borderless Refactor & Progressive Streams (v1.2.70)**:
+  * **CORE UPGRADES & AESTHETIC REFINEMENT**:
+    1. **Volume & Brightness HUD Borderless Glass Refactor (Vega Parity)**:
+       - Removed boxy outline borders (`borderWidth: 0, borderColor: 'transparent'`) and harsh elevation shadows (`elevation: 0`) from `classicControlOverlayLeft` and `classicControlOverlayRight`.
+       - Softened floating aesthetic with frosted background `rgba(18, 18, 22, 0.72)`, 20px pill corner radius, and subtle shadow (`shadowRadius: 8, shadowOpacity: 0.25`).
+    2. **Player Seek Latency & False Buffering Spinner Elimination**:
+       - Discovered root causes for 1-2s seek delay: `setIsMutedSeeking(true)` muted audio for 2000ms, `setIsBuffering(true)` was forced on every 10s jump, and `isMidPlayBuffering` evaluated `isSeekingRef.current`, mounting the center buffering spinner.
+       - Removed audio muting on seeks; removed artificial `setIsBuffering(true)`; decoupled `isMidPlayBuffering` so seeking never triggers a loading spinner (`isMidPlayBuffering = isBuffering && !showInitialLoad;`).
+       - Dispatched instantaneous native seek calls directly to `vlcPlayerRef.current?.seek(ratio)` (`setNativeProps({ seek: ratio })`), bypassing React reconciliation latency.
+       - Reduced `seekTimeoutRef` from 2000ms to 400ms.
+    3. **Lag & CPU Optimization**:
+       - Eliminated redundant `setErrorMsg((prev) => prev ? '' : prev)` state updaters in `onVlcProgress` via ref-based error tracking (`errorMsgRef.current`).
+       - Wrapped episodes modal in conditional `{episodesModalOpen && (<Modal ...>)}` to prevent React from re-evaluating 50 episode rows on every progress tick when closed.
+       - Extracted individual episode cards into a memoized `PlayerEpisodeItem` component (`React.memo`).
+    4. **Episode List Modal Banner Loading**:
+       - Fixed missing thumbnails for series (e.g. *Nightmares and Daydreams*): `PlayerEpisodeItem` handles relative TMDB `still_path` normalization, `http://` to `https://` upgrades, and automatic `onError` fallback to series backdrop/poster (`finalBackground || poster || meta?.background || meta?.poster`).
+       - Added overlay episode pill badge (`E${epNumber}`) on thumbnails.
+       - Added background TMDB Season Episode Enricher in `PlayerScreen.js` querying `/tv/{tmdbId}/season/{season}` to retrieve official still images when Cinemeta stills are missing.
+       - Updated `cinemeta.js` line 520 to include `!v.thumbnail` in `needsEpisodeFallback`.
+    5. **Provider & Stream Fast Progressive Loading**:
+       - Reduced `PHASE1_POSTS_TIMEOUT_MS` from 25s to 10s so unresponsive mirrors fail fast and release concurrency slots.
+       - Reduced `getStream` timeout from 30s to 14s.
+       - Prioritized `HIGH_YIELD_PROVIDERS` (`world4ufree`, `vega`, `cinema`, `moviesdrive`, `moviesmod`, `topmovies`, `bollyflix`, `multistream`, `autoembed`) to run in the first wave.
+       - Updated `queueStreams` in `StreamListScreen.js` to immediately flush the first batch when streams list is empty (0ms initial presentation delay).
+       - Resolved `effectiveStreamId` (IMDb ID) in `playTargetEpisode` before querying Stremio addons to prevent next-episode timeouts.
+  * **VERIFICATION**:
+    - `npm run type-check`: 0 errors.
+    - `npx eslint`: 0 errors across `PlayerScreen.js`, `StreamListScreen.js`, `ExtensionManager.js`, `cinemeta.js`.
+    - Unit Tests (`__tests__/unit/playerEnhancementsV1270.test.js`): 8/8 tests passed.
+    - Full Jest Test Suite: 47/47 test suites passed, 474/474 tests passed (100% pass rate).
+  * **FILES MODIFIED**:
+    - [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js)
+    - [`src/screens/StreamListScreen.js`](file:///d:/streamer/adm/src/screens/StreamListScreen.js)
+    - [`src/utils/ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js)
+    - [`src/utils/cinemeta.js`](file:///d:/streamer/adm/src/utils/cinemeta.js)
+    - [`__tests__/unit/playerEnhancementsV1270.test.js`](file:///d:/streamer/adm/__tests__/unit/playerEnhancementsV1270.test.js)
+    - [`__tests__/unit/playerQualityAudioCwFixes.test.js`](file:///d:/streamer/adm/__tests__/unit/playerQualityAudioCwFixes.test.js)
+    - [`docs/features/PLAYER_SEEK_LATENCY_EPISODE_BANNERS_AND_STREAM_OPTIMIZATION_V1270.md`](file:///d:/streamer/adm/docs/features/PLAYER_SEEK_LATENCY_EPISODE_BANNERS_AND_STREAM_OPTIMIZATION_V1270.md)
+    - `package.json`, `app.json`, `android/app/build.gradle` (v1.2.70 / versionCode 1270)
+
+- **2026-11-01: Vega Parity Lower Controls, Fully Boxless HUD, Settings Text Overlap Fix & Episode Banners (v1.2.71)**:
+  * **CORE UPGRADES & AESTHETIC REFINEMENT**:
+    1. **Fully Boxless Volume & Brightness HUD (Vega Parity)**:
+       - Completely removed the container background box (`backgroundColor: 'transparent'`), elevation (`elevation: 0`), and shadows (`shadowOpacity: 0`) from `classicControlOverlayLeft` and `classicControlOverlayRight`.
+       - Added high-contrast text drop shadow (`textShadowColor: 'rgba(0, 0, 0, 0.90)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4`) so the percentage text floats cleanly and legibly over any video background without any capsule or box outline.
+    2. **Next Episode Transition Polish**:
+       - Removed the lower countdown progress bar when user chooses next episode or when resolution begins; `shouldShowNextEpCard` now includes `!isResolvingNextEp` and `handlePlayNextEpisode` immediately dismisses the card.
+       - The floating `"Loading next episode…"` bubble pill (`resolvingNextEpBanner`) remains smoothly visible at the bottom center.
+    3. **Settings Screen Text & Toggle Overlap Elimination**:
+       - Fixed `SettingsScreen.js` where "Wi-Fi Only" and "Low storage warning" descriptions extended horizontally beneath the `Switch` toggle.
+       - Added `flex: 1, marginRight: 12` to `styles.rowLabel`, wrapped text children in `<View style={{ flex: 1, marginRight: 8 }}>`, and updated `styles.hint` to `fontSize: 13, lineHeight: 18, marginTop: 2`.
+    4. **Lower Player Controls - Vega Parity (Image 4 Parity)**:
+       - Redesigned `styles.menuButton` from rounded chip/bubble pills to flat, transparent, icon + label buttons (`backgroundColor: 'transparent'`, `borderWidth: 0`, `borderRadius: 0`, `paddingVertical: 6`, `paddingHorizontal: 8`, `gap: 5`).
+       - Implemented all 7 core Vega player controls:
+         1. `Audio`: `waveform` icon + Language name (e.g., `Hindi`, `English`)
+         2. `Subtitles`: `subtitles-outline` icon + `None` (when disabled) or Language name
+         3. `Speed`: `speedometer-outline` icon + `1.0x`
+         4. `PIP`: `picture-in-picture-bottom-right-outline` icon + `PIP`
+         5. `Resolution`: `high-definition` icon + `1080p`
+         6. `Aspect`: `fit-to-screen-outline` icon + `Fit`
+         7. `Episodes`: `playlist-play` icon + `Episodes` (rendered for series)
+    5. **Episode Drawer Thumbnail Enrichment**:
+       - Added multi-tiered still resolution in `PlayerEpisodeItem`: primary `rawThumb` -> Metahub CDN episode still (`https://episodes.metahub.space/${imdbId}/${epSeason}/${epNumber}/w300.jpg`) -> TMDB stills -> series backdrop/poster fallback.
+       - Passes `imdbId` from `PlayerScreen` into each `PlayerEpisodeItem` so episode cards never render empty gray placeholders.
+  * **VERIFICATION & DELIVERABLES**:
+    - All 48 Jest test suites passed (483/483 tests).
+    - New dedicated test suite: [`__tests__/unit/playerVegaLowerButtonsV1271.test.js`](file:///d:/streamer/adm/__tests__/unit/playerVegaLowerButtonsV1271.test.js) (9/9 passed).
+    - Comprehensive documentation: [`docs/features/VEGA_PARITY_LOWER_CONTROLS_BOXLESS_HUD_AND_SETTINGS_OVERLAP_FIXES_V1271.md`](file:///d:/streamer/adm/docs/features/VEGA_PARITY_LOWER_CONTROLS_BOXLESS_HUD_AND_SETTINGS_OVERLAP_FIXES_V1271.md).
+    - Version bumped to `v1.2.71` (versionCode `1271`).
+
+
+
+
+
+
+

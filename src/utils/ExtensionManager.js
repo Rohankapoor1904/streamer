@@ -1,9 +1,12 @@
+import { TMDB_API_KEY } from '../config/tmdb';
+import * as Crypto from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { providerManager } from './ProviderManager';
 import { fetchMetaDetail } from './cinemeta';
 import { detectLanguages } from './languages';
 import { COMMON_HEADERS } from './wafResolver';
+import { validateProviderUrl } from '../lib/sandbox/urlGuard';
 
 const PROVIDERS_KEY = '@adm_installed_providers_v2';
 const ACTIVE_SOURCE_KEY = '@adm_active_provider_source_v2';
@@ -20,8 +23,8 @@ const DEFAULT_SOURCE = {
 
 // Phase 1 (source-card discovery) budget per query. Fast 10s budget prevents
 // unresponsive mirrors from blocking concurrent discovery slots.
-// Phase 1 (source-card discovery) budget per query aligned with Vega (25s).
-const PHASE1_POSTS_TIMEOUT_MS = 25000;
+// Phase 1 (source-card discovery) budget per query (10s prevents slow mirrors from blocking slots).
+const PHASE1_POSTS_TIMEOUT_MS = 10000;
 // Phase-1 provider fan-out. Increased to 16 to utilize upgraded rate limiter (48 max total).
 const PHASE1_CONCURRENCY = 16;
 
@@ -500,6 +503,85 @@ export class ExtensionManager {
     this.cachedUrlsData = null;
     this.cachedDomainsData = null;
     this._providerListeners = [];
+    // Fast in-memory caches for instant next-episode switching & deduplication (Vega Parity)
+    this.metaCache = new Map(); // `${providerValue}:${postLink}` -> { data, timestamp }
+    this.episodesCache = new Map(); // `${providerValue}:${episodesLink}` -> { data, timestamp }
+    this.streamCache = new Map(); // `${providerValue}:${postLink}:${season}:${episode}` -> { streams, timestamp }
+    this.inFlightPrefetches = new Map(); // deduplicate active background prefetches
+  }
+
+  clearRuntimeCaches() {
+    this.metaCache.clear();
+    this.episodesCache.clear();
+    this.streamCache.clear();
+    this.inFlightPrefetches.clear();
+  }
+
+  /**
+   * Retrieves cached streams if available and within TTL (10 minutes)
+   */
+  getCachedStreams(providerValue, postLink, season, episode) {
+    if (!providerValue) return null;
+    const cleanLink = (postLink || '').trim();
+    const key = `${String(providerValue).toLowerCase()}:${cleanLink}:${season || ''}:${episode || ''}`;
+    const cached = this.streamCache.get(key);
+    if (cached && Date.now() - cached.timestamp < 10 * 60 * 1000 && Array.isArray(cached.streams) && cached.streams.length > 0) {
+      return cached.streams;
+    }
+    return null;
+  }
+
+  /**
+   * Caches resolved streams with bounded cache capacity
+   */
+  setCachedStreams(providerValue, postLink, season, episode, streams) {
+    if (!providerValue || !Array.isArray(streams) || streams.length === 0) return;
+    const cleanLink = (postLink || '').trim();
+    const key = `${String(providerValue).toLowerCase()}:${cleanLink}:${season || ''}:${episode || ''}`;
+    this.streamCache.set(key, { streams, timestamp: Date.now() });
+    if (this.streamCache.size > 120) {
+      const oldestKey = this.streamCache.keys().next().value;
+      if (oldestKey) this.streamCache.delete(oldestKey);
+    }
+  }
+
+  /**
+   * Silently prefetches streams for a target episode in the background (Vega Parity)
+   */
+  async prefetchEpisodeStreams({ providerValue, postLink, meta, streamType = 'series', season, episode }) {
+    if (!providerValue || !season || !episode) return [];
+    const cleanLink = (postLink || '').trim();
+    const key = `${String(providerValue).toLowerCase()}:${cleanLink}:${season}:${episode}`;
+
+    const cached = this.getCachedStreams(providerValue, cleanLink, season, episode);
+    if (cached) return cached;
+
+    if (this.inFlightPrefetches.has(key)) {
+      return this.inFlightPrefetches.get(key);
+    }
+
+    const prefetchPromise = (async () => {
+      try {
+        console.log(`[ExtensionManager] Background prefetching streams for ${providerValue} S${season}E${episode}...`);
+        const streams = await this.getStreamForProvider(
+          providerValue,
+          cleanLink || null,
+          meta,
+          streamType,
+          season,
+          episode
+        );
+        return streams;
+      } catch (err) {
+        console.warn(`[ExtensionManager] Background prefetch warning for ${providerValue} S${season}E${episode}:`, err?.message || err);
+        return [];
+      } finally {
+        this.inFlightPrefetches.delete(key);
+      }
+    })();
+
+    this.inFlightPrefetches.set(key, prefetchPromise);
+    return prefetchPromise;
   }
 
   getSeedUrls() {
@@ -519,9 +601,9 @@ export class ExtensionManager {
       '1cinevood': { name: '1cinevood', url: 'https://1cinevood.net' },
       cinewood: { name: '1cinevood', url: 'https://1cinevood.net' },
       cinevood: { name: '1cinevood', url: 'https://1cinevood.net' },
-      w4u: { name: 'world4ufree', url: 'https://world4ufree.farm' },
-      world4u: { name: 'world4ufree', url: 'https://world4ufree.farm' },
-      world4ufree: { name: 'world4ufree', url: 'https://world4ufree.farm' },
+      w4u: { name: 'world4ufree', url: 'https://world4ufree.center' },
+      world4u: { name: 'world4ufree', url: 'https://world4ufree.center' },
+      world4ufree: { name: 'world4ufree', url: 'https://world4ufree.center' },
       kat: { name: 'katmovies', url: 'https://katmoviehd.top' },
       katmovies: { name: 'katmovies', url: 'https://katmoviehd.top' },
       katmovieshd: { name: 'katmovies', url: 'https://katmoviehd.top' },
@@ -732,14 +814,17 @@ export class ExtensionManager {
       // Defer network warm-up so app launch and the user's first search aren't
       // competing with ~100 background module downloads on a cold start.
       if (!this._warmupTimer) {
-        this._warmupTimer = setTimeout(() => {
-          this._warmupTimer = null;
-          void this.ensureDomainRegistries();
-          // Pre-warm provider module code in the background. Without this, the
-          // first Phase-1 query for each provider pays a 4-file download inside
-          // its posts-timeout window — cold starts would drop slow providers.
-          void this.prefetchProviderModules();
-        }, 6000);
+        // Defer background warmup only in runtime environments; skip auto-timer in test runners
+        if (process.env.NODE_ENV !== 'test' && typeof jest === 'undefined') {
+          this._warmupTimer = setTimeout(() => {
+            this._warmupTimer = null;
+            void this.ensureDomainRegistries();
+            // Pre-warm provider module code in the background. Without this, the
+            // first Phase-1 query for each provider pays a 4-file download inside
+            // its posts-timeout window — cold starts would drop slow providers.
+            void this.prefetchProviderModules();
+          }, 6000);
+        }
       }
     } catch (e) {
       console.warn('[ExtensionManager] Initialization error:', e?.message || e);
@@ -753,6 +838,13 @@ export class ExtensionManager {
    * getSearchPosts/getStream never block on module downloads. Failures are
    * non-fatal — on-demand download still exists.
    */
+  cancelWarmup() {
+    if (this._warmupTimer) {
+      clearTimeout(this._warmupTimer);
+      this._warmupTimer = null;
+    }
+  }
+
   async prefetchProviderModules() {
     if (this._prefetchStarted) return;
     this._prefetchStarted = true;
@@ -877,12 +969,20 @@ export class ExtensionManager {
   }
 
   async setActiveSource(source) {
+    if (!source || typeof source.author !== 'string' || !source.author.trim()) {
+      throw new Error('Provider source author is required');
+    }
+    validateProviderUrl(String(source.url || '').replace(/\/+$/, ''));
     this.activeSource = source;
     await AsyncStorage.setItem(ACTIVE_SOURCE_KEY, JSON.stringify(source));
     await this.fetchManifest(true);
   }
 
   async addSource(author, url) {
+    if (!author || typeof author !== 'string' || !author.trim()) {
+      throw new Error('Provider source author is required');
+    }
+    validateProviderUrl(String(url || '').replace(/\/+$/, ''));
     if (this.sources.some(s => s.author === author || s.url === url)) {
       throw new Error('Source already exists');
     }
@@ -920,7 +1020,9 @@ export class ExtensionManager {
   }
 
   async uninstallProvider(providerValue) {
-    this.installedProviders = this.installedProviders.filter(p => p.value !== providerValue);
+    this.installedProviders = this.installedProviders.map(p =>
+      p.value === providerValue ? { ...p, installed: false } : p
+    );
     await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
     this.cachedModules.delete(providerValue);
     await AsyncStorage.removeItem(`${PROVIDER_MODULES_PREFIX}${providerValue}`).catch(() => {});
@@ -961,7 +1063,7 @@ export class ExtensionManager {
       const manifestUrl = `${this.activeSource.url}/manifest.json?t=${Date.now()}`;
       const response = await axios.get(manifestUrl, { timeout: 10000 });
       if (Array.isArray(response.data)) {
-        const providers = response.data.map(item => ({
+        const manifestProviders = response.data.map(item => ({
           value: item.value,
           display_name: item.display_name,
           disabled: item.disabled || false,
@@ -970,12 +1072,25 @@ export class ExtensionManager {
           icon: item.icon || '',
           type: item.type || 'global',
           installed: true,
+          integrity: item.integrity || item.moduleIntegrity || null,
         }));
+        const installedByValue = new Map(
+          (this.installedProviders || [])
+            .filter(provider => provider?.installed !== false)
+            .map(provider => [String(provider.value || '').toLowerCase(), provider])
+        );
+        const providers = manifestProviders
+          .filter(provider => installedByValue.has(String(provider.value || '').toLowerCase()))
+          .map(provider => ({
+            ...installedByValue.get(String(provider.value || '').toLowerCase()),
+            ...provider,
+            installed: true,
+          }));
         this.installedProviders = providers;
         await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
         // Sync disabled state from upstream: re-enable providers marked active upstream
         // and disable any marked disabled upstream, ensuring parity with Vega.
-        for (const p of providers) {
+        for (const p of manifestProviders) {
           if (!p.disabled && this.disabledProviders.has(p.value)) {
             this.disabledProviders.delete(p.value);
           } else if (p.disabled) {
@@ -988,7 +1103,7 @@ export class ExtensionManager {
         // stays fresh (providers rotate their site handling constantly).
         await this.evictStaleModuleCaches();
         this._notifyProvidersUpdated();
-        return providers;
+        return manifestProviders;
       }
     } catch (e) {
       console.warn('[ExtensionManager] fetchManifest failed:', e?.message || e);
@@ -996,7 +1111,71 @@ export class ExtensionManager {
     return this.installedProviders;
   }
 
+  /**
+   * Runtime patch layer for upstream provider scrapers with known extraction bugs.
+   * Ensures reliable stream extraction on live domains (e.g. photolinx/mediafire mirrors).
+   */
+  _patchProviderStreamModule(providerValue, streamCode) {
+    if (!streamCode || typeof streamCode !== 'string') return streamCode;
+    const pVal = String(providerValue || '').toLowerCase();
+    if (pVal === 'world4u' || pVal === 'world4ufree' || pVal === 'w4u') {
+      let patched = streamCode;
+
+      // 1. Prefer photolinx over Cloudflare-blocked mediafire in fastilinks (both minified and non-minified variants)
+      if (patched.includes('a:contains("mediafire")')) {
+        patched = patched.replace(
+          'fastilinksLink=$$$(\'a:contains("mediafire")\').attr("href")||$$$(\'a:contains("photolinx")\').attr("href")',
+          () => 'fastilinksLink=$$$(\'a:contains("photolinx")\').attr("href")||$$$(\'a:contains("mediafire")\').attr("href")'
+        );
+        patched = patched.replace(
+          '$$$(\'a:contains("mediafire")\').attr("href")||$$$(\'a:contains("photolinx")\').attr("href")',
+          () => '$$$(\'a:contains("photolinx")\').attr("href")||$$$(\'a:contains("mediafire")\').attr("href")'
+        );
+      }
+
+      // 2. Fix hardcoded dummy URL in upstream world4u stream.js ("https://photolinx.space/download/SzbPKzt6YMO" -> url)
+      if (patched.includes('https://photolinx.space/download/SzbPKzt6YMO')) {
+        patched = patched.replace(
+          'fetch("https://photolinx.space/download/SzbPKzt6YMO"',
+          () => 'fetch(url'
+        );
+        patched = patched.replace(
+          '"https://photolinx.space/download/SzbPKzt6YMO"',
+          'url'
+        );
+      }
+
+      // 3. Remove hardcoded/corrupted dummy cookie on initial photolinx GET request (avoids TDZ ReferenceError and lets server issue fresh session)
+      patched = patched.replace(
+        ',cookie:"PHPSESSID=f2211def7938d7228daaa37ffeabcfe0; ext_name=ojplmecpdpgccookcobabopnaifgidhf"},body:null,method:"GET"',
+        () => '},body:null,method:"GET"'
+      );
+      patched = patched.replace(
+        ',cookie:(photolinxRes&&photolinxRes.headers&&photolinxRes.headers.get("set-cookie"))||""},body:null,method:"GET"',
+        () => '},body:null,method:"GET"'
+      );
+      patched = patched.replace(
+        'cookie:"PHPSESSID=f2211def7938d7228daaa37ffeabcfe0; ext_name=ojplmecpdpgccookcobabopnaifgidhf"},body:null,method:"GET"',
+        () => '},body:null,method:"GET"'
+      );
+
+      // 4. Forward dynamic session cookie to photolinx /action request (with x-set-cookie / set-cookie fallback from photolinxRes)
+      patched = patched.replace(
+        'cookie:"PHPSESSID=f2211def7938d7228daaa37ffeabcfe0; ext_name=ojplmecpdpgccookcobabopnaifgidhf",Referer:url',
+        () => 'cookie:((photolinxRes&&photolinxRes.headers&&(photolinxRes.headers.get("x-set-cookie")||photolinxRes.headers.get("set-cookie")))||""),Referer:url'
+      );
+      patched = patched.replace(
+        'cookie:"PHPSESSID=f2211def7938d7228daaa37ffeabcfe0; ext_name=ojplmecpdpgccookcobabopnaifgidhf"',
+        () => 'cookie:((photolinxRes&&photolinxRes.headers&&(photolinxRes.headers.get("x-set-cookie")||photolinxRes.headers.get("set-cookie")))||"")'
+      );
+
+      return patched;
+    }
+    return streamCode;
+  }
+
   async downloadProviderModules(sourceUrl, sourceAuthor, providerValue, version = '1.0.0') {
+    const validatedSourceUrl = validateProviderUrl(String(sourceUrl || '').replace(/\/+$/, ''));
     const requiredFiles = ['posts', 'meta', 'stream', 'catalog'];
     const optionalFiles = ['episodes', 'settings'];
     const allFiles = [...requiredFiles, ...optionalFiles];
@@ -1004,16 +1183,37 @@ export class ExtensionManager {
     const modules = {};
     const downloadPromises = allFiles.map(async fileName => {
       try {
-        const url = `${sourceUrl}/dist/${providerValue}/${fileName}.js?t=${Date.now()}`;
+        const url = `${validatedSourceUrl.toString().replace(/\/+$/, '')}/dist/${providerValue}/${fileName}.js?t=${Date.now()}`;
         const response = await axios.get(url, {
           timeout: 15000,
           responseType: 'text',
+          maxContentLength: 2 * 1024 * 1024,
+          maxBodyLength: 2 * 1024 * 1024,
         });
         if (response.data) {
+          const providerRecord = this.installedProviders.find(
+            provider => provider?.value === providerValue,
+          );
+          const expectedIntegrity = providerRecord?.integrity?.[fileName]
+            || providerRecord?.integrity?.[`${fileName}.js`]
+            || (typeof providerRecord?.integrity === 'string' ? providerRecord.integrity : null);
+          if (expectedIntegrity) {
+            const digest = await Crypto.digestStringAsync(
+              Crypto.CryptoDigestAlgorithm.SHA256,
+              response.data,
+            );
+            const normalizedExpected = String(expectedIntegrity)
+              .replace(/^sha256[-:]/i, '')
+              .trim()
+              .toLowerCase();
+            if (digest.toLowerCase() !== normalizedExpected) {
+              throw new Error(`Integrity verification failed for provider module: ${fileName}`);
+            }
+          }
           modules[fileName] = response.data;
         }
       } catch (error) {
-        if (requiredFiles.includes(fileName)) {
+        if (requiredFiles.includes(fileName) || String(error?.message || '').startsWith('Integrity verification failed')) {
           throw error;
         }
       }
@@ -1023,6 +1223,10 @@ export class ExtensionManager {
 
     if (!modules.posts || !modules.stream) {
       throw new Error(`Missing required modules for provider: ${providerValue}`);
+    }
+
+    if (modules.stream) {
+      modules.stream = this._patchProviderStreamModule(providerValue, modules.stream);
     }
 
     // Vega reference: store the manifest version + timestamp alongside the
@@ -1101,6 +1305,7 @@ export class ExtensionManager {
 
     const memoryCached = this.cachedModules.get(providerValue);
     if (memoryCached?.posts && memoryCached?.stream) {
+      memoryCached.stream = this._patchProviderStreamModule(providerValue, memoryCached.stream);
       if (this.isModuleBundleFresh(memoryCached, expectedVersion)) {
         return memoryCached;
       }
@@ -1115,6 +1320,7 @@ export class ExtensionManager {
         const parsed = JSON.parse(stored);
         if (parsed?.posts && parsed?.stream) {
           storedBundle = parsed;
+          storedBundle.stream = this._patchProviderStreamModule(providerValue, storedBundle.stream);
         }
       }
     } catch (_) {}
@@ -1175,7 +1381,7 @@ export class ExtensionManager {
         try {
           const res = await withTimeout(
             axios.get(`https://api.tmdb.org/3/${streamType === 'series' ? 'tv' : 'movie'}/${numericId}/external_ids`, {
-              params: { api_key: '4ef0d7355d9ffb5151e987764708ce96' },
+              params: { api_key: TMDB_API_KEY },
               headers: { 'User-Agent': 'Mozilla/5.0' },
               timeout: 6000,
             }),
@@ -1199,7 +1405,7 @@ export class ExtensionManager {
         const res = await withTimeout(
           axios.get(`https://api.tmdb.org/3/find/${effectiveImdbId}`, {
             params: {
-              api_key: '4ef0d7355d9ffb5151e987764708ce96',
+              api_key: TMDB_API_KEY,
               external_source: 'imdb_id',
             },
             headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -1228,12 +1434,25 @@ export class ExtensionManager {
     const isAnimeQuery = (effectiveMeta.genres || effectiveMeta.genre || []).some(g => /anime|animation/i.test(String(g))) ||
       /anime/i.test(metaName);
 
-    const activeInstalled = this.installedProviders.filter(p => {
-      if (!p || this.isProviderDisabled(p.value)) return false;
-      if (p.value === 'torrentio') return false;
-      if (p.type === 'anime' && !isAnimeQuery) return false;
-      return true;
-    });
+    const HIGH_YIELD_PROVIDERS = [
+      'world4ufree', 'vega', 'cinema', 'moviesdrive', 'moviesmod',
+      'topmovies', 'bollyflix', 'multistream', 'autoembed', 'vidsrc', 'superstream'
+    ];
+    const getProviderPriority = (val) => {
+      const v = String(val || '').toLowerCase();
+      const idx = HIGH_YIELD_PROVIDERS.findIndex(p => v.includes(p));
+      return idx === -1 ? 999 : idx;
+    };
+
+    const activeInstalled = this.installedProviders
+      .filter(p => {
+        if (!p || this.isProviderDisabled(p.value)) return false;
+        if (p.installed === false) return false;
+        if (p.value === 'torrentio') return false;
+        if (p.type === 'anime' && !isAnimeQuery) return false;
+        return true;
+      })
+      .sort((a, b) => getProviderPriority(a.value) - getProviderPriority(b.value));
 
     const runProviderPostsOnly = async (provider) => {
       if (abortSignal?.aborted || this.isProviderDisabled(provider.value)) return;
@@ -1467,6 +1686,15 @@ export class ExtensionManager {
 
     let primaryLink = postLink;
     const alts = Array.isArray(altPostLinks) ? altPostLinks.filter(l => typeof l === 'string' && l.trim()) : [];
+
+    // Instant return if already prefetched or cached (Vega Parity)
+    const cachedStreams = this.getCachedStreams(providerValue, primaryLink, season, episode);
+    if (cachedStreams && cachedStreams.length > 0) {
+      console.log(`[ExtensionManager] Instant cache hit for ${provider.display_name} S${season}E${episode} (${cachedStreams.length} streams)`);
+      if (onStreamFound && !abortSignal?.aborted) onStreamFound(cachedStreams);
+      return cachedStreams;
+    }
+
     if (!primaryLink) {
       const foundSources = await this.getProviderPosts(meta, streamType, abortSignal);
       const match = foundSources.find(s => (s.providerValue || '').toLowerCase() === String(provider.value).toLowerCase());
@@ -1492,6 +1720,9 @@ export class ExtensionManager {
         if (onStreamFound && !abortSignal?.aborted) onStreamFound(mapped);
         break;
       }
+    }
+    if (streamResults.length > 0) {
+      this.setCachedStreams(providerValue, primaryLink, season, episode, streamResults);
     }
     return streamResults;
   }
@@ -1605,17 +1836,31 @@ export class ExtensionManager {
       } else {
         // 1. Fetch metadata first to discover quality and episode links
         try {
-          const metaController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const detailMeta = await withTimeout(
-            providerManager.getMetaData({
-              link: absolutePostLink,
-              provider: provider.value,
-              signal: metaController ? metaController.signal : undefined,
-            }),
-            15000,
-            `${provider.display_name}::getMeta`,
-            metaController
-          );
+          const metaCacheKey = `${String(provider.value).toLowerCase()}:${absolutePostLink}`;
+          const cachedMetaEntry = this.metaCache.get(metaCacheKey);
+          let detailMeta = null;
+          if (cachedMetaEntry && Date.now() - cachedMetaEntry.timestamp < 20 * 60 * 1000) {
+            detailMeta = cachedMetaEntry.data;
+          } else {
+            const metaController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            detailMeta = await withTimeout(
+              providerManager.getMetaData({
+                link: absolutePostLink,
+                provider: provider.value,
+                signal: metaController ? metaController.signal : undefined,
+              }),
+              15000,
+              `${provider.display_name}::getMeta`,
+              metaController
+            );
+            if (detailMeta && typeof detailMeta === 'object' && Array.isArray(detailMeta.linkList) && detailMeta.linkList.length > 0) {
+              this.metaCache.set(metaCacheKey, { data: detailMeta, timestamp: Date.now() });
+              if (this.metaCache.size > 100) {
+                const oldest = this.metaCache.keys().next().value;
+                if (oldest) this.metaCache.delete(oldest);
+              }
+            }
+          }
 
           if (detailMeta?.linkList?.length > 0) {
             if (streamType === 'series') {
@@ -1650,17 +1895,31 @@ export class ExtensionManager {
                   }
                 } else if (seasonEntry.episodesLink) {
                   try {
-                    const epController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                    const episodesList = await withTimeout(
-                      providerManager.getEpisodes({
-                        url: seasonEntry.episodesLink,
-                        providerValue: provider.value,
-                        signal: epController ? epController.signal : undefined,
-                      }),
-                      15000,
-                      `${provider.display_name}::getEpisodes`,
-                      epController
-                    );
+                    const epCacheKey = `${String(provider.value).toLowerCase()}:${seasonEntry.episodesLink}`;
+                    const cachedEpEntry = this.episodesCache.get(epCacheKey);
+                    let episodesList = null;
+                    if (cachedEpEntry && Date.now() - cachedEpEntry.timestamp < 30 * 60 * 1000) {
+                      episodesList = cachedEpEntry.data;
+                    } else {
+                      const epController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                      episodesList = await withTimeout(
+                        providerManager.getEpisodes({
+                          url: seasonEntry.episodesLink,
+                          providerValue: provider.value,
+                          signal: epController ? epController.signal : undefined,
+                        }),
+                        15000,
+                        `${provider.display_name}::getEpisodes`,
+                        epController
+                      );
+                      if (Array.isArray(episodesList) && episodesList.length > 0) {
+                        this.episodesCache.set(epCacheKey, { data: episodesList, timestamp: Date.now() });
+                        if (this.episodesCache.size > 100) {
+                          const oldest = this.episodesCache.keys().next().value;
+                          if (oldest) this.episodesCache.delete(oldest);
+                        }
+                      }
+                    }
                     if (Array.isArray(episodesList)) {
                       let targetEps = episodesList.filter(e => e && matchEpisode(e.title || e.name || '', episode));
                       if (targetEps.length === 0 && Number(episode) > 0 && episodesList.length >= Number(episode)) {
@@ -1743,7 +2002,7 @@ export class ExtensionManager {
                 signal: streamController ? streamController.signal : abortSignal,
                 providerValue: provider.value,
               }),
-              30000,
+              14000,
               `${provider.display_name}::getStream`,
               streamController
             );

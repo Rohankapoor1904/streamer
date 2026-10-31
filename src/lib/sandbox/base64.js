@@ -1,3 +1,5 @@
+import { Buffer } from 'buffer';
+
 /* eslint-disable no-bitwise -- base64 encoding is defined in bit groups */
 const ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -58,25 +60,35 @@ export const base64ToBytes = (value) => {
 const textEncoderAvailable = typeof TextEncoder !== 'undefined';
 
 export const utf8ToBase64 = (value) => {
-  if (textEncoderAvailable) {
-    return bytesToBase64(new TextEncoder().encode(value));
+  if (typeof value !== 'string') return '';
+  try {
+    return Buffer.from(value, 'utf-8').toString('base64');
+  } catch (_) {
+    if (textEncoderAvailable) {
+      return bytesToBase64(new TextEncoder().encode(value));
+    }
+    const bytes = [];
+    for (const char of unescape(encodeURIComponent(value))) {
+      bytes.push(char.charCodeAt(0));
+    }
+    return bytesToBase64(new Uint8Array(bytes));
   }
-  const bytes = [];
-  for (const char of unescape(encodeURIComponent(value))) {
-    bytes.push(char.charCodeAt(0));
-  }
-  return bytesToBase64(new Uint8Array(bytes));
 };
 
 export const base64ToUtf8 = (value) => {
-  const bytes = base64ToBytes(value);
-  if (typeof TextDecoder !== 'undefined') {
-    return new TextDecoder('utf-8').decode(bytes);
+  if (typeof value !== 'string') return '';
+  try {
+    return Buffer.from(value, 'base64').toString('utf-8');
+  } catch (_) {
+    const bytes = base64ToBytes(value);
+    if (typeof TextDecoder !== 'undefined') {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return decodeURIComponent(escape(binary));
   }
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return decodeURIComponent(escape(binary));
 };
 /* eslint-enable no-bitwise */

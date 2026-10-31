@@ -402,6 +402,8 @@ const defaultSettings = {
   autoRetry: true,
   darkMode: false,
   audioLanguage: 'None',
+  wifiOnly: false,
+  lowStorageWarning: true,
 };
 
 export const DownloadProvider = ({ children }) => {
@@ -448,36 +450,11 @@ export const DownloadProvider = ({ children }) => {
   useEffect(() => {
     const handleAppStateChange = (nextState) => {
       if (nextState === 'background') {
-        // Flush queued progress before the OS can kill the process. The throttle
-        // below intentionally delays writes, so backgrounding must not wait.
         persistDownloadsNow();
-        if (isPlayerActiveRef.current) {
-          // If video player is active, do not stop the gateway (e.g. during screen rotation)
-          return;
-        }
-        const activeCount = downloadsRef.current.filter((d) => d.status === 'Downloading').length;
-        if (activeCount === 0) {
-          try {
-            const node = require('nodejs-mobile-react-native');
-            if (node && node.channel) {
-              node.channel.send(JSON.stringify({ type: 'gatewayStop' }));
-            }
-          } catch (_) {}
-        }
-      } else if (nextState === 'active') {
-        try {
-          const node = require('nodejs-mobile-react-native');
-          if (node && node.channel) {
-            node.channel.send(JSON.stringify({ type: 'gatewayStart' }));
-          }
-        } catch (_) {}
       }
     };
-
     const sub = AppState.addEventListener('change', handleAppStateChange);
-    return () => {
-      sub.remove();
-    };
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {
@@ -1742,6 +1719,28 @@ export const DownloadProvider = ({ children }) => {
         }));
       };
 
+      // Wi-Fi Only constraint check (Phase 4)
+      if (settings?.wifiOnly) {
+        try {
+          const net = await Network.getNetworkStateAsync();
+          if (net?.isConnected && net?.type !== Network.NetworkStateType.WIFI) {
+            Alert.alert('Wi-Fi Only Enabled', `"${downloadItem.filename}" paused: Wi-Fi Only is active.`);
+            setDownloads((prev) => prev.map((d) => d.id === downloadItem.id ? { ...d, status: 'Paused', failureReason: 'Paused (Wi-Fi Only enabled)' } : d));
+            return;
+          }
+        } catch (_) {}
+      }
+
+      // Low storage warning check (Phase 4)
+      if (settings?.lowStorageWarning && FileSystem.getFreeDiskStorageAsync) {
+        try {
+          const freeBytes = await FileSystem.getFreeDiskStorageAsync();
+          if (freeBytes > 0 && freeBytes < 250 * 1024 * 1024) {
+            Alert.alert('Low Storage Warning', `Device has less than 250MB free space. Download may fail if space runs out.`);
+          }
+        } catch (_) {}
+      }
+
       let downloadResumable;
       downloadResumables.current[downloadItem.id] = { type: 'http', starting: true };
 
@@ -1844,17 +1843,32 @@ export const DownloadProvider = ({ children }) => {
         const retries = (d.retries || 0) + 1;
         const errMsg = e?.message || String(e) || 'Unknown system error';
 
+        let friendlyReason = 'Download failed.';
+        if (e?.message === 'DOWNLOAD_START_TIMEOUT') {
+          friendlyReason = 'Download timed out. Host did not respond in time.';
+        } else if (errMsg.includes('Network request failed') || errMsg.includes('ENOTFOUND')) {
+          friendlyReason = 'Network disconnected or host unreachable.';
+        } else if (errMsg.includes('403') || errMsg.includes('Forbidden')) {
+          friendlyReason = 'Access forbidden (link expired or blocked).';
+        } else if (errMsg.includes('404')) {
+          friendlyReason = 'Source file not found on server.';
+        } else if (errMsg.includes('ENOSPC') || errMsg.includes('storage') || errMsg.includes('space')) {
+          friendlyReason = 'Device storage is full.';
+        } else {
+          friendlyReason = errMsg.substring(0, 120);
+        }
+
         if (e?.message === 'DOWNLOAD_START_TIMEOUT') {
           Alert.alert('Download timed out', `"${downloadItem.filename}" did not start. The stream may need VPN or Debrid access.`);
-          return { ...d, status: 'Error', retries };
+          return { ...d, status: 'Error', retries, error: errMsg, failureReason: friendlyReason };
         }
 
         if (settings.autoRetry && retries <= 1) {
-          return { ...d, status: 'Queued', retries };
+          return { ...d, status: 'Queued', retries, failureReason: 'Auto-retrying download...' };
         }
 
         Alert.alert('Download failed', `"${downloadItem.filename}"\n${errMsg.substring(0, 120)}`);
-        return { ...d, status: 'Error', retries };
+        return { ...d, status: 'Error', retries, error: errMsg, failureReason: friendlyReason };
       }));
 
       delete downloadResumables.current[downloadItem.id];
@@ -2053,6 +2067,26 @@ export const DownloadProvider = ({ children }) => {
     return newDownload;
   };
 
+  const reorderDownloads = (newOrder) => {
+    if (!Array.isArray(newOrder)) return;
+    setDownloads(newOrder);
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newOrder)).catch(() => {});
+  };
+
+  const moveQueueItem = (id, direction) => {
+    setDownloads((prev) => {
+      const idx = prev.findIndex((d) => d && d.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  };
+
   // Stable action facade: the object identity never changes, but every call is
   // forwarded to the latest closure so actions always see current state.
   // Without this, each progress tick recreates these functions and busts the
@@ -2076,6 +2110,8 @@ export const DownloadProvider = ({ children }) => {
     toggleProvider,
     enableAllProviders,
     syncProviders,
+    reorderDownloads,
+    moveQueueItem,
   };
 
   const stableActions = useMemo(() => {

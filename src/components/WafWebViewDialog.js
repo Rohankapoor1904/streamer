@@ -24,6 +24,24 @@ import {
   suppressWaf,
 } from '../utils/wafResolver';
 
+const getHostname = (value) => {
+  try {
+    return new URL(value).hostname.toLowerCase();
+  } catch (_) {
+    return '';
+  }
+};
+
+const isAllowedNavigation = (targetUrl, requestUrl) => {
+  if (!targetUrl || targetUrl === 'about:blank' || targetUrl.startsWith('data:')) {
+    return true;
+  }
+  const targetHost = getHostname(targetUrl);
+  const requestHost = getHostname(requestUrl);
+  if (!targetHost || !requestHost) return false;
+  return targetHost === requestHost || targetHost.endsWith(`.${requestHost}`);
+};
+
 const GRAB_HTML_JS =
   '(function(){try{window.ReactNativeWebView.postMessage(JSON.stringify({__waf:true,html:document.documentElement.outerHTML}));}catch(e){}})(); true;';
 
@@ -231,7 +249,10 @@ const WafWebViewDialog = () => {
       domStorageEnabled={true}
       thirdPartyCookiesEnabled={true}
       sharedCookiesEnabled={true}
-      originWhitelist={['*']}
+      originWhitelist={['https://*', 'http://*']}
+      onShouldStartLoadWithRequest={(navigationRequest) =>
+        isAllowedNavigation(navigationRequest.url, request.url)
+      }
       injectedJavaScript={GRAB_HTML_JS}
       onMessage={onMessage}
       onLoadStart={() => setLoading(true)}

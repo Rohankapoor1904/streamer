@@ -408,6 +408,38 @@ export default function SettingsScreen() {
               />
             </View>
 
+            <View style={styles.row}>
+              <View style={styles.rowLabel}>
+                <Ionicons name="wifi-outline" size={18} color={theme.colors.textSecondary} />
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={[styles.label, { color: theme.colors.text }]}>Wi-Fi Only</Text>
+                  <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>Download media only when connected to Wi-Fi</Text>
+                </View>
+              </View>
+              <Switch
+                value={safeSettings.wifiOnly ?? false}
+                onValueChange={(val) => updateSettings?.({ wifiOnly: val })}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }}
+                thumbColor={(safeSettings.wifiOnly ?? false) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
+              />
+            </View>
+
+            <View style={styles.row}>
+              <View style={styles.rowLabel}>
+                <Ionicons name="warning-outline" size={18} color={theme.colors.textSecondary} />
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={[styles.label, { color: theme.colors.text }]}>Low storage warning</Text>
+                  <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>Warn before starting downloads if space &lt; 250MB</Text>
+                </View>
+              </View>
+              <Switch
+                value={safeSettings.lowStorageWarning ?? true}
+                onValueChange={(val) => updateSettings?.({ lowStorageWarning: val })}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }}
+                thumbColor={(safeSettings.lowStorageWarning ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
+              />
+            </View>
+
             <View style={[styles.row, styles.rowNoBorder]}>
               <View style={styles.rowLabel}>
                 <Ionicons name="layers-outline" size={18} color={theme?.colors?.textSecondary || '#A1A8BA'} />
@@ -729,9 +761,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
   },
   rowNoBorder: { borderBottomWidth: 0 },
-  rowLabel: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  rowLabel: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, marginRight: 12 },
   label: { fontSize: 15, fontWeight: '700' },
-  hint: { fontSize: 14, lineHeight: 20, marginBottom: 10 },
+  hint: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   counter: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   countBtn: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   countValue: { minWidth: 26, textAlign: 'center', fontSize: 16, fontWeight: '700' },

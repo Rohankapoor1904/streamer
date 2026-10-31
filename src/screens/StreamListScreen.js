@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { TMDB_API_KEY } from '../config/tmdb';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -243,13 +244,32 @@ const extractStreamSpecs = (title) => {
   return specs;
 };
 
-const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
+const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
   // Determine stream "type" for visual treatment using precomputed values
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
   const isCachedDebrid = !!(stream.isCached && isDirectHttp);
   const specs = extractStreamSpecs(stream.title || stream.name || '');
+
+  // Strip redundant provider name prefix when scoped inside that provider's tab
+  const cleanDisplayName = useMemo(() => {
+    const raw = stream.name || stream.addonName || 'Stream';
+    const providerName = stream.addonName || stream.providerName || '';
+    if (selectedTab && selectedTab !== 'All' && selectedTab !== 'all' && providerName) {
+      const isMatchingTab =
+        providerName.toLowerCase() === selectedTab.toLowerCase() ||
+        (stream.addonId && stream.addonId.toLowerCase().includes(selectedTab.toLowerCase()));
+      if (isMatchingTab) {
+        const prefixRegex = new RegExp(`^${providerName}\\s*[•·\\-|]\\s*`, 'i');
+        if (prefixRegex.test(raw)) {
+          const stripped = raw.replace(prefixRegex, '').trim();
+          if (stripped.length > 0) return stripped;
+        }
+      }
+    }
+    return raw;
+  }, [stream.name, stream.addonName, stream.providerName, stream.addonId, selectedTab]);
 
   const cardBorder = isCachedDebrid
     ? 'rgba(163, 196, 168, 0.55)'   // sage border for cached debrid
@@ -296,12 +316,13 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
       onLongPress={handleLongPress}
       delayLongPress={2000}
     >
+      {/* Uncluttered Header: only play icon, title (full flex: 1), and primary quality badge on right */}
       <View style={styles.streamHeader}>
         <View style={[styles.playIconContainer, { backgroundColor: playIconBg }]}>
           <Ionicons name={stream.isTorrent ? 'magnet-outline' : 'play'} size={12} color="#fff" />
         </View>
         <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
-          {stream.name || stream.addonName}
+          {cleanDisplayName}
         </Text>
         {stream.quality && stream.quality !== 'Unknown' && (
           <View style={[
@@ -325,6 +346,12 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
             </Text>
           </View>
         )}
+      </View>
+
+      <Text style={[styles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>{stream.title}</Text>
+
+      {/* Stream Footer with badges & metadata wrapped gracefully */}
+      <View style={[styles.streamFooter, { flexWrap: 'wrap', gap: 6 }]}>
         {/* Debrid provider tag (RD / AD / PM …) */}
         {stream.debridTag && (
           <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.18)', borderColor: 'rgba(163,196,168,0.45)', borderWidth: 1 }]}>
@@ -359,11 +386,6 @@ const StreamCardItem = React.memo(({ stream, theme, onPlay, onLongPress }) => {
             <Text style={[styles.streamPillText, { color: '#8EAEC6' }]}>Site Stream</Text>
           </View>
         )}
-      </View>
-
-      <Text style={[styles.streamTitle, { color: theme.colors.text }]} numberOfLines={2}>{stream.title}</Text>
-
-      <View style={styles.streamFooter}>
         {stream.size && stream.size !== '?' ? (
           <View style={[styles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
             <Ionicons name="save-outline" size={11} color="#10B981" />
@@ -495,7 +517,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading, hasError }
             color: hasError ? '#F87171' : isAddon ? "#3B82F6" : "#A78BFA",
             fontWeight: '800',
           }]}>
-            {isLoading ? 'Loading...' : hasError ? 'No streams — tap to retry' : 'Tap to load'}
+            {isLoading ? 'Loading...' : hasError ? 'Retry' : 'Load'}
           </Text>
         </View>
       </View>
@@ -523,7 +545,47 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading, hasError }
 });
 
 const StreamListScreen = ({ route, navigation }) => {
-  const { meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon, targetAddonId, targetAddonName } = route.params || {};
+  const {
+    meta,
+    streamType,
+    id,
+    season,
+    episode,
+    targetProvider,
+    targetProviderName,
+    targetPostLink,
+    targetPostTitle,
+    targetQuality,
+    targetSize,
+    targetLanguages,
+    targetAltPostLinks,
+    targetSource,
+    initialSources,
+    targetAddon,
+    targetAddonId,
+    targetAddonName,
+  } = route.params || {};
+
+  const hasTargetChoice = Boolean(targetProvider || targetAddon || targetAddonId);
+
+  const targetSourceCard = useMemo(() => {
+    if (targetSource) return targetSource;
+    if (targetProvider) {
+      return {
+        providerValue: targetProvider,
+        providerName: targetProviderName || targetProvider,
+        postLink: targetPostLink || null,
+        altPostLinks: targetAltPostLinks || [],
+        postTitle: targetPostTitle || meta?.name || 'Media',
+        quality: targetQuality || 'HD',
+        languages: targetLanguages || [],
+        size: targetSize || null,
+        isTorrent: false,
+        isProvider: true,
+      };
+    }
+    return null;
+  }, [targetSource, targetProvider, targetProviderName, targetPostLink, targetAltPostLinks, targetPostTitle, meta?.name, targetQuality, targetLanguages, targetSize]);
   const { settings, addons, addDownload } = useDownloadApp();
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
@@ -533,10 +595,20 @@ const StreamListScreen = ({ route, navigation }) => {
   }, [meta?.name]);
 
   const [streams, setStreams] = useState([]);
-  const [sources, setSources] = useState([]);
+  const [sources, setSources] = useState(() => {
+    if (Array.isArray(initialSources) && initialSources.length > 0) return initialSources;
+    if (targetSourceCard) return [targetSourceCard];
+    return [];
+  });
   const [providerStatuses, setProviderStatuses] = useState({});
   const [loadingStreams, setLoadingStreams] = useState(true);
-  const [loadingSourceIds, setLoadingSourceIds] = useState(() => new Set());
+  const [loadingSourceIds, setLoadingSourceIds] = useState(() => {
+    if (targetProvider) return new Set([targetProvider]);
+    if (targetAddon || targetAddonId) {
+      return new Set([targetAddon?.id ? `addon_${targetAddon.id}` : (targetAddonName || targetAddonId)]);
+    }
+    return new Set();
+  });
   const [failedSourceIds, setFailedSourceIds] = useState(() => new Set());
   const [activeAddonTab, setActiveAddonTab] = useState(targetProviderName || 'All');
   const [selectedStreamDetails, setSelectedStreamDetails] = useState(null);
@@ -563,13 +635,23 @@ const StreamListScreen = ({ route, navigation }) => {
   useEffect(() => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    // Reset stream/source state immediately so stale results from a
-    // previous navigation (different provider/post for the same id) never
-    // bleed through.
     setStreams([]);
-    setSources([]);
-    setProviderStatuses({});
     setFailedSourceIds(new Set());
+    setProviderStatuses({});
+    if (Array.isArray(initialSources) && initialSources.length > 0) {
+      setSources(initialSources);
+    } else if (targetSourceCard) {
+      setSources([targetSourceCard]);
+    } else {
+      setSources([]);
+    }
+    if (targetProvider) {
+      setLoadingSourceIds(new Set([targetProvider]));
+    } else if (targetAddon || targetAddonId) {
+      setLoadingSourceIds(new Set([targetAddon?.id ? `addon_${targetAddon.id}` : (targetAddonName || targetAddonId)]));
+    } else {
+      setLoadingSourceIds(new Set());
+    }
     void loadStreams(controller.signal);
     return () => {
       controller.abort();
@@ -579,9 +661,6 @@ const StreamListScreen = ({ route, navigation }) => {
       }
       pendingStreamBatchRef.current = [];
     };
-    // Include targetProvider and targetPostLink so the loader re-fires when
-    // the user picks a different source card for the same id (same movie/episode).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, season, episode, targetProvider, targetPostLink, targetAddonId]);
 
   const sortStreams = useCallback((arr) => [...arr].sort((a, b) => {
@@ -635,16 +714,24 @@ const StreamListScreen = ({ route, navigation }) => {
     if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
     const normalized = newStreams.map(s => normalizeStreamForUI(s));
     pendingStreamBatchRef.current.push(...normalized);
+    // If no streams are currently visible, flush immediately for instant display!
+    if (streams.length === 0) {
+      flushQueuedStreams(signal);
+      return;
+    }
     if (streamFlushTimerRef.current) return;
-    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 100);
-  }, [flushQueuedStreams]);
+    streamFlushTimerRef.current = setTimeout(() => flushQueuedStreams(signal), 50);
+  }, [flushQueuedStreams, streams.length]);
 
   const loadStreams = useCallback(async (signal) => {
     setLoadingStreams(true);
     setStreams([]);
-    setSources([]);
-    setProviderStatuses({});
     setFailedSourceIds(new Set());
+
+    const hasTargetProv = Boolean(targetProvider);
+    const hasTargetAddn = Boolean(targetAddon || targetAddonId);
+    const isSingleTargetFlow = hasTargetProv || hasTargetAddn;
+
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
     const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
     (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
@@ -655,21 +742,27 @@ const StreamListScreen = ({ route, navigation }) => {
 
     if (signal?.aborted) return;
 
-    // Populate stream-capable addons as initial source cards (on-demand)
-    const addonSources = effectiveAddons
-      .filter(a => isStreamCapableAddon(a.resources))
-      .map(addon => ({
-        providerValue: `addon_${addon.id || addon.name}`,
-        providerName: addon.name || 'Addon',
-        postTitle: addon.description || `Search streams via ${addon.name || 'Addon'}`,
-        quality: 'Multi',
-        languages: [],
-        size: null,
-        isTorrent: true,
-        isAddon: true,
-        addon: addon,
-      }));
-    setSources(addonSources);
+    if (!isSingleTargetFlow) {
+      // General view: Populate stream-capable addons as initial source cards
+      const addonSources = effectiveAddons
+        .filter(a => isStreamCapableAddon(a.resources))
+        .map(addon => ({
+          providerValue: `addon_${addon.id || addon.name}`,
+          providerName: addon.name || 'Addon',
+          postTitle: addon.description || `Search streams via ${addon.name || 'Addon'}`,
+          quality: 'Multi',
+          languages: [],
+          size: null,
+          isTorrent: true,
+          isAddon: true,
+          addon: addon,
+        }));
+      setSources(addonSources);
+    } else if (Array.isArray(initialSources) && initialSources.length > 0) {
+      setSources(initialSources);
+    } else if (targetSourceCard) {
+      setSources([targetSourceCard]);
+    }
 
     try {
       let effectiveMeta = {
@@ -696,98 +789,212 @@ const StreamListScreen = ({ route, navigation }) => {
 
       let effectiveStreamId = effectiveMeta?.imdb_id || effectiveMeta?.imdbId || (String(id).startsWith('tt') ? id : '') || id;
 
-      // Fallback: If effectiveStreamId still does not have 'tt...', resolve via TMDB external_ids
-      if (!String(effectiveStreamId).startsWith('tt')) {
-        const rawId = String(id || effectiveMeta?.tmdbId || '');
-        const numericId = effectiveMeta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
-        if (numericId) {
-          try {
-            const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
-            const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=4ef0d7355d9ffb5151e987764708ce96`, {
-              headers: { 'User-Agent': 'Mozilla/5.0' },
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data?.imdb_id && typeof data.imdb_id === 'string' && data.imdb_id.startsWith('tt')) {
-                effectiveStreamId = data.imdb_id;
-                effectiveMeta.imdb_id = data.imdb_id;
-                effectiveMeta.imdbId = data.imdb_id;
+      // Parallel/asynchronous IMDb ID resolution for Stremio addons (does not block site scrapers)
+      const resolveImdbPromise = (async () => {
+        let streamId = effectiveStreamId;
+        if (!String(streamId).startsWith('tt')) {
+          const rawId = String(id || effectiveMeta?.tmdbId || '');
+          const numericId = effectiveMeta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
+          if (numericId) {
+            try {
+              const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
+              const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=${TMDB_API_KEY}`, {
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+              });
+              if (res.ok) {
+                const data = await res.json();
+                if (data?.imdb_id && typeof data.imdb_id === 'string' && data.imdb_id.startsWith('tt')) {
+                  streamId = data.imdb_id;
+                  effectiveStreamId = data.imdb_id;
+                  effectiveMeta.imdb_id = data.imdb_id;
+                  effectiveMeta.imdbId = data.imdb_id;
+                }
               }
-            }
-          } catch (_) {}
+            } catch (_) {}
+          }
         }
-      }
+        return streamId;
+      })();
 
-      // PHASE 1A: Priority stream resolution if user specifically arrived with a selected provider or addon
-      let priorityStreamPromise = Promise.resolve([]);
-      if (targetProvider) {
-        priorityStreamPromise = extensionManager.getStreamForProvider(
-          targetProvider,
-          targetPostLink || null,
-          { ...effectiveMeta, targetProvider, targetPostLink, targetPostTitle },
-          streamType,
-          season,
-          episode,
-          signal
-        ).then(fetched => {
+      if (hasTargetProv) {
+        // Targeted provider flow: prioritize and request streams ONLY for the chosen provider!
+        // No full provider fan-out or auto-extraction of 15 other providers.
+        setLoadingSourceIds(prev => new Set(prev).add(targetProvider));
+        try {
+          const fetched = await extensionManager.getStreamForProvider(
+            targetProvider,
+            targetPostLink || null,
+            { ...effectiveMeta, targetProvider, targetPostLink, targetPostTitle },
+            streamType,
+            season,
+            episode,
+            signal,
+            null,
+            targetAltPostLinks || (targetSource?.altPostLinks) || null
+          );
           if (Array.isArray(fetched) && fetched.length > 0) {
             queueStreams(fetched, signal);
             setActiveAddonTab(targetProviderName || targetProvider);
+            setFailedSourceIds(prev => {
+              if (!prev.has(targetProvider)) return prev;
+              const next = new Set(prev);
+              next.delete(targetProvider);
+              return next;
+            });
+          } else {
+            setFailedSourceIds(prev => new Set(prev).add(targetProvider));
           }
-          return fetched;
-        }).catch(err => {
+        } catch (err) {
           console.warn('[StreamListScreen] targetProvider stream error:', err?.message);
-          return [];
-        });
-      } else if (targetAddon || targetAddonId) {
-        const foundAddon = targetAddon || (addons || []).find(a => (targetAddonId && a.id === targetAddonId) || (targetAddonName && a.name === targetAddonName));
-        if (foundAddon) {
-          priorityStreamPromise = fetchStreamsFromAddon(
-            foundAddon,
-            streamType,
-            effectiveStreamId,
-            season,
-            episode,
-            signal
-          ).then(fetched => {
-            if (Array.isArray(fetched) && fetched.length > 0) {
-              queueStreams(fetched, signal);
-              setActiveAddonTab(foundAddon.name || 'Addon');
-            }
-            return fetched;
-          }).catch(err => {
-            console.warn('[StreamListScreen] targetAddon stream error:', err?.message);
-            return [];
+          setFailedSourceIds(prev => new Set(prev).add(targetProvider));
+        } finally {
+          setLoadingSourceIds(prev => {
+            const next = new Set(prev);
+            next.delete(targetProvider);
+            return next;
           });
+          if (!signal?.aborted) {
+            setLoadingStreams(false);
+          }
         }
-      } else {
-        // Auto-query all stream-capable addons (Torrentio, etc.) so streams load immediately
-        const streamAddons = effectiveAddons.filter(a => isStreamCapableAddon(a.resources));
-        priorityStreamPromise = Promise.allSettled(
-          streamAddons.map(addon =>
-            fetchStreamsFromAddon(
-              addon,
+      } else if (hasTargetAddn) {
+        // Targeted addon flow: query streams ONLY for the chosen addon!
+        const foundAddon = targetAddon || (addons || []).find(a => (targetAddonId && a.id === targetAddonId) || (targetAddonName && a.name === targetAddonName));
+        const addonKey = foundAddon?.id ? `addon_${foundAddon.id}` : (targetAddonName || targetAddonId);
+        if (foundAddon) {
+          setLoadingSourceIds(prev => new Set(prev).add(addonKey));
+          try {
+            const targetStreamId = await resolveImdbPromise;
+            const fetched = await fetchStreamsFromAddon(
+              foundAddon,
               streamType,
-              effectiveStreamId,
+              targetStreamId,
               season,
               episode,
               signal
-            ).then(fetched => {
+            );
+            if (Array.isArray(fetched) && fetched.length > 0) {
+              queueStreams(fetched, signal);
+              setActiveAddonTab(foundAddon.name || 'Addon');
+              setFailedSourceIds(prev => {
+                if (!prev.has(addonKey)) return prev;
+                const next = new Set(prev);
+                next.delete(addonKey);
+                return next;
+              });
+            } else {
+              setFailedSourceIds(prev => new Set(prev).add(addonKey));
+            }
+          } catch (err) {
+            console.warn('[StreamListScreen] targetAddon stream error:', err?.message);
+            setFailedSourceIds(prev => new Set(prev).add(addonKey));
+          } finally {
+            setLoadingSourceIds(prev => {
+              const next = new Set(prev);
+              next.delete(addonKey);
+              return next;
+            });
+            if (!signal?.aborted) {
+              setLoadingStreams(false);
+            }
+          }
+        }
+      } else {
+        // General Search view: query all stream-capable addons and site scrapers in parallel
+        const streamAddons = effectiveAddons.filter(a => isStreamCapableAddon(a.resources));
+        const addonsPromise = Promise.allSettled(
+          streamAddons.map(async (addon) => {
+            try {
+              const streamId = await resolveImdbPromise;
+              const fetched = await fetchStreamsFromAddon(
+                addon,
+                streamType,
+                streamId,
+                season,
+                episode,
+                signal
+              );
               if (Array.isArray(fetched) && fetched.length > 0) {
                 queueStreams(fetched, signal);
+                if (!signal?.aborted) {
+                  setLoadingStreams(false); // Progressive early unblock as soon as streams arrive
+                }
               }
               return fetched;
-            }).catch(err => {
+            } catch (err) {
               console.warn('[StreamListScreen] Addon auto-stream fetch error:', addon.name, err?.message);
               return [];
-            })
-          )
+            }
+          })
         );
-      }
 
-      // PHASE 1B: Site scraper fast discovery (getSearchPosts only, on-demand without auto-extracting streams)
+        const addSource = (sourceCard) => {
+          if (signal?.aborted) return;
+          setSources(prev => {
+            if (prev.some(s => s.providerValue === sourceCard.providerValue)) return prev;
+            return [...prev, sourceCard];
+          });
+        };
+
+        const handleProviderStatus = (statusObj) => {
+          if (signal?.aborted || !statusObj?.providerValue) return;
+          setProviderStatuses(prev => ({
+            ...prev,
+            [statusObj.providerValue]: {
+              ...(prev[statusObj.providerValue] || {}),
+              ...statusObj,
+            },
+          }));
+        };
+
+        const scrapersPromise = extensionManager.getProviderPosts(
+          effectiveMeta,
+          streamType,
+          signal,
+          addSource,
+          handleProviderStatus,
+          (providerStreams) => {
+            queueStreams(providerStreams, signal);
+            if (!signal?.aborted && Array.isArray(providerStreams) && providerStreams.length > 0) {
+              setLoadingStreams(false); // Progressive early unblock as soon as first scraper streams land
+            }
+          },
+          4 // Auto-extract top 4 matched providers (prevents rate-limiter queue exhaustion)
+        ).catch(err => {
+          console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
+          return [];
+        });
+
+        await Promise.allSettled([addonsPromise, scrapersPromise]);
+      }
+    } catch (e) {
+      console.warn('[StreamListScreen] loadStreams error:', e?.message || e);
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingStreams(false);
+      }
+    }
+  }, [addons, queueStreams, meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAltPostLinks, targetSource, initialSources, targetAddon, targetAddonId, targetAddonName, targetSourceCard]);
+
+  // On-demand search all providers when requested from a single-target flow
+  const handleSearchAllProviders = useCallback(async () => {
+    if (loadingStreams) return;
+    setLoadingStreams(true);
+    try {
+      let effectiveMeta = {
+        ...(typeof meta === 'object' ? meta : {}),
+        name: meta?.name || meta?.title || 'Media',
+        year: meta?.year || meta?.releaseInfo || '',
+        imdbId: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
+        imdb_id: meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : ''),
+        tmdbId: meta?.tmdb_id || meta?.tmdbId || (String(id).startsWith('tmdb:') ? String(id).replace('tmdb:', '') : (/^\d+$/.test(String(id)) ? String(id) : '')),
+        id,
+        type: streamType,
+        season,
+        episode,
+      };
+
       const addSource = (sourceCard) => {
-        if (signal?.aborted) return;
         setSources(prev => {
           if (prev.some(s => s.providerValue === sourceCard.providerValue)) return prev;
           return [...prev, sourceCard];
@@ -795,7 +1002,7 @@ const StreamListScreen = ({ route, navigation }) => {
       };
 
       const handleProviderStatus = (statusObj) => {
-        if (signal?.aborted || !statusObj?.providerValue) return;
+        if (!statusObj?.providerValue) return;
         setProviderStatuses(prev => ({
           ...prev,
           [statusObj.providerValue]: {
@@ -805,30 +1012,21 @@ const StreamListScreen = ({ route, navigation }) => {
         }));
       };
 
-      const scrapersPromise = extensionManager.getProviderPosts(
+      await extensionManager.getProviderPosts(
         effectiveMeta,
         streamType,
-        signal,
+        abortControllerRef.current?.signal,
         addSource,
         handleProviderStatus,
-        // Auto-resolve the first few matched providers so playable streams
-        // start appearing without the user tapping cards one by one.
-        (providerStreams) => queueStreams(providerStreams, signal),
-        15 // auto-resolve matched providers up to limit; remaining providers stay tap-to-load
-      ).catch(err => {
-        console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
-        return [];
-      });
-
-      await Promise.allSettled([priorityStreamPromise, scrapersPromise]);
+        (providerStreams) => queueStreams(providerStreams, abortControllerRef.current?.signal),
+        15
+      );
     } catch (e) {
-      console.warn('[StreamListScreen] loadStreams error:', e?.message || e);
+      console.warn('[StreamListScreen] handleSearchAllProviders error:', e?.message || e);
     } finally {
-      if (!signal?.aborted) {
-        setLoadingStreams(false);
-      }
+      setLoadingStreams(false);
     }
-  }, [addons, queueStreams, meta, streamType, id, season, episode, targetProvider, targetProviderName, targetPostLink, targetPostTitle, targetAddon]);
+  }, [loadingStreams, meta, id, streamType, season, episode, queueStreams]);
 
   // PHASE 2: When user taps a provider or addon source card, extract streams for THAT specific source
   const handleSourceTap = useCallback(async (source) => {
@@ -851,7 +1049,7 @@ const StreamListScreen = ({ route, navigation }) => {
         if (numericId) {
           try {
             const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
-            const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=4ef0d7355d9ffb5151e987764708ce96`, {
+            const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=${TMDB_API_KEY}`, {
               headers: { 'User-Agent': 'Mozilla/5.0' },
             });
             if (res.ok) {
@@ -1186,10 +1384,11 @@ const StreamListScreen = ({ route, navigation }) => {
       stream={item}
       index={index}
       theme={theme}
+      selectedTab={activeAddonTab}
       onPlay={handlePlay}
       onLongPress={handleLongPress}
     />
-  ), [theme, handlePlay, handleLongPress]);
+  ), [theme, activeAddonTab, handlePlay, handleLongPress]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
@@ -1245,9 +1444,18 @@ const StreamListScreen = ({ route, navigation }) => {
                   <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
                     Available Sources ({filteredSources.length})
                   </Text>
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>
-                    Tap to load streams
-                  </Text>
+                  {hasTargetChoice ? (
+                    <TouchableOpacity onPress={handleSearchAllProviders} disabled={loadingStreams} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Ionicons name="search-outline" size={12} color={theme.colors.primary} />
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.primary }}>
+                        Search All Sources
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>
+                      Tap to load streams
+                    </Text>
+                  )}
                 </View>
                 {Object.keys(providerStatuses).length > 0 && (
                   <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textSecondary, marginBottom: 6 }}>
@@ -1303,9 +1511,11 @@ const StreamListScreen = ({ route, navigation }) => {
                 )}
                 <ActivityIndicator size="small" color={theme.colors.primary} />
                 <Text style={[styles.loadingStatusText, { color: theme.colors.textSecondary, marginTop: 10, fontSize: 13, textAlign: 'center', fontWeight: '600' }]}>
-                  {filteredSources.length > 0
-                    ? `Searching providers... Found ${filteredSources.length} provider(s)`
-                    : 'Searching addons & providers...'}
+                  {hasTargetChoice
+                    ? `Loading streams from ${targetProviderName || targetAddonName || 'selected source'}...`
+                    : (filteredSources.length > 0
+                        ? `Searching providers... Found ${filteredSources.length} provider(s)`
+                        : 'Searching addons & providers...')}
                 </Text>
               </View>
             ) : null

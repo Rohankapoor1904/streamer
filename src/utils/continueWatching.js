@@ -386,14 +386,23 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
     const streamType = isSeries ? 'series' : 'movie';
     const resumePosition = Math.max(0, Number(item.position) || 0);
 
-    // 1. Resolve full meta if missing or shallow
+    // 1. Resolve full meta if missing or shallow, or if series is missing full videos list
     let resolvedMeta = item.meta || null;
-    if (!resolvedMeta || !resolvedMeta.name || !resolvedMeta.description) {
+    const isSeriesMissingVideos = isSeries && (!resolvedMeta || !Array.isArray(resolvedMeta.videos) || resolvedMeta.videos.length === 0);
+    if (!resolvedMeta || !resolvedMeta.name || !resolvedMeta.description || isSeriesMissingVideos) {
       try {
         const fetched = await fetchMetaDetail(streamType, mediaId);
         if (fetched) resolvedMeta = fetched;
       } catch (_) {}
     }
+
+    const seriesVideos = (resolvedMeta && Array.isArray(resolvedMeta.videos) && resolvedMeta.videos.length > 0)
+      ? resolvedMeta.videos
+      : (Array.isArray(item?.meta?.videos) && item.meta.videos.length > 0)
+        ? item.meta.videos
+        : (Array.isArray(item?.episodeList) && item.episodeList.length > 0)
+          ? item.episodeList
+          : [];
 
     const finalMeta = {
       ...(typeof resolvedMeta === 'object' && resolvedMeta ? resolvedMeta : {}),
@@ -403,6 +412,7 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
       type: streamType,
       poster: item.poster || resolvedMeta?.poster || '',
       background: item.background || resolvedMeta?.background || item.poster || '',
+      ...(seriesVideos.length > 0 ? { videos: seriesVideos } : {}),
     };
 
     // 2. Fetch fresh stream in real-time
@@ -499,6 +509,7 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
           episode: episode,
           mediaType: streamType,
           meta: finalMeta,
+          episodeList: seriesVideos,
           availableStreams: freshStreams,
           targetProvider: item.targetProvider || null,
           targetProviderName: item.targetProviderName || null,
@@ -561,6 +572,11 @@ export const removeContinueItem = async (id, season, episode) => {
   } catch (_) { }
 };
 
+export const markWatched = async (id, season, episode) => {
+  if (!id) return;
+  await removeContinueItem(id, season, episode);
+};
+
 export const clearContinueList = async () => {
   try {
     await AsyncStorage.removeItem(STORAGE_KEY);
@@ -576,4 +592,5 @@ export default {
   resumeContinueWatchingItem,
   removeContinueItem,
   clearContinueList,
+  markWatched,
 };

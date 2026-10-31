@@ -4,6 +4,7 @@ import {
   getCrashReporter,
   getAllLogs,
   clearLogs,
+  redactSensitiveData,
 } from '../../src/utils/logger';
 
 describe('Logger & Crash Reporting Service', () => {
@@ -116,5 +117,33 @@ describe('Logger & Crash Reporting Service', () => {
     expect(logs[0].message).toBe('String error message');
 
     global.__DEV__ = origDev;
+  });
+
+  test('redactSensitiveData redacts tokens, cookies, API keys, magnet links and signed URLs (Phase 6)', () => {
+    const rawUrl = 'https://api.tmdb.org/3/search/movie?api_key=secret123456789&query=batman';
+    const redactedUrl = redactSensitiveData(rawUrl);
+    expect(redactedUrl).toContain('api_key=[REDACTED]');
+    expect(redactedUrl).not.toContain('secret123456789');
+
+    const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test';
+    expect(redactSensitiveData(magnet)).toBe('magnet:?[REDACTED]');
+
+    const payload = {
+      user: 'alice',
+      token: 'jwt.token.secret123',
+      cookie: 'session=abcdef123456',
+      normalProp: 'visibleValue',
+      nested: {
+        apiKey: 'key_xyz987654321',
+        url: 'https://cdn.example.com/stream.mp4?token=sig_98765',
+      },
+    };
+    const cleaned = redactSensitiveData(payload);
+    expect(cleaned.user).toBe('alice');
+    expect(cleaned.normalProp).toBe('visibleValue');
+    expect(cleaned.token).toBe('[REDACTED]');
+    expect(cleaned.cookie).toBe('[REDACTED]');
+    expect(cleaned.nested.apiKey).toBe('[REDACTED]');
+    expect(cleaned.nested.url).toContain('token=[REDACTED]');
   });
 });

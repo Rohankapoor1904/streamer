@@ -67,7 +67,7 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
         });
 
         test('VLC muted prop reliably handles mute state without permanent silencing from async load state', () => {
-            expect(playerScreenSrc).toContain('muted={muted || isMutedSeeking || volume <= 0.001}');
+            expect(playerScreenSrc).toContain('muted={muted || volume <= 0.001}');
         });
 
         test('onVlcPlaying sets isFirstFrameRendered ref to true', () => {
@@ -98,3 +98,4 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
         });
     });
 });
+

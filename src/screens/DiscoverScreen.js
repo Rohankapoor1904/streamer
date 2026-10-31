@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useEffect, useMemo, useRef, useState, useCallback, memo } from 'react';
 import {
     ActivityIndicator,
@@ -23,6 +24,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Network from 'expo-network';
 import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, searchMetas, getOptimizedImageUrl } from '../utils/cinemeta';
 import { useTheme } from '../context/ThemeContext';
+import { useDownloadApp } from '../context/DownloadContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { useFocusEffect } from '@react-navigation/native';
@@ -431,12 +433,33 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
 
 const DiscoverScreen = ({ navigation }) => {
     const { theme: contextTheme, isDark } = useTheme();
+    const { likedItems = [] } = useDownloadApp() || {};
     const theme = contextTheme || (isDark ? darkTheme : lightTheme) || darkTheme;
     const [query, setQuery] = useState('');
     const [searchMovies, setSearchMovies] = useState([]);
     const [searchSeries, setSearchSeries] = useState([]);
     const [isSearchFocused, setIsSearchFocused] = useState(false);
     const searchInputRef = useRef(null);
+    const searchSeqRef = useRef(0);
+    const [searchHistory, setSearchHistory] = useState([]);
+
+    useEffect(() => {
+        AsyncStorage.getItem('@adm_search_history_v1')
+            .then((res) => {
+                if (res) {
+                    const parsed = JSON.parse(res);
+                    if (Array.isArray(parsed)) setSearchHistory(parsed);
+                }
+            })
+            .catch(() => {});
+    }, []);
+
+    const handleClearSearchHistory = useCallback(async () => {
+        setSearchHistory([]);
+        try {
+            await AsyncStorage.removeItem('@adm_search_history_v1');
+        } catch (_) {}
+    }, []);
 
     const [activeTab, setActiveTab] = useState('movie');
     const [activeGenre, setActiveGenre] = useState('Default');
@@ -629,12 +652,29 @@ const DiscoverScreen = ({ navigation }) => {
             setSearchSeries([]);
             return;
         }
+
+        const seq = ++searchSeqRef.current;
         setIsFetching(true);
         try {
+            // Save search to history if >= 2 characters
+            if (trimmed.length >= 2) {
+                AsyncStorage.getItem('@adm_search_history_v1')
+                    .then((res) => {
+                        const prev = res ? JSON.parse(res) : [];
+                        const updated = [trimmed, ...(Array.isArray(prev) ? prev.filter(q => q && q.toLowerCase() !== trimmed.toLowerCase()) : [])].slice(0, 8);
+                        setSearchHistory(updated);
+                        AsyncStorage.setItem('@adm_search_history_v1', JSON.stringify(updated)).catch(() => {});
+                    })
+                    .catch(() => {});
+            }
+
             const [movieResults, seriesResults] = await Promise.all([
                 searchMetas('movie', trimmed),
                 searchMetas('series', trimmed),
             ]);
+
+            // Request cancellation guard: ignore stale results if user typed a newer query
+            if (seq !== searchSeqRef.current) return;
 
             const rankResults = (list) => {
                 const lower = trimmed.toLowerCase();
@@ -1012,6 +1052,64 @@ const DiscoverScreen = ({ navigation }) => {
                     </View>
                 )}
 
+                {/* My List / Saved Bookmarks Section (Phase 1) */}
+                {likedItems && likedItems.length > 0 && !query.trim() && (
+                    <View style={styles.cwSectionWrap}>
+                        <View style={styles.cwHeaderRow}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="bookmark" size={18} color="#EC4899" />
+                                <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>My List</Text>
+                                <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 10, backgroundColor: 'rgba(236, 72, 153, 0.15)' }}>
+                                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#EC4899' }}>{likedItems.length}</Text>
+                                </View>
+                            </View>
+                            <TouchableOpacity
+                                onPress={() => navigation.navigate('Library')}
+                                style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+                            >
+                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.primary }}>See All</Text>
+                                <Ionicons name="chevron-forward" size={14} color={theme.colors.primary} />
+                            </TouchableOpacity>
+                        </View>
+                        <FlatList
+                            data={likedItems}
+                            horizontal
+                            keyExtractor={(i) => i.id || i.name}
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={styles.horizontalList}
+                            keyboardShouldPersistTaps="handled"
+                            initialNumToRender={4}
+                            maxToRenderPerBatch={4}
+                            windowSize={4}
+                            removeClippedSubviews={Platform.OS === 'android'}
+                            renderItem={({ item }) => (
+                                <AnimatedCard
+                                    style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
+                                    onPress={() => handleItemPress(item, item.type || 'movie')}
+                                >
+                                    <View style={styles.horizontalPosterWrap}>
+                                        <HorizontalPoster item={item} theme={theme} />
+                                        {item.imdbRating ? (
+                                            <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
+                                                <Ionicons name="star" size={8} color={theme.colors.gold} />
+                                                <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
+                                            </View>
+                                        ) : null}
+                                    </View>
+                                    <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                                        {item.name || item.title}
+                                    </Text>
+                                    {item.year || item.type ? (
+                                        <Text style={{ fontSize: 11, color: theme.colors.textTertiary, marginTop: 2 }}>
+                                            {item.year ? `${item.year} • ` : ''}{item.type === 'series' ? 'Series' : 'Movie'}
+                                        </Text>
+                                    ) : null}
+                                </AnimatedCard>
+                            )}
+                        />
+                    </View>
+                )}
+
                 {/* Now In Theaters / Just Released Section */}
                 {nowPlayingList && nowPlayingList.length > 0 && !query.trim() && (
                     <View style={styles.cwSectionWrap}>
@@ -1153,7 +1251,7 @@ const DiscoverScreen = ({ navigation }) => {
         );
     }, [
         featuredItem, heroUri, heroImgError, heroLogoError, query, activeGenre, activeTab, theme,
-        continueList, renderCwItem, navigation,
+        continueList, likedItems, renderCwItem, navigation,
         nowPlayingList, renderCarouselItem,
         trendingCarouselList,
         activeCategory, handleCategoryChange, sortBy,
@@ -1222,6 +1320,32 @@ const DiscoverScreen = ({ navigation }) => {
                             </TouchableOpacity>
                         )}
                     </TouchableOpacity>
+
+                    {/* Recent Search History Chips (Phase 5) */}
+                    {isSearchFocused && !query.trim() && searchHistory.length > 0 && (
+                        <View style={{ marginHorizontal: 16, marginBottom: 10, padding: 12, borderRadius: 12, backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderWidth: 1, borderColor: theme.colors.glassBorder }}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <Ionicons name="time-outline" size={14} color={theme.colors.textSecondary} />
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: theme.colors.textSecondary }}>Recent Searches</Text>
+                                </View>
+                                <TouchableOpacity onPress={handleClearSearchHistory}>
+                                    <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>Clear All</Text>
+                                </TouchableOpacity>
+                            </View>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                                {searchHistory.map((hist, idx) => (
+                                    <TouchableOpacity
+                                        key={idx}
+                                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: theme.colors.cardBackgroundAlt || 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: theme.colors.glassBorder }}
+                                        onPress={() => setQuery(hist)}
+                                    >
+                                        <Text style={{ fontSize: 12, color: theme.colors.text }}>{hist}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
+                        </View>
+                    )}
 
                     {/* Segmented Tab Switcher (Movies vs Series) */}
                     {!isSearching && (
@@ -1384,19 +1508,33 @@ const DiscoverScreen = ({ navigation }) => {
                         <FlashList
                             key="discover-grid-list"
                             data={sortedCatalogData}
-                        keyExtractor={(item) => item.id || item.imdb_id || item.name}
-                        renderItem={renderGridItem}
-                        numColumns={3}
-                        estimatedItemSize={210}
-                        drawDistance={Math.round(SCREEN_HEIGHT * 0.8)}
-                        contentContainerStyle={styles.listContainer}
-                        onEndReached={handleLoadMore}
-                        onEndReachedThreshold={0.5}
-                        ListFooterComponent={renderFooter}
-                        keyboardShouldPersistTaps="handled"
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={theme.colors.primary} />}
-                        ListHeaderComponent={listHeaderComponent}
-                    />
+                            keyExtractor={(item) => item.id || item.imdb_id || item.name}
+                            renderItem={renderGridItem}
+                            numColumns={3}
+                            estimatedItemSize={210}
+                            drawDistance={Math.round(SCREEN_HEIGHT * 0.8)}
+                            contentContainerStyle={styles.listContainer}
+                            onEndReached={handleLoadMore}
+                            onEndReachedThreshold={0.5}
+                            ListFooterComponent={renderFooter}
+                            keyboardShouldPersistTaps="handled"
+                            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={theme.colors.primary} />}
+                            ListHeaderComponent={listHeaderComponent}
+                            ListEmptyComponent={
+                                !isFetching ? (
+                                    <EmptyState
+                                        icon="film-outline"
+                                        title="No Titles Found"
+                                        subtitle="Check your internet connection or try switching categories or refreshing."
+                                        action={{
+                                            label: "Reload Catalog",
+                                            onPress: handleRefresh,
+                                        }}
+                                        colors={theme.colors}
+                                    />
+                                ) : null
+                            }
+                        />
                     )
                 )}
             </KeyboardAvoidingView>
@@ -1492,6 +1630,23 @@ const DiscoverScreen = ({ navigation }) => {
                         >
                             <Ionicons name="play-circle-outline" size={20} color={theme.colors.primary} style={{ marginRight: 12 }} />
                             <Text style={[styles.cwMenuOptionText, { color: theme.colors.primary, fontWeight: '700' }]}>Resume Playback</Text>
+                        </TouchableOpacity>
+
+                        {/* Mark as Watched (Phase 1) */}
+                        <TouchableOpacity
+                            style={[styles.cwMenuOption, { borderBottomColor: theme.colors.borderLight || theme.colors.border }]}
+                            onPress={async () => {
+                                const item = selectedCwItem;
+                                setSelectedCwItem(null);
+                                try {
+                                    await ContinueWatching.markWatched(item.id, item.season, item.episode);
+                                } catch (e) {
+                                    console.error('Failed to mark item watched:', e);
+                                }
+                            }}
+                        >
+                            <Ionicons name="checkmark-done-circle-outline" size={20} color={theme.colors.primary || '#38BDF8'} style={{ marginRight: 12 }} />
+                            <Text style={[styles.cwMenuOptionText, { color: theme.colors.text }]}>Mark as Watched</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity

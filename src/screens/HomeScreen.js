@@ -71,6 +71,7 @@ export default function HomeScreen() {
     cancelDownload,
     clearCompleted,
     saveFileToMediaLibrary,
+    moveQueueItem,
     settings,
   } = useDownloadApp();
   const [url, setUrl] = useState('');
@@ -253,6 +254,14 @@ export default function HomeScreen() {
             <Text style={[styles.filename, { color: theme.colors.text }]} numberOfLines={1}>
               {item.filename}
             </Text>
+            {item.status === 'Error' && Boolean(item.failureReason) && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, backgroundColor: 'rgba(239, 68, 68, 0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
+                <Ionicons name="alert-circle" size={11} color={theme.colors.error} />
+                <Text style={{ fontSize: 10, color: theme.colors.error, flex: 1 }} numberOfLines={1}>
+                  {item.failureReason}
+                </Text>
+              </View>
+            )}
             <View style={styles.badgeRow}>
               <View style={[styles.statusBadge, { backgroundColor: statusCfg.bg }]}>
                 <Ionicons name={statusCfg.icon} size={11} color={statusCfg.color} />
@@ -347,6 +356,25 @@ export default function HomeScreen() {
 
         {/* Card Action Row */}
         <View style={styles.actionRow}>
+          {item.status === 'Queued' && typeof moveQueueItem === 'function' && (
+            <View style={{ flexDirection: 'row', gap: 4, marginRight: 'auto' }}>
+              <TouchableOpacity
+                style={[styles.actionBtn, { backgroundColor: theme.colors.chipNeutral, paddingHorizontal: 8 }]}
+                onPress={() => moveQueueItem(item.id, 'up')}
+                accessibilityLabel="Move up in download queue"
+              >
+                <Ionicons name="arrow-up" size={13} color={theme.colors.textSecondary} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.actionBtn, { backgroundColor: theme.colors.chipNeutral, paddingHorizontal: 8 }]}
+                onPress={() => moveQueueItem(item.id, 'down')}
+                accessibilityLabel="Move down in download queue"
+              >
+                <Ionicons name="arrow-down" size={13} color={theme.colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          )}
+
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
             onPress={() => primaryAction(item.id)}
@@ -365,7 +393,7 @@ export default function HomeScreen() {
         </View>
       </View>
     );
-  }, [theme, pauseDownload, resumeDownload, cancelDownload]);
+  }, [theme, pauseDownload, resumeDownload, cancelDownload, moveQueueItem]);
 
   const handleSaveToGallery = useCallback(async (item) => {
     if (!item?.fileUri) return;

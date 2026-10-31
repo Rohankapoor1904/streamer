@@ -48,6 +48,7 @@ import {
     View,
     StatusBar,
     findNodeHandle,
+    NativeModules,
 } from 'react-native';
 import * as NavigationBar from 'expo-navigation-bar';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
@@ -56,8 +57,10 @@ import * as IntentLauncher from 'expo-intent-launcher';
 import * as Network from 'expo-network';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as FileSystem from 'expo-file-system';
+import * as MediaLibrary from 'expo-media-library';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { getSystemVolume, setSystemVolume, addVolumeListener } from '../utils/systemVolume';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -73,7 +76,15 @@ import * as DocumentPicker from 'expo-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import VideoTrimModal from '../components/VideoTrimModal';
+import { TMDB_API_KEY } from '../config/tmdb';
 import { useTheme } from '../context/ThemeContext';
+import {
+    standardHeight,
+    getPlaybackQuality,
+    getQualityIconName,
+    cleanServerTitle,
+    findSameServer,
+} from '../utils/playbackQuality';
 
 // --- VLC Player ----------------------------------------------------------------
 let VlcPlayer = null;
@@ -96,6 +107,7 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // which prevents flooding the JS thread and starving VLC bridge event handling.
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
+const BUFFERING_DEBOUNCE_MS = 250;
 // Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
 // rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
 const TV_INTERACTION_DEBOUNCE_MS = 300;
@@ -543,276 +555,324 @@ const LiveClockHud = React.memo(({ clockMode, endsAtText, onCycleClockMode }) =>
 // out every ~250ms which was one of the main causes of player unresponsiveness.
 const BottomMenuRow = React.memo(({
     torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
-    contentFit = 'contain', muted = false, isExternalLoading = false,
-    isSeries = false, onEpisodesOpen,
+    contentFit = 'contain', muted = false, _isExternalLoading = false,
+    isSeries = false, hasEpisodes = false, onEpisodesOpen,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
-    onCycleContentFit, onToggleMute, onExternalPlay, onTrimOpen,
-    audioLabel, activeQualityLabel, qualityIconName = 'help-circle-outline', activeVideoHeight = 0,
+    onCycleContentFit,     onToggleMute, _onExternalPlay, _onTrimOpen,
+    audioLabel, activeQualityLabel, activeVideoHeight = 0,
     accentColor = '#8B5CF6',
     sleepTimerMinutes = null,
-    sleepRemainingSec = null,
-    onSleepOpen,
+    _sleepRemainingSec = null,
+    _onSleepOpen,
     isRepeat = false,
     onToggleRepeat,
-    onSnapshot,
     onTakeSnapshot,
     availableAudioTracksCount = 0,
     selectedAudioTrack = -1,
+    _streamsCount = 0,
+    _onStreamsOpen,
+    onMoreOpen,
+    onPip,
 }) => {
     const subtitleLabel = selectedTextTrack === -1
-        ? 'Subtitles'
+        ? 'None'
         : (() => {
             const found = availableTextTracks.find(t => t.id === selectedTextTrack);
             const name = found?.name;
-            if (!name) return `CC • Track ${selectedTextTrack}`;
+            if (!name) return `Track ${selectedTextTrack}`;
             const lower = name.toLowerCase();
-            if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'CC • HI';
-            if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'CC • ENG';
-            if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'CC • ESP';
-            if (lower.includes('french') || lower === 'fr' || lower === 'fra') return 'CC • FRA';
-            if (lower.includes('german') || lower === 'de' || lower === 'ger') return 'CC • GER';
-            if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'CC • TAM';
-            if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'CC • TEL';
-            if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'CC • KOR';
-            if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'CC • JPN';
-            const clean = name.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase();
-            return `CC • ${clean || 'ON'}`;
+            if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'Hindi';
+            if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'English';
+            if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'Spanish';
+            if (lower.includes('french') || lower === 'fr' || lower === 'fra') return 'French';
+            if (lower.includes('german') || lower === 'de' || lower === 'ger') return 'German';
+            if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'Tamil';
+            if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'Telugu';
+            if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'Korean';
+            if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'Japanese';
+            return name.length > 10 ? name.slice(0, 10) : name;
         })();
 
     const isQualityCustom = QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0;
     const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
     const isAspectCustom = contentFit !== 'contain';
     const isAudioActive = selectedAudioTrack !== -1 || availableAudioTracksCount > 1 || (Boolean(audioLabel) && !audioLabel.includes('Default') && !audioLabel.includes('AUD'));
-    const handleSnapshotPress = onSnapshot || onTakeSnapshot;
+    const isMoreActive = Boolean(sleepTimerMinutes) || isRepeat || muted;
     const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
 
     return (
         <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
+            style={styles.bottomMenuScroll}
+            showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.bottomMenuRow}
         >
-            {/* Torrent Files (if > 1) */}
-            {torrentFilesCount > 1 && (
-                <TouchableOpacity
-                    style={[styles.menuButton, styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]}
-                    onPress={onFilesOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel={`Files (${torrentFilesCount})`}
-                >
-                    <Ionicons name="list-outline" size={15} color={accentColor} />
-                    <Text style={[styles.menuButtonText, { color: accentColor }]}>
-                        {`Files (${torrentFilesCount})`}
-                    </Text>
-                </TouchableOpacity>
-            )}
-
-            {/* Subtitles selector */}
+            {/* 1. Audio Track (Vega Parity: waveform icon + Language) */}
             <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    selectedTextTrack !== -1 && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
-                onPress={onSubtitleOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="Subtitles"
-            >
-                <Ionicons
-                    name="chatbubble-ellipses-outline"
-                    size={15}
-                    color={selectedTextTrack !== -1 ? accentColor : '#fff'}
-                />
-                <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]}>
-                    {subtitleLabel}
-                </Text>
-            </TouchableOpacity>
-
-            {/* Audio track selector - shows only language text */}
-            <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    isAudioActive && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
+                style={styles.menuButton}
                 onPress={onAudioOpen}
                 activeOpacity={0.7}
                 accessibilityLabel="Audio Track"
             >
-                <Ionicons
-                    name="musical-notes-outline"
-                    size={15}
-                    color={isAudioActive ? accentColor : '#fff'}
+                <MaterialCommunityIcons
+                    name="waveform"
+                    size={19}
+                    color={isAudioActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                 />
                 <Text style={[styles.menuButtonText, isAudioActive && { color: accentColor }]}>
                     {displayAudioLabel}
                 </Text>
             </TouchableOpacity>
 
-            {/* Episodes (for series) */}
-            {isSeries && (
-                <TouchableOpacity
-                    style={styles.menuButton}
-                    onPress={onEpisodesOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel="Series Episodes"
-                >
-                    <Ionicons name="albums-outline" size={15} color="#fff" />
-                    <Text style={styles.menuButtonText}>Episodes</Text>
-                </TouchableOpacity>
-            )}
-
-            {/* Quality selector */}
+            {/* 2. Subtitles Track (Vega Parity: subtitles-outline icon + Language or 'None') */}
             <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    isQualityCustom && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
-                onPress={onQualityOpen}
+                style={styles.menuButton}
+                onPress={onSubtitleOpen}
                 activeOpacity={0.7}
-                accessibilityLabel="Quality"
+                accessibilityLabel="Subtitles"
             >
-                <Ionicons
-                    name={qualityIconName}
-                    size={15}
-                    color={isQualityCustom ? accentColor : '#fff'}
+                <MaterialCommunityIcons
+                    name="subtitles-outline"
+                    size={19}
+                    color={selectedTextTrack !== -1 ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                 />
-                <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]}>
-                    {activeQualityLabel}
+                <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]}>
+                    {subtitleLabel}
                 </Text>
             </TouchableOpacity>
 
-            {/* Playback Speed */}
+            {/* 3. Playback Speed */}
             <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    isSpeedCustom && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
+                style={styles.menuButton}
                 onPress={onSpeedOpen}
                 activeOpacity={0.7}
                 accessibilityLabel="Playback Speed"
             >
                 <Ionicons
                     name="speedometer-outline"
-                    size={15}
-                    color={isSpeedCustom ? accentColor : '#fff'}
+                    size={17}
+                    color={isSpeedCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                 />
                 <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]}>
                     {`${SPEED_OPTIONS[speedIndex]}x`}
                 </Text>
             </TouchableOpacity>
 
-            {/* Aspect Ratio / Content Fit */}
+            {/* 4. Picture in Picture */}
             <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    isAspectCustom && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
+                style={styles.menuButton}
+                onPress={onPip}
+                activeOpacity={0.7}
+                accessibilityLabel="Picture in Picture"
+            >
+                <MaterialCommunityIcons
+                    name="picture-in-picture-bottom-right-outline"
+                    size={19}
+                    color="rgba(255, 255, 255, 0.85)"
+                />
+                <Text style={styles.menuButtonText}>PIP</Text>
+            </TouchableOpacity>
+
+            {/* 5. Quality / Resolution */}
+            <TouchableOpacity
+                style={styles.menuButton}
+                onPress={onQualityOpen}
+                activeOpacity={0.7}
+                accessibilityLabel="Quality"
+            >
+                <MaterialCommunityIcons
+                    name="high-definition"
+                    size={20}
+                    color={isQualityCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                />
+                <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]}>
+                    {activeQualityLabel}
+                </Text>
+            </TouchableOpacity>
+
+            {/* 6. Aspect Ratio / Content Fit */}
+            <TouchableOpacity
+                style={styles.menuButton}
                 onPress={onCycleContentFit}
                 activeOpacity={0.7}
                 accessibilityLabel="Aspect Ratio"
             >
-                <Ionicons name="expand-outline" size={15} color={isAspectCustom ? accentColor : '#fff'} />
+                <MaterialCommunityIcons
+                    name="fit-to-screen-outline"
+                    size={19}
+                    color={isAspectCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                />
                 <Text style={[styles.menuButtonText, isAspectCustom && { color: accentColor }]}>
                     {CONTENT_FIT_LABELS[contentFit]}
                 </Text>
             </TouchableOpacity>
 
-            {/* Sleep Timer */}
+            {/* Quick playback actions */}
             <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    Boolean(sleepTimerMinutes) && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
-                onPress={onSleepOpen}
+                style={styles.menuButton}
+                onPress={onToggleMute}
                 activeOpacity={0.7}
-                accessibilityLabel="Sleep Timer"
+                accessibilityLabel={muted ? 'Unmute' : 'Mute'}
             >
                 <Ionicons
-                    name="moon-outline"
-                    size={15}
-                    color={Boolean(sleepTimerMinutes) ? accentColor : '#fff'}
+                    name={muted ? 'volume-mute-outline' : 'volume-high-outline'}
+                    size={18}
+                    color={muted ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                 />
-                <Text style={[styles.menuButtonText, Boolean(sleepTimerMinutes) && { color: accentColor }]}>
-                    {sleepTimerMinutes
-                        ? (sleepTimerMinutes === 'end' ? 'Sleep: End' : `Sleep: ${Math.ceil((sleepRemainingSec || 0) / 60)}m`)
-                        : 'Sleep'}
+                <Text style={[styles.menuButtonText, muted && { color: accentColor }]}>
+                    {muted ? 'Muted' : 'Sound'}
                 </Text>
             </TouchableOpacity>
 
-            {/* Repeat Mode */}
             <TouchableOpacity
-                style={[
-                    styles.menuButton,
-                    isRepeat && [styles.menuButtonActive, { borderColor: `${accentColor}88`, backgroundColor: `${accentColor}25` }]
-                ]}
+                style={styles.menuButton}
                 onPress={onToggleRepeat}
                 activeOpacity={0.7}
-                accessibilityLabel="Repeat Video"
+                accessibilityLabel="Repeat"
             >
                 <Ionicons
                     name="repeat-outline"
-                    size={15}
-                    color={isRepeat ? accentColor : '#fff'}
+                    size={18}
+                    color={isRepeat ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                 />
                 <Text style={[styles.menuButtonText, isRepeat && { color: accentColor }]}>
-                    {isRepeat ? 'Repeat: On' : 'Repeat'}
+                    Repeat
                 </Text>
             </TouchableOpacity>
 
-            {/* Frame Snapshot */}
             <TouchableOpacity
                 style={styles.menuButton}
-                onPress={handleSnapshotPress}
+                onPress={onTakeSnapshot}
                 activeOpacity={0.7}
-                accessibilityLabel="Capture Frame"
+                accessibilityLabel="Take Snapshot"
             >
-                <Ionicons name="camera-outline" size={15} color="#fff" />
+                <Ionicons name="camera-outline" size={18} color="rgba(255, 255, 255, 0.85)" />
                 <Text style={styles.menuButtonText}>Snapshot</Text>
             </TouchableOpacity>
 
-            {/* Mute / Unmute */}
+            {/* Torrent Files (if multi-file torrent) */}
+            {torrentFilesCount > 1 && (
+                <TouchableOpacity
+                    style={styles.menuButton}
+                    onPress={onFilesOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel={`Files (${torrentFilesCount})`}
+                >
+                    <Ionicons name="list-outline" size={17} color={accentColor} />
+                    <Text style={[styles.menuButtonText, { color: accentColor }]}>
+                        {`Files (${torrentFilesCount})`}
+                    </Text>
+                </TouchableOpacity>
+            )}
+
+            {/* More Options / Quick Settings */}
             <TouchableOpacity
-                style={[styles.menuButton, muted && styles.menuButtonMuted]}
-                onPress={onToggleMute}
+                style={styles.menuButton}
+                onPress={onMoreOpen}
                 activeOpacity={0.7}
-                accessibilityLabel={muted ? "Unmute" : "Mute"}
+                accessibilityLabel="More Options"
             >
                 <Ionicons
-                    name={muted ? "volume-mute-outline" : "volume-high-outline"}
-                    size={15}
-                    color={muted ? "#ef4444" : "#fff"}
+                    name="ellipsis-horizontal-circle-outline"
+                    size={17}
+                    color={isMoreActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                 />
-                <Text style={[styles.menuButtonText, muted && { color: "#ef4444" }]}>
-                    {muted ? 'Muted' : 'Mute'}
+                <Text style={[styles.menuButtonText, isMoreActive && { color: accentColor }]}>
+                    More
                 </Text>
-            </TouchableOpacity>
-
-            {/* Trim Clip */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onTrimOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="Trim Clip"
-            >
-                <Ionicons name="cut-outline" size={15} color="#f43f5e" />
-                <Text style={[styles.menuButtonText, { color: '#f43f5e' }]}>Trim</Text>
-            </TouchableOpacity>
-
-            {/* External Player */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onExternalPlay}
-                disabled={isExternalLoading}
-                activeOpacity={0.7}
-                accessibilityLabel="External Player"
-            >
-                {isExternalLoading ? (
-                    <ActivityIndicator size="small" color="#38bdf8" />
-                ) : (
-                    <Ionicons name="open-outline" size={15} color="#38bdf8" />
+                {isMoreActive && (
+                    <View style={[styles.activeDotIndicator, { backgroundColor: accentColor }]} />
                 )}
-                <Text style={[styles.menuButtonText, { color: '#38bdf8' }]}>External</Text>
             </TouchableOpacity>
         </ScrollView>
+    );
+});
+
+// --- Memoized Episode List Row (Vega Parity) -----------------------------------
+const PlayerEpisodeItem = React.memo(({
+    ep,
+    idx,
+    isActive,
+    fallbackUri,
+    imdbId,
+    onSelect
+}) => {
+    const epSeason = ep.season ?? 1;
+    const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
+    const [imgError, setImgError] = useState(false);
+
+    let rawThumb = ep.thumbnail || ep.still_path || ep.image || ep.poster || null;
+    if (rawThumb && typeof rawThumb === 'string') {
+        rawThumb = rawThumb.trim();
+        if (rawThumb.startsWith('//')) {
+            rawThumb = `https:${rawThumb}`;
+        } else if (/^http:\/\//i.test(rawThumb)) {
+            rawThumb = rawThumb.replace(/^http:\/\//i, 'https://');
+        } else if (!rawThumb.startsWith('http://') && !rawThumb.startsWith('https://')) {
+            rawThumb = `https://image.tmdb.org/t/p/w300/${rawThumb.replace(/^\/+/, '')}`;
+        }
+    } else {
+        rawThumb = null;
+    }
+
+    // High-resolution CDN Episode Still via Metahub (covers all IMDb series)
+    const metahubEpisodeStill = (imdbId && /^tt\d+/.test(imdbId))
+        ? `https://episodes.metahub.space/${imdbId}/${epSeason}/${epNumber}/w300.jpg`
+        : null;
+
+    const secureFallback = fallbackUri && typeof fallbackUri === 'string'
+        ? (fallbackUri.startsWith('//') ? `https:${fallbackUri}` : (/^http:\/\//i.test(fallbackUri) ? fallbackUri.replace(/^http:\/\//i, 'https://') : fallbackUri))
+        : null;
+
+    const primaryUri = rawThumb || metahubEpisodeStill;
+    const finalUri = (!imgError && primaryUri) ? primaryUri : secureFallback;
+
+    return (
+        <TouchableOpacity
+            style={[
+                styles.trackButton,
+                { marginVertical: 4, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
+                isActive && styles.trackButtonActive
+            ]}
+            onPress={() => onSelect({ season: epSeason, episode: epNumber, title: ep.title || ep.name })}
+            activeOpacity={0.75}
+        >
+            <View style={styles.episodeThumbWrapper}>
+                {finalUri ? (
+                    <Image
+                        source={{ uri: finalUri }}
+                        recyclingKey={finalUri}
+                        style={styles.episodeThumb}
+                        contentFit="cover"
+                        cachePolicy="memory-disk"
+                        onError={() => {
+                            if (!imgError && secureFallback && finalUri !== secureFallback) {
+                                setImgError(true);
+                            }
+                        }}
+                    />
+                ) : (
+                    <View style={styles.episodeThumb}>
+                        <Ionicons name="film-outline" size={16} color="rgba(255,255,255,0.4)" />
+                    </View>
+                )}
+                <View style={styles.episodeThumbPill}>
+                    <Text style={styles.episodeThumbPillText}>{`E${epNumber}`}</Text>
+                </View>
+            </View>
+            <View style={{ flex: 1 }}>
+                <Text style={[styles.trackButtonText, { marginLeft: 0, fontSize: 13 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
+                    {`S${epSeason} E${epNumber} • ${ep.title || ep.name || `Episode ${epNumber}`}`}
+                </Text>
+                {ep.overview || ep.description ? (
+                    <Text style={[styles.fileSizeText, { fontSize: 11, marginTop: 2 }, isActive && styles.fileSizeTextActive]} numberOfLines={2}>
+                        {ep.overview || ep.description}
+                    </Text>
+                ) : null}
+            </View>
+            {isActive && (
+                <Ionicons name="play-circle" size={22} color="#A78BFA" />
+            )}
+        </TouchableOpacity>
     );
 });
 
@@ -928,7 +988,13 @@ export default function PlayerScreen() {
         }
     }, [streamsList.length, id, mediaType, season, episode, meta, route.params, addons]);
 
-    const [streamsModalOpen, setStreamsModalOpen] = useState(false);
+    // Streams modal redirect: servers are unified into qualityMenuOpen tabbed sheet
+    const setStreamsModalOpen = useCallback((v) => {
+        if (v) {
+            setSourceMenuTab('servers');
+            setQualityMenuOpen(true);
+        }
+    }, []);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const [episodesModalOpen, setEpisodesModalOpen] = useState(false);
     const [trimModalOpen, setTrimModalOpen] = useState(false);
@@ -952,6 +1018,7 @@ export default function PlayerScreen() {
     const isResolvingNextEpRef = useRef(false);
     const [, setIsRefreshingStream] = useState(false);
     const isRefreshingStreamRef = useRef(false);
+    const streamRefreshRequestRef = useRef(0);
     // Detect if media is anime or animated (which typically have 85-90s intro songs)
     // vs regular TV/web series (which typically have 75-85s intro sequences).
     const isAnime = useMemo(() => {
@@ -986,26 +1053,100 @@ export default function PlayerScreen() {
     }, []);
     const [currentSeason, setCurrentSeason] = useState(season !== undefined ? Number(season) : 1);
     const [currentEpisode, setCurrentEpisode] = useState(episode !== undefined ? Number(episode) : 1);
-    const [episodesList, setEpisodesList] = useState(
-        meta?.videos || meta?.episodes || route.params?.episodeList || []
-    );
+    const initialEpisodes = useMemo(() => {
+        if (Array.isArray(meta?.videos) && meta.videos.length > 0) return meta.videos;
+        if (Array.isArray(route.params?.episodeList) && route.params.episodeList.length > 0) return route.params.episodeList;
+        if (Array.isArray(meta?.episodes) && meta.episodes.length > 0) return meta.episodes;
+        return [];
+    }, [meta?.videos, meta?.episodes, route.params?.episodeList]);
+
+    const [episodesList, setEpisodesList] = useState(initialEpisodes);
+
+    // Sync when meta or route.params updates with videos
+    useEffect(() => {
+        if (Array.isArray(meta?.videos) && meta.videos.length > 0) {
+            setEpisodesList(meta.videos);
+        } else if (Array.isArray(route.params?.episodeList) && route.params.episodeList.length > 0) {
+            setEpisodesList(route.params.episodeList);
+        }
+    }, [meta?.videos, route.params?.episodeList]);
 
     const isSeries = mediaType === 'series' || (season !== undefined && episode !== undefined) || meta?.type === 'series';
 
-    // Fetch full series episode list if not passed in navigation params
+    // Fetch full series episode list if not passed in navigation params or empty
     useEffect(() => {
-        if (isSeries && (!episodesList || episodesList.length === 0) && (id || meta?.id)) {
+        const hasValidEpisodes = Array.isArray(episodesList) && episodesList.length > 0;
+        if (isSeries && !hasValidEpisodes && (id || meta?.id)) {
             const rawSeriesId = id || meta?.id;
             const seriesId = String(rawSeriesId).split(':')[0];
             fetchMetaDetail('series', seriesId)
                 .then(res => {
-                    if (res?.videos && Array.isArray(res.videos)) {
+                    if (res?.videos && Array.isArray(res.videos) && res.videos.length > 0) {
                         setEpisodesList(res.videos);
                     }
                 })
                 .catch(() => {});
         }
     }, [isSeries, id, meta?.id, episodesList]);
+
+    // Robust Episode Thumbnail Enricher:
+    // If episodes are loaded but some lack still/thumbnail (e.g. Cinemeta missing stills),
+    // silently query TMDB for the season episodes to populate still_path for each episode!
+    useEffect(() => {
+        if (!isSeries || !Array.isArray(episodesList) || episodesList.length === 0) return;
+        const missingThumbs = episodesList.some(ep => !ep.thumbnail && !ep.still_path && !ep.image);
+        if (!missingThumbs) return;
+
+        const rawSeriesId = id || meta?.id || '';
+        const tmdbNum = meta?.tmdbId || meta?.tmdb_id || (String(rawSeriesId).startsWith('tmdb:') ? String(rawSeriesId).replace('tmdb:', '') : (/^\d+$/.test(String(rawSeriesId)) ? String(rawSeriesId) : null));
+        const imdbId = (meta?.imdb_id || meta?.imdbId || (String(rawSeriesId).startsWith('tt') ? String(rawSeriesId) : '')).split(':')[0];
+
+        let isCancelled = false;
+        const enrichStills = async () => {
+            try {
+                let resolvedTmdbId = tmdbNum;
+                if (!resolvedTmdbId && imdbId) {
+                    const findRes = await fetch(`https://api.tmdb.org/3/find/${imdbId}?api_key=${TMDB_API_KEY}&external_source=imdb_id`);
+                    if (findRes.ok) {
+                        const findData = await findRes.json();
+                        resolvedTmdbId = findData?.tv_results?.[0]?.id;
+                    }
+                }
+                if (!resolvedTmdbId || isCancelled) return;
+
+                const seasonToFetch = currentSeason || 1;
+                const sRes = await fetch(`https://api.tmdb.org/3/tv/${resolvedTmdbId}/season/${seasonToFetch}?api_key=${TMDB_API_KEY}`);
+                if (!sRes.ok || isCancelled) return;
+                const sData = await sRes.json();
+                if (Array.isArray(sData?.episodes) && sData.episodes.length > 0 && !isCancelled) {
+                    const stillMap = new Map();
+                    sData.episodes.forEach(e => {
+                        if (e.episode_number && e.still_path) {
+                            const clean = String(e.still_path).replace(/^\/+/, '');
+                            stillMap.set(e.episode_number, `https://image.tmdb.org/t/p/w300/${clean}`);
+                        }
+                    });
+                    if (stillMap.size > 0 && !isCancelled) {
+                        setEpisodesList(prev => (prev || []).map(ep => {
+                            const epNum = ep.episodeNumber ?? ep.episode;
+                            const epS = ep.season ?? 1;
+                            if (epS === seasonToFetch && stillMap.has(epNum)) {
+                                const newStill = stillMap.get(epNum);
+                                return {
+                                    ...ep,
+                                    thumbnail: ep.thumbnail || newStill,
+                                    still_path: ep.still_path || newStill,
+                                };
+                            }
+                            return ep;
+                        }));
+                    }
+                }
+            } catch (_) {}
+        };
+        enrichStills();
+        return () => { isCancelled = true; };
+    }, [isSeries, episodesList, currentSeason, id, meta?.id, meta?.tmdbId, meta?.tmdb_id, meta?.imdb_id, meta?.imdbId]);
 
     const sortedEpisodes = useMemo(() => {
         const list = Array.isArray(episodesList) ? [...episodesList] : [];
@@ -1086,6 +1227,8 @@ export default function PlayerScreen() {
     // Playback state
     const [isPlaying, setIsPlaying] = useState(true);
     const [isBuffering, setIsBuffering] = useState(true);
+    const bufferingTimerRef = useRef(null);
+    const lastBufferRateRef = useRef(100);
 
     // Keep-awake and 30-minute inactivity sleep timer
     const INACTIVITY_SLEEP_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
@@ -1124,6 +1267,7 @@ export default function PlayerScreen() {
     const [loadProgress, setLoadProgress] = useState(0);
     const [torrentStats, setTorrentStats] = useState(null);
     const [errorMsg, setErrorMsg] = useState('');
+    const errorMsgRef = useRef('');
     const [duration, setDuration] = useState(0);
     const [currentTime, setCurrentTime] = useState(0);
     const [vlcSeek, setVlcSeek] = useState(undefined);
@@ -1134,8 +1278,8 @@ export default function PlayerScreen() {
     const initialSeekDoneRef = useRef(false);
     const backgroundGraceTimerRef = useRef(null);
     const wasPlayingBeforeBackgroundRef = useRef(true);
-    const [isMutedSeeking, setIsMutedSeeking] = useState(false);
     const [activeVideoHeight, setActiveVideoHeight] = useState(0);
+    const [activeVideoSize, setActiveVideoSize] = useState({ width: 0, height: 0 });
     const [muted, setMutedState] = useState(false);
     const [volume, setVolumeState] = useState(1);
 
@@ -1184,7 +1328,8 @@ export default function PlayerScreen() {
         nextEpisodeObj &&
         (showNextEpOverlay || autoNextCountdown !== null) &&
         !isLocked &&
-        !isNextEpDismissed
+        !isNextEpDismissed &&
+        !isResolvingNextEp
     );
     const nextSeasonNum = nextEpisodeObj?.season ?? currentSeason ?? 1;
     const nextEpisodeNum = nextEpisodeObj?.episodeNumber ?? nextEpisodeObj?.episode ?? (currentEpisode + 1);
@@ -1193,6 +1338,7 @@ export default function PlayerScreen() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [audioMenuOpen, setAudioMenuOpen] = useState(false);
     const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+    const [sourceMenuTab, setSourceMenuTab] = useState('quality');
     const [qualityIndex, setQualityIndex] = useState(() => (QUALITY_OPTIONS.indexOf(initialQuality) !== -1 ? QUALITY_OPTIONS.indexOf(initialQuality) : 0));
     const [speedIndex, setSpeedIndex] = useState(2);
     const [contentFit, setContentFit] = useState('cover');
@@ -1333,6 +1479,7 @@ export default function PlayerScreen() {
     const isDraggingRef = useRef(false);
     const lastNativeSyncTimeRef = useRef(0);
     const lastGestureReleaseTimeRef = useRef(0);
+    const lastBoundaryHitRef = useRef(null);
     const lastTouchYRef = useRef(0);
     const lastReportedPercentRef = useRef(-1);
     const lastReportedTypeRef = useRef(null);
@@ -1430,16 +1577,18 @@ export default function PlayerScreen() {
     const rewindBtnRotate = useRef(new Animated.Value(0)).current;
     const forwardBtnScale = useRef(new Animated.Value(1)).current;
     const forwardBtnRotate = useRef(new Animated.Value(0)).current;
+    // Hero Play/Pause tactile spring scale (Apple TV / Infuse physical button feel)
+    const playBtnScale = useRef(new Animated.Value(1)).current;
 
-    // Double-tap seek cascading wave animations (YouTube/Netflix style)
+    // 10s seek button press burst state (dynamic +10s / -10s badge)
+    const [seekBurst, setSeekBurst] = useState(null);
+    const seekBurstAnim = useRef(new Animated.Value(0)).current;
+    const seekBurstTimerRef = useRef(null);
+    const seekBurstCountRef = useRef({ direction: null, seconds: 0 });
+
+    // Double-tap seek acoustic wave animations (Vega-parity classic ripple)
     const doubleTapLeftAnim = useRef(new Animated.Value(0)).current;
     const doubleTapRightAnim = useRef(new Animated.Value(0)).current;
-    const chevronLeft1Anim = useRef(new Animated.Value(0.3)).current;
-    const chevronLeft2Anim = useRef(new Animated.Value(0.3)).current;
-    const chevronLeft3Anim = useRef(new Animated.Value(0.3)).current;
-    const chevronRight1Anim = useRef(new Animated.Value(0.3)).current;
-    const chevronRight2Anim = useRef(new Animated.Value(0.3)).current;
-    const chevronRight3Anim = useRef(new Animated.Value(0.3)).current;
     const doubleTapDeltaScale = useRef(new Animated.Value(1)).current;
     const lastTapRef = useRef({ side: null, time: 0, isDoubleTap: false });
     const singleTapTimerRef = useRef(null);
@@ -1484,6 +1633,8 @@ export default function PlayerScreen() {
     const touchStartPageXRef = useRef(0);
     // Bar-relative X where the touch started (clamped to bar width).
     const touchStartBarXRef = useRef(0);
+    // Seek position when drag/scrub started (for floating delta bubble)
+    const touchStartSeekPosRef = useRef(0);
     // FIX[2]: track whether stream already started for adaptive error debounce
     const hasReceivedProgressRef = useRef(false);
     const progressTicksRef = useRef(0);
@@ -1535,12 +1686,19 @@ export default function PlayerScreen() {
         }
         overlayShownAtRef.current = Date.now();
         setShowInitialLoad(true);
+        setActiveVideoSize({ width: 0, height: 0 });
+        setActiveVideoHeight(0);
         overlayOpacity.stopAnimation();
         overlayOpacity.setValue(1);
         progressAnim.stopAnimation();
         progressAnim.setValue(0);
         setLoadProgress(0);
         setTorrentStats(null);
+        lastBufferRateRef.current = 100;
+        if (bufferingTimerRef.current) {
+            clearTimeout(bufferingTimerRef.current);
+            bufferingTimerRef.current = null;
+        }
     }, [overlayOpacity, progressAnim]);
 
     const lastProgressTimeRef = useRef(0);
@@ -1740,6 +1898,7 @@ export default function PlayerScreen() {
 
             if (!isMountedRef.current) return;
             setIsGatewayError(actualGatewayOffline);
+            errorMsgRef.current = errMessage;
             setErrorMsg(errMessage);
             setIsBuffering(false);
         }, debounceMs);
@@ -2013,12 +2172,17 @@ export default function PlayerScreen() {
 
                 // Refresh keep-awake
                 activateKeepAwakeAsync('streamer-player').catch(() => {});
+                if (wasPlayingBeforeBackgroundRef.current) {
+                    setIsBuffering(true);
+                    setIsPlaying(true);
+                }
             }
             appStateRef.current = nextState;
         });
 
         return () => {
             isCancelled = true;
+            streamRefreshRequestRef.current += 1;
             setIsPlaying(false);
             if (removeVolumeSub) removeVolumeSub();
             if (!Platform.isTV) {
@@ -2028,6 +2192,10 @@ export default function PlayerScreen() {
             if (backgroundGraceTimerRef.current) {
                 clearTimeout(backgroundGraceTimerRef.current);
                 backgroundGraceTimerRef.current = null;
+            }
+            if (bufferingTimerRef.current) {
+                clearTimeout(bufferingTimerRef.current);
+                bufferingTimerRef.current = null;
             }
             // TRIM FIX: unmount during an active trim (e.g. hardware back) must
             // not rip the torrent session out from under the native trimmer.
@@ -2047,6 +2215,7 @@ export default function PlayerScreen() {
             if (overlayDismissTimerRef.current) { clearTimeout(overlayDismissTimerRef.current); overlayDismissTimerRef.current = null; }
             // Clean up single-tap timer from handleVideoTap
             if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+            if (seekBurstTimerRef.current) clearTimeout(seekBurstTimerRef.current);
             // Clean up paused seek buffer timeout
             if (pausedSeekBufferTimeoutRef.current) { clearTimeout(pausedSeekBufferTimeoutRef.current); pausedSeekBufferTimeoutRef.current = null; }
             // Safety-net save on unmount: catches hardware-back / swipe-dismiss
@@ -2121,6 +2290,7 @@ export default function PlayerScreen() {
     }, [safeUrl]);
 
     const selectFile = useCallback((index) => {
+        streamRefreshRequestRef.current += 1;
         const newUrl = setFileIdxInUrl(safeUrl, index);
         setFilesModalOpen(false);
         setActiveStreamUrl(newUrl);
@@ -2262,10 +2432,24 @@ export default function PlayerScreen() {
                 useNativeDriver: true,
             }).start();
 
-            if (typeof vlcPlayerRef.current.snapshot === 'function') {
-                vlcPlayerRef.current.snapshot(targetPath);
+            if (typeof vlcPlayerRef.current.snapshot !== 'function') {
+                throw new Error('Snapshot is not supported by this player build');
             }
-            showQuickToast('Snapshot captured', 'camera');
+            vlcPlayerRef.current.snapshot(targetPath);
+            await new Promise(resolve => setTimeout(resolve, 350));
+            const info = await FileSystem.getInfoAsync(targetPath);
+            if (!info.exists || info.size === 0) {
+                throw new Error('The player did not create a snapshot file');
+            }
+            let permission = await MediaLibrary.getPermissionsAsync();
+            if (!permission.granted) {
+                permission = await MediaLibrary.requestPermissionsAsync();
+            }
+            if (!permission.granted) {
+                throw new Error('Photo permission was not granted');
+            }
+            await MediaLibrary.createAssetAsync(targetPath);
+            showQuickToast('Snapshot saved to gallery', 'camera');
         } catch (err) {
             console.warn('[PlayerScreen] snapshot failed:', err);
             showQuickToast('Snapshot failed', 'warning-outline');
@@ -2347,7 +2531,8 @@ export default function PlayerScreen() {
     // during render: the overlay stays mounted for the whole fade-out because
     // showInitialLoad only flips false once the dismiss animation finishes.
     const isInitialLoading = showInitialLoad;
-    const isMidPlayBuffering = (isBuffering || isSeekingRef.current) && !showInitialLoad;
+    // Buffering spinner only shows when VLC actually signals buffer starvation, NOT on seeks
+    const isMidPlayBuffering = isBuffering && !showInitialLoad;
     const isLoadingActive = (isInitialLoading || isMidPlayBuffering) && !errorMsg;
 
     // True once VLC's live playback position has reached the resume target (when
@@ -2594,10 +2779,14 @@ export default function PlayerScreen() {
         const dur = durMs / 1000; // VLC always reports duration in milliseconds
         setDuration(dur);
         vlcDurationRef.current = dur;
-        const height = meta?.videoHeight || 0;
-        if (height > 0) {
-            setActiveVideoHeight(height);
-            console.log(`[PlayerScreen] Detected video resolution height: ${height}p`);
+        const h = meta?.videoHeight || meta?.videoSize?.height || 0;
+        const w = meta?.videoWidth || meta?.videoSize?.width || 0;
+        if (h > 0 || w > 0) {
+            setActiveVideoSize({ width: w, height: h });
+            const stdH = standardHeight({ width: w, height: h });
+            const finalHeight = stdH > 0 ? stdH : h;
+            setActiveVideoHeight(finalHeight);
+            console.log(`[PlayerScreen] onVlcLoad: Resolution ${w}x${h} classified as standard ${finalHeight}p`);
         }
         // Only keep initial loading visible if the overlay hasn't already been
         // dismissed. Without this guard, a late onLoad (fired after the first
@@ -2624,7 +2813,7 @@ export default function PlayerScreen() {
             ? effectiveStartTime
             : (savedPositionRef.current || savedPosition || 0);
 
-        if (!initialSeekDoneRef.current && targetPos > 10 && dur > 0) {
+        if (!initialSeekDoneRef.current && targetPos > 2 && dur > 0) {
             if (dur <= 0 || targetPos < dur - 15) {
                 initialSeekDoneRef.current = true;
                 setVlcSeek(clamp(targetPos / dur, 0, 1));
@@ -2726,7 +2915,6 @@ export default function PlayerScreen() {
             // target we accept updates again. Also clear on a safety timeout.
             if (Math.abs(ct - seekTargetRef.current) <= 1.5) {
                 isSeekingRef.current = false;
-                setIsMutedSeeking(false);
                 if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
             } else {
                 // Stale pre-seek position — discard to keep UI at optimistic value
@@ -2772,7 +2960,10 @@ export default function PlayerScreen() {
         // FIX[8]: if a previous error card was shown but the stream self-recovered
         // (e.g. HLS reconnected), automatically clear the error so playback
         // continues without requiring a manual Retry tap.
-        setErrorMsg((prev) => prev ? '' : prev);
+        if (errorMsgRef.current) {
+            errorMsgRef.current = '';
+            setErrorMsg('');
+        }
 
         // Throttle React state updates: 500ms on TV, 250ms on Mobile when controls are visible.
         // VLC emits progress events 4-8x per second. Throttling prevents massive
@@ -2814,8 +3005,12 @@ export default function PlayerScreen() {
         // VLC sends { bufferRate: float(0-100) } — NOT an isBuffering bool.
         // bufferRate < 100 means still filling the buffer; 100 means ready.
         const bufferRate = data?.bufferRate !== undefined ? Number(data.bufferRate) : 0;
-        const buffering = bufferRate < 100;
-        setLoadProgress(bufferRate);
+        const normalizedBufferRate = Number.isFinite(bufferRate)
+            ? clamp(bufferRate, 0, 100)
+            : lastBufferRateRef.current;
+        const buffering = normalizedBufferRate < 100;
+        lastBufferRateRef.current = normalizedBufferRate;
+        setLoadProgress(normalizedBufferRate);
 
         // Cancel error watchdog if buffering is complete, OR if we are in the initial loading phase
         // (to allow slower initial streams to warm up without triggering premature errors).
@@ -2832,7 +3027,22 @@ export default function PlayerScreen() {
         // for mid-play rebuffer spinners (semi-transparent, not full overlay).
         if (overlayDismissedRef.current) {
             if (!resumeStallWatchdogRef.current) {
-                setIsBuffering(buffering);
+                if (buffering) {
+                    if (!bufferingTimerRef.current) {
+                        bufferingTimerRef.current = setTimeout(() => {
+                            bufferingTimerRef.current = null;
+                            if (lastBufferRateRef.current < 100) {
+                                setIsBuffering(true);
+                            }
+                        }, BUFFERING_DEBOUNCE_MS);
+                    }
+                } else {
+                    if (bufferingTimerRef.current) {
+                        clearTimeout(bufferingTimerRef.current);
+                        bufferingTimerRef.current = null;
+                    }
+                    setIsBuffering(false);
+                }
             }
             return;
         }
@@ -2892,6 +3102,8 @@ export default function PlayerScreen() {
 
     const refreshCurrentStream = useCallback(async (force = false) => {
         if (isRefreshingStreamRef.current) return false;
+        const requestId = streamRefreshRequestRef.current + 1;
+        streamRefreshRequestRef.current = requestId;
         // GUARD: If playback has already started and is active, DO NOT refresh and interrupt the user!
         const hasPlaybackStarted = hasReceivedProgressRef.current || lastProgressTimeRef.current > 2 || progressTicksRef.current >= 4;
         if (!force && hasPlaybackStarted && isPlaying) {
@@ -3001,6 +3213,8 @@ export default function PlayerScreen() {
                 } catch (_) {}
             }
 
+            if (requestId !== streamRefreshRequestRef.current) return false;
+
             if (Array.isArray(freshStreams) && freshStreams.length > 0) {
                 const topStream = freshStreams[0];
                 let newPlayableUrl = null;
@@ -3033,8 +3247,10 @@ export default function PlayerScreen() {
         } catch (e) {
             console.warn('[PlayerScreen] Failed to refresh stream:', e);
         } finally {
-            isRefreshingStreamRef.current = false;
-            setIsRefreshingStream(false);
+            if (requestId === streamRefreshRequestRef.current) {
+                isRefreshingStreamRef.current = false;
+                setIsRefreshingStream(false);
+            }
         }
         return false;
     }, [
@@ -3268,6 +3484,16 @@ export default function PlayerScreen() {
 
     const togglePlayPause = useCallback(() => {
         autoNextCancelRef.current?.();
+        if (Platform.OS === 'android') {
+            try { Vibration.vibrate(15); } catch (_) {}
+        }
+        playBtnScale.setValue(0.84);
+        Animated.spring(playBtnScale, {
+            toValue: 1,
+            friction: 4,
+            tension: 160,
+            useNativeDriver: true,
+        }).start();
         setIsPlaying((s) => {
             const next = !s;
             if (!next) {
@@ -3291,7 +3517,7 @@ export default function PlayerScreen() {
             return next;
         });
         setIsControlsVisible(true);
-    }, [routeId, safeUrl, title, poster, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries, startResumeStallWatchdog]);
+    }, [routeId, safeUrl, title, poster, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries, startResumeStallWatchdog, playBtnScale]);
 
     const startBoost = useCallback(() => {
         if (boostTimerRef.current) return;
@@ -3327,82 +3553,132 @@ export default function PlayerScreen() {
         seekPositionRef.current = target;
         isSeekingRef.current = true;
         seekTargetRef.current = target;
-        setIsMutedSeeking(true);
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
         seekTimeoutRef.current = setTimeout(() => {
             isSeekingRef.current = false;
-            setIsMutedSeeking(false);
-        }, 2000);
+        }, 400);
         seekSeqRef.current += 1;
 
-        // Immediately show buffering UI and start error watchdog
-        setIsBuffering(true);
-        startErrorDebounce();
-
-        // If player is paused, set a safety timeout to clear buffering spinner
-        if (pausedSeekBufferTimeoutRef.current) {
-            clearTimeout(pausedSeekBufferTimeoutRef.current);
-        }
-        if (!isPlaying) {
-            pausedSeekBufferTimeoutRef.current = setTimeout(() => {
-                setIsBuffering(false);
-            }, 3000);
+        // Directly dispatch native seek on the VLC view for instant reaction!
+        const ratio = dur > 0 ? clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1) : 0;
+        if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+            try {
+                vlcPlayerRef.current.seek(ratio);
+            } catch (_) {}
         }
 
-        // VLC's seek prop requires a RATIO (0.0–1.0), not milliseconds.
-        setVlcSeek(dur > 0 ? clamp(target / dur + seekSeqRef.current * 1e-8, 0, 1) : 0);
+        // Keep interactive seeks imperative. Updating the React `seek` prop as
+        // well sends a second native seek and makes rapid taps feel delayed.
         setCurrentTime(target);
         if (showControls) {
             setIsControlsVisible(true);
         }
-    }, [isPlaying, startErrorDebounce]);
+    }, []);
 
-    // Enhanced 10s seek button press triggers with tactile spring physics and haptics
+    // Enhanced 10s seek button press triggers with tactile spring physics, dynamic burst accumulator, and haptics
     const triggerRewindBtnPress = useCallback(() => {
         if (Platform.OS === 'android') {
             try { Vibration.vibrate(15); } catch (_) {}
         }
-        rewindBtnScale.setValue(0.82);
+        rewindBtnScale.setValue(0.80);
         rewindBtnRotate.setValue(-1);
         Animated.parallel([
             Animated.spring(rewindBtnScale, {
                 toValue: 1,
-                friction: 4,
-                tension: 160,
+                friction: 3.8,
+                tension: 190,
                 useNativeDriver: true,
             }),
             Animated.spring(rewindBtnRotate, {
                 toValue: 0,
-                friction: 5,
-                tension: 120,
+                friction: 4.5,
+                tension: 140,
                 useNativeDriver: true,
             }),
         ]).start();
+
+        // Accumulate burst seconds for dynamic visual feedback badge
+        if (seekBurstTimerRef.current) clearTimeout(seekBurstTimerRef.current);
+        const prevDirection = seekBurstCountRef.current.direction;
+        const newSeconds = prevDirection === 'rewind' ? seekBurstCountRef.current.seconds + SEEK_STEP_S : SEEK_STEP_S;
+        seekBurstCountRef.current = { direction: 'rewind', seconds: newSeconds };
+        setSeekBurst({ direction: 'rewind', seconds: newSeconds });
+
+        seekBurstAnim.setValue(1.25);
+        Animated.spring(seekBurstAnim, {
+            toValue: 1,
+            friction: 4,
+            tension: 180,
+            useNativeDriver: true,
+        }).start();
+
+        seekBurstTimerRef.current = setTimeout(() => {
+            Animated.timing(seekBurstAnim, {
+                toValue: 0,
+                duration: 200,
+                useNativeDriver: true,
+            }).start(({ finished }) => {
+                if (finished) {
+                    setSeekBurst(null);
+                    seekBurstCountRef.current = { direction: null, seconds: 0 };
+                }
+            });
+        }, 750);
+
         seekBy(-SEEK_STEP_S);
-    }, [rewindBtnScale, rewindBtnRotate, seekBy]);
+    }, [rewindBtnScale, rewindBtnRotate, seekBurstAnim, seekBy]);
 
     const triggerForwardBtnPress = useCallback(() => {
         if (Platform.OS === 'android') {
             try { Vibration.vibrate(15); } catch (_) {}
         }
-        forwardBtnScale.setValue(0.82);
+        forwardBtnScale.setValue(0.80);
         forwardBtnRotate.setValue(1);
         Animated.parallel([
             Animated.spring(forwardBtnScale, {
                 toValue: 1,
-                friction: 4,
-                tension: 160,
+                friction: 3.8,
+                tension: 190,
                 useNativeDriver: true,
             }),
             Animated.spring(forwardBtnRotate, {
                 toValue: 0,
-                friction: 5,
-                tension: 120,
+                friction: 4.5,
+                tension: 140,
                 useNativeDriver: true,
             }),
         ]).start();
+
+        // Accumulate burst seconds for dynamic visual feedback badge
+        if (seekBurstTimerRef.current) clearTimeout(seekBurstTimerRef.current);
+        const prevDirection = seekBurstCountRef.current.direction;
+        const newSeconds = prevDirection === 'forward' ? seekBurstCountRef.current.seconds + SEEK_STEP_S : SEEK_STEP_S;
+        seekBurstCountRef.current = { direction: 'forward', seconds: newSeconds };
+        setSeekBurst({ direction: 'forward', seconds: newSeconds });
+
+        seekBurstAnim.setValue(1.25);
+        Animated.spring(seekBurstAnim, {
+            toValue: 1,
+            friction: 4,
+            tension: 180,
+            useNativeDriver: true,
+        }).start();
+
+        seekBurstTimerRef.current = setTimeout(() => {
+            Animated.timing(seekBurstAnim, {
+                toValue: 0,
+                duration: 200,
+                useNativeDriver: true,
+            }).start(({ finished }) => {
+                if (finished) {
+                    setSeekBurst(null);
+                    seekBurstCountRef.current = { direction: null, seconds: 0 };
+                }
+            });
+        }, 750);
+
         seekBy(SEEK_STEP_S);
-    }, [forwardBtnScale, forwardBtnRotate, seekBy]);
+    }, [forwardBtnScale, forwardBtnRotate, seekBurstAnim, seekBy]);
 
     // Android TV remote control event handler. Declared here (after seekBy and
     // togglePlayPause) because its dependency array is evaluated during render.
@@ -3483,32 +3759,22 @@ export default function PlayerScreen() {
         seekPositionRef.current = target;
         isSeekingRef.current = true;
         seekTargetRef.current = target;
-        setIsMutedSeeking(true);
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
         seekTimeoutRef.current = setTimeout(() => {
             isSeekingRef.current = false;
-            setIsMutedSeeking(false);
-        }, 2000);
+        }, 400);
         seekSeqRef.current += 1;
 
-        // Immediately show buffering UI and start error watchdog
-        setIsBuffering(true);
-        startErrorDebounce();
-
-        // If player is paused, set a safety timeout to clear buffering spinner
-        if (pausedSeekBufferTimeoutRef.current) {
-            clearTimeout(pausedSeekBufferTimeoutRef.current);
-        }
-        if (!isPlaying) {
-            pausedSeekBufferTimeoutRef.current = setTimeout(() => {
-                setIsBuffering(false);
-            }, 3000);
+        // Directly dispatch native seek on the VLC view for instant reaction!
+        const ratio = dur > 0 ? clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1) : 0;
+        if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+            try {
+                vlcPlayerRef.current.seek(ratio);
+            } catch (_) {}
         }
 
-        // VLC's seek prop requires a RATIO (0.0–1.0), not milliseconds.
-        setVlcSeek(dur > 0 ? clamp(target / dur + seekSeqRef.current * 1e-8, 0, 1) : 0);
         setCurrentTime(target);
-    }, [isPlaying, startErrorDebounce]);
+    }, []);
 
     const cycleContentFit = useCallback(() => {
         const next = (CONTENT_FIT_MODES.indexOf(contentFit) + 1) % CONTENT_FIT_MODES.length;
@@ -3550,37 +3816,14 @@ export default function PlayerScreen() {
                 try { Vibration.vibrate(16); } catch (_) {}
             }
 
-            // Spring scale punch on accumulated delta seconds badge
-            doubleTapDeltaScale.setValue(1.35);
+            // Spring scale punch on accumulated delta seconds badge (Vega-parity punch)
+            doubleTapDeltaScale.setValue(1.28);
             Animated.spring(doubleTapDeltaScale, {
                 toValue: 1,
                 friction: 4,
-                tension: 140,
+                tension: 180,
                 useNativeDriver: true,
             }).start();
-
-            // Cascading 3-chevron light wave ripple
-            const c1 = side === 'left' ? chevronLeft1Anim : chevronRight1Anim;
-            const c2 = side === 'left' ? chevronLeft2Anim : chevronRight2Anim;
-            const c3 = side === 'left' ? chevronLeft3Anim : chevronRight3Anim;
-            c1.setValue(0.25);
-            c2.setValue(0.25);
-            c3.setValue(0.25);
-
-            Animated.stagger(55, [
-                Animated.sequence([
-                    Animated.timing(c1, { toValue: 1, duration: 80, useNativeDriver: true }),
-                    Animated.timing(c1, { toValue: 0.35, duration: 160, useNativeDriver: true }),
-                ]),
-                Animated.sequence([
-                    Animated.timing(c2, { toValue: 1, duration: 80, useNativeDriver: true }),
-                    Animated.timing(c2, { toValue: 0.35, duration: 160, useNativeDriver: true }),
-                ]),
-                Animated.sequence([
-                    Animated.timing(c3, { toValue: 1, duration: 80, useNativeDriver: true }),
-                    Animated.timing(c3, { toValue: 0.35, duration: 160, useNativeDriver: true }),
-                ]),
-            ]).start();
 
             const delta = side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S;
             seekBy(delta, false);
@@ -3588,8 +3831,8 @@ export default function PlayerScreen() {
             const anim = side === 'left' ? doubleTapLeftAnim : doubleTapRightAnim;
             anim.setValue(0);
             Animated.sequence([
-                Animated.timing(anim, { toValue: 1, duration: 160, useNativeDriver: true }),
-                Animated.timing(anim, { toValue: 0, duration: 280, delay: 240, useNativeDriver: true }),
+                Animated.timing(anim, { toValue: 1, duration: 150, useNativeDriver: true }),
+                Animated.timing(anim, { toValue: 0, duration: 240, delay: 200, useNativeDriver: true }),
             ]).start(() => {
                 doubleTapAmountRef.current = SEEK_STEP_S;
             });
@@ -3620,12 +3863,6 @@ export default function PlayerScreen() {
         seekBy,
         doubleTapLeftAnim,
         doubleTapRightAnim,
-        chevronLeft1Anim,
-        chevronLeft2Anim,
-        chevronLeft3Anim,
-        chevronRight1Anim,
-        chevronRight2Anim,
-        chevronRight3Anim,
         doubleTapDeltaScale,
         isLocked,
         flashUnlockHint,
@@ -3768,7 +4005,15 @@ export default function PlayerScreen() {
     // Gesture PanResponder (Vertical Brightness/Volume + Horizontal Precision Scrubbing + Right-Edge Episode Swipe)
     const panResponder = useMemo(() => PanResponder.create({
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_, g) => (Math.abs(g.dy) > 10 && Math.abs(g.dx) < 25) || (Math.abs(g.dx) > 22 && Math.abs(g.dy) < 20),
+        onMoveShouldSetPanResponder: (evt, g) => {
+            const pageY = evt?.nativeEvent?.pageY || 0;
+            const windowHeight = Dimensions.get('window').height;
+            // Safe boundary exclusion: prevent gestures when touching top bar or bottom dock
+            if (isControlsVisibleRef.current && (pageY < 65 || pageY > windowHeight - 90)) {
+                return false;
+            }
+            return (Math.abs(g.dy) > 10 && Math.abs(g.dx) < 25) || (Math.abs(g.dx) > 22 && Math.abs(g.dy) < 20);
+        },
         onPanResponderGrant: (evt) => {
             isDraggingRef.current = false;
             const screenWidth = Dimensions.get('window').width;
@@ -3841,7 +4086,20 @@ export default function PlayerScreen() {
             const now = Date.now();
 
             if (activeControlRef.current === 'brightness') {
-                const newValue = clamp(currentBrightnessRef.current + deltaVal, 0, 1);
+                const rawValue = currentBrightnessRef.current + deltaVal;
+                const newValue = clamp(rawValue, 0, 1);
+
+                // Boundary tactile pulse at 0% and 100% (Vega-parity tactile limits)
+                if (newValue <= 0 && lastBoundaryHitRef.current !== 'min') {
+                    lastBoundaryHitRef.current = 'min';
+                    try { Vibration.vibrate(10); } catch (_) {}
+                } else if (newValue >= 1 && lastBoundaryHitRef.current !== 'max') {
+                    lastBoundaryHitRef.current = 'max';
+                    try { Vibration.vibrate(10); } catch (_) {}
+                } else if (newValue > 0.02 && newValue < 0.98) {
+                    lastBoundaryHitRef.current = null;
+                }
+
                 currentBrightnessRef.current = newValue;
                 showIndicator({ type: 'brightness', value: newValue }, true);
                 if (now - lastNativeSyncTimeRef.current >= 48) {
@@ -3849,7 +4107,20 @@ export default function PlayerScreen() {
                     Brightness.setBrightnessAsync(newValue).catch(() => {});
                 }
             } else if (activeControlRef.current === 'volume') {
-                const newValue = clamp(currentVolumeRef.current + deltaVal, 0, 1);
+                const rawValue = currentVolumeRef.current + deltaVal;
+                const newValue = clamp(rawValue, 0, 1);
+
+                // Boundary tactile pulse at 0% and 100% (Vega-parity tactile limits)
+                if (newValue <= 0 && lastBoundaryHitRef.current !== 'min') {
+                    lastBoundaryHitRef.current = 'min';
+                    try { Vibration.vibrate(10); } catch (_) {}
+                } else if (newValue >= 1 && lastBoundaryHitRef.current !== 'max') {
+                    lastBoundaryHitRef.current = 'max';
+                    try { Vibration.vibrate(10); } catch (_) {}
+                } else if (newValue > 0.02 && newValue < 0.98) {
+                    lastBoundaryHitRef.current = null;
+                }
+
                 currentVolumeRef.current = newValue;
                 showIndicator({ type: 'volume', value: newValue }, true);
                 if (now - lastNativeSyncTimeRef.current >= 48) {
@@ -3859,6 +4130,7 @@ export default function PlayerScreen() {
             }
         },
         onPanResponderRelease: () => {
+            lastBoundaryHitRef.current = null;
             if (isDraggingRef.current) {
                 lastGestureReleaseTimeRef.current = Date.now();
                 if (activeControlRef.current === 'seek' && Math.abs(scrubDeltaRef.current) > 1) {
@@ -3869,12 +4141,13 @@ export default function PlayerScreen() {
                     setVolumeState(currentVolumeRef.current);
                     setSystemVolume(currentVolumeRef.current, false).catch(() => {});
                 }
-                clearIndicatorLater();
+                clearIndicatorLater(650);
             }
             isDraggingRef.current = false;
             activeControlRef.current = null;
         },
         onPanResponderTerminate: () => {
+            lastBoundaryHitRef.current = null;
             if (isDraggingRef.current) {
                 lastGestureReleaseTimeRef.current = Date.now();
                 if (activeControlRef.current === 'brightness') {
@@ -3883,7 +4156,7 @@ export default function PlayerScreen() {
                     setVolumeState(currentVolumeRef.current);
                     setSystemVolume(currentVolumeRef.current, false).catch(() => {});
                 }
-                clearIndicatorLater();
+                clearIndicatorLater(650);
             }
             isDraggingRef.current = false;
             activeControlRef.current = null;
@@ -3908,6 +4181,7 @@ export default function PlayerScreen() {
         const startX = clamp(locX, 0, progressWidthRef.current);
         touchStartPageXRef.current = pageX;
         touchStartBarXRef.current = startX;
+        touchStartSeekPosRef.current = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || currentTime || 0);
         dragStartBarXRef.current = startX; // legacy compat
 
         // Pause playback during drag to prevent stuttering/network strain and desync
@@ -3929,7 +4203,6 @@ export default function PlayerScreen() {
             dragPreviewPositionRef.current = targetSec;
             setIsDraggingTimeline(true);
             setDragPreviewTime(targetSec);
-            setIsMutedSeeking(true);
 
             // Set isSeekingRef so that even the seek-recovery branch in onVlcProgress
             // does not restore the old position while the user is dragging.
@@ -4026,15 +4299,13 @@ export default function PlayerScreen() {
         if (selectedQuality && selectedQuality !== 'Auto') return selectedQuality;
         const selected = QUALITY_OPTIONS[qualityIndex];
         if (selected && selected !== 'Auto') return selected;
-        if (activeVideoHeight >= 2160) return '4K';
-        if (activeVideoHeight >= 1440) return '1440p';
-        if (activeVideoHeight >= 1080) return '1080p';
-        if (activeVideoHeight >= 720) return '720p';
-        if (activeVideoHeight >= 480) return '480p';
-        if (activeVideoHeight > 0) return `${activeVideoHeight}p`;
+        const playbackQ = getPlaybackQuality(activeVideoSize, selectedQuality || initialQuality);
+        if (playbackQ.label && playbackQ.label !== 'Auto') {
+            return playbackQ.label;
+        }
         if (initialQuality && initialQuality !== 'Auto') return initialQuality;
         return 'Auto';
-    }, [selectedQuality, qualityIndex, activeVideoHeight, initialQuality]);
+    }, [activeVideoSize, selectedQuality, initialQuality, qualityIndex]);
 
     const currentStream = useMemo(() => {
         if (Array.isArray(streamsList) && streamsList.length > 0) {
@@ -4118,16 +4389,9 @@ export default function PlayerScreen() {
         return options;
     }, [streamsList, currentProviderName, safeUrl, selectedStreamIndex, selectedQuality, activeQualityLabel]);
 
-    // Icon that summarises the actual playback resolution. Never returns help-circle-outline (?).
+    // Icon that summarises the actual playback resolution (Vega Parity)
     const qualityIconName = useMemo(() => {
-        const height = activeVideoHeight;
-        const qStr = String(activeQualityLabel || selectedQuality || '').toLowerCase();
-        if (height >= 2160 || qStr.includes('4k') || qStr.includes('2160')) return 'sparkles-outline';      // 4K
-        if (height >= 1440 || qStr.includes('1440') || qStr.includes('2k')) return 'sparkles-outline';      // 2K
-        if (height >= 1080 || qStr.includes('1080')) return 'film-outline';                                  // FHD
-        if (height >= 720 || qStr.includes('720')) return 'film-outline';                                    // HD
-        if (height > 0) return 'film-outline';                                                               // SD
-        return 'film-outline';
+        return getQualityIconName(activeVideoHeight, activeQualityLabel || selectedQuality);
     }, [activeVideoHeight, activeQualityLabel, selectedQuality]);
 
     // (displayTitle / loading flags are declared earlier, above the animation
@@ -4138,10 +4402,32 @@ export default function PlayerScreen() {
     const onFilesOpenCb    = useCallback(() => { setIsControlsVisible(false); setFilesModalOpen(true); }, []);
     const onSubtitleOpenCb = useCallback(() => { setIsControlsVisible(false); setSubtitleMenuOpen(true); }, []);
     const onAudioOpenCb    = useCallback(() => { setIsControlsVisible(false); setAudioMenuOpen(true); }, []);
-    const onQualityOpenCb  = useCallback(() => { setIsControlsVisible(false); setQualityMenuOpen(true); }, []);
+    const onQualityOpenCb  = useCallback(() => { setIsControlsVisible(false); setSourceMenuTab('quality'); setQualityMenuOpen(true); }, []);
     const onSpeedOpenCb    = useCallback(() => { setIsControlsVisible(false); setSettingsOpen(true); }, []);
     const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
-    const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setStreamsModalOpen(true); }, []);
+    const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setSourceMenuTab('servers'); setQualityMenuOpen(true); }, []);
+    const onMoreOpenCb     = useCallback(() => { setIsControlsVisible(false); setMoreMenuOpen(true); }, []);
+    const handlePip        = useCallback(() => {
+        try {
+            if (Platform.OS !== 'android') {
+                showQuickToast('Picture-in-picture is only available on Android', 'information-circle-outline');
+            } else {
+                const pip = NativeModules?.PictureInPictureModule;
+                if (!pip?.enter) {
+                    showQuickToast('Picture-in-picture is unavailable in this build', 'warning-outline');
+                    return;
+                }
+                pip.enter(activeVideoSize.width || 16, activeVideoSize.height || 9)
+                    .then((entered) => {
+                        if (!entered) showQuickToast('Picture-in-picture could not start', 'warning-outline');
+                    })
+                    .catch((error) => {
+                        console.warn('[PlayerScreen] PIP failed:', error?.message || error);
+                        showQuickToast('Picture-in-picture could not start', 'warning-outline');
+                    });
+            }
+        } catch (_) {}
+    }, [activeVideoSize, showQuickToast]);
     const onTrimOpenCb     = useCallback(() => {
         // Quick HLS guard - HLS cannot be trimmed via MediaExtractor, would be blank.
         const lowerUrl = (safeUrl || '').toLowerCase();
@@ -4179,7 +4465,30 @@ export default function PlayerScreen() {
         }, 6000);
     }, [seekBy, canSkipMoreIntro, isAnime, currentTime]);
 
+    const handlePlayFromBeginning = useCallback(() => {
+        setVlcSeek(1e-8);
+        seekPositionRef.current = 0;
+        setCurrentTime(0);
+        navigation.setParams({ startTime: 0 });
+        showQuickToast('Playing from beginning', 'play-back');
+    }, [showQuickToast, navigation]);
+
+    const canTryNextSource = useMemo(() => {
+        return Array.isArray(streamsList) && streamsList.length > 1 && selectedStreamIndex >= 0 && selectedStreamIndex < streamsList.length - 1;
+    }, [streamsList, selectedStreamIndex]);
+
+    const handleTryNextSource = useCallback(() => {
+        if (!canTryNextSource) return;
+        const nextIdx = selectedStreamIndex + 1;
+        const nextStream = streamsList[nextIdx];
+        if (nextStream) {
+            setErrorMsg('');
+            handleSwitchStream(nextStream, nextIdx);
+        }
+    }, [canTryNextSource, selectedStreamIndex, streamsList, handleSwitchStream]);
+
     const handleSwitchStream = useCallback(async (newStream, idx) => {
+        streamRefreshRequestRef.current += 1;
         let streamUrl = newStream.url || newStream.link || null;
         // Torrent entries carry no direct URL (only an infoHash) — build the
         // embedded gateway URL for them exactly like the stream list screen
@@ -4209,6 +4518,7 @@ export default function PlayerScreen() {
         const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);
         if (route.params && Number.isFinite(carryPos) && carryPos > 0) {
             route.params.startTime = carryPos;
+            navigation.setParams({ startTime: carryPos });
         }
         lastProgressTimeRef.current = 0;
         if (newStream.quality) {
@@ -4224,7 +4534,7 @@ export default function PlayerScreen() {
         setIsPlaying(true);
         setIsBuffering(true);
         setRetryKey(k => k + 1);
-    }, [resetInitialLoadState, safeUrl, currentTime, route.params]);
+    }, [resetInitialLoadState, safeUrl, currentTime, navigation]);
 
     const handleSelectQualityOption = useCallback(async (option) => {
         if (option.isStreamSwitch && option.stream) {
@@ -4270,6 +4580,7 @@ export default function PlayerScreen() {
             // Reset playback positions and route params for target episode
             if (route.params) {
                 route.params.startTime = 0;
+                navigation.setParams({ startTime: 0 });
                 route.params.title = targetTitle || `Episode ${targetE}`;
             }
             savedPositionRef.current = 0;
@@ -4336,14 +4647,32 @@ export default function PlayerScreen() {
             const currentTargetProvider = route.params?.targetProvider;
             const currentTargetAddonId = route.params?.targetAddonId || route.params?.addonId;
             const currentTargetAddonName = route.params?.targetAddonName || route.params?.addonName;
+            const currentTargetPostLink = route.params?.targetPostLink;
+            const currentTargetPostTitle = route.params?.targetPostTitle;
 
-            // Try Provider first
+            // 3.1. Instant in-memory cache hit check (Vega Parity)
             if (currentTargetProvider) {
+                const cached = extensionManager.getCachedStreams(currentTargetProvider, currentTargetPostLink, targetS, targetE);
+                if (Array.isArray(cached) && cached.length > 0) {
+                    foundStreams = cached;
+                }
+            }
+
+            // 3.2. Try Provider if not in cache (reuses targetPostLink to bypass Phase 1 re-search)
+            if (foundStreams.length === 0 && currentTargetProvider) {
                 try {
                     const pStreams = await extensionManager.getStreamForProvider(
                         currentTargetProvider,
-                        null,
-                        { ...(meta || {}), id: meta?.id || id, type: 'series', season: targetS, episode: targetE },
+                        currentTargetPostLink || null,
+                        {
+                            ...(meta || {}),
+                            id: meta?.id || id,
+                            type: 'series',
+                            season: targetS,
+                            episode: targetE,
+                            targetPostLink: currentTargetPostLink,
+                            targetPostTitle: currentTargetPostTitle,
+                        },
                         'series',
                         targetS,
                         targetE
@@ -4355,6 +4684,25 @@ export default function PlayerScreen() {
             }
 
             // Try current Addon
+            let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
+            if (!effectiveStreamId) {
+                const rawId = String(id || meta?.tmdbId || meta?.tmdb_id || '');
+                const numId = meta?.tmdbId || meta?.tmdb_id || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : null));
+                if (numId) {
+                    try {
+                        const extRes = await fetch(`https://api.tmdb.org/3/tv/${numId}/external_ids?api_key=${TMDB_API_KEY}`);
+                        if (extRes.ok) {
+                            const extData = await extRes.json();
+                            if (extData?.imdb_id && typeof extData.imdb_id === 'string' && extData.imdb_id.startsWith('tt')) {
+                                effectiveStreamId = extData.imdb_id;
+                                if (meta) { meta.imdb_id = extData.imdb_id; meta.imdbId = extData.imdb_id; }
+                            }
+                        }
+                    } catch (_) {}
+                }
+            }
+            if (!effectiveStreamId) effectiveStreamId = id;
+
             if (foundStreams.length === 0 && (currentTargetAddonId || currentTargetAddonName)) {
                 try {
                     const matchAddon = (addons || []).find(a =>
@@ -4365,7 +4713,7 @@ export default function PlayerScreen() {
                         const aStreams = await fetchStreamsFromAddon(
                             matchAddon,
                             'series',
-                            meta?.id || id,
+                            effectiveStreamId,
                             targetS,
                             targetE
                         );
@@ -4382,7 +4730,7 @@ export default function PlayerScreen() {
                     const allAddonStreams = await searchAllAddons(
                         addons,
                         'series',
-                        meta?.id || id,
+                        effectiveStreamId,
                         targetS,
                         targetE
                     );
@@ -4395,7 +4743,10 @@ export default function PlayerScreen() {
             // If streams found, extract playable URL and start playback
             if (foundStreams.length > 0) {
                 try {
-                    const topStream = foundStreams[0];
+                    // Match the same server, quality, and audio tag (Vega Parity)
+                    const activeStreamObj = streamsList[selectedStreamIndex] || route.params?.stream || route.params?.selectedStream;
+                    const topStream = findSameServer(foundStreams, activeStreamObj) || foundStreams[0];
+                    const chosenIndex = Math.max(0, foundStreams.indexOf(topStream));
                     let playableNextUrl = null;
 
                     if (topStream.isTorrent && topStream.infoHash) {
@@ -4414,7 +4765,7 @@ export default function PlayerScreen() {
                         setStreamsList(foundStreams);
                         setActiveStreamUrl(playableNextUrl);
                         setActiveHeaders(topStream.headers || null);
-                        setSelectedStreamIndex(0);
+                        setSelectedStreamIndex(chosenIndex);
                         navigation.setParams({
                             url: playableNextUrl,
                             season: targetS,
@@ -4424,6 +4775,8 @@ export default function PlayerScreen() {
                             targetProvider: topStream.addonId?.replace('provider.', '') || currentTargetProvider || null,
                             targetAddonId: topStream.addonId || null,
                             targetAddonName: topStream.addonName || null,
+                            targetPostLink: currentTargetPostLink || null,
+                            targetPostTitle: currentTargetPostTitle || null,
                         });
                         setCurrentSeason(targetS);
                         setCurrentEpisode(targetE);
@@ -4535,11 +4888,70 @@ export default function PlayerScreen() {
 
     const handlePlayNextEpisode = useCallback(() => {
         if (!nextEpisodeObj || isResolvingNextEp) return;
+        if (nextEpKey) setDismissedNextEpKey(nextEpKey);
         const nextS = nextEpisodeObj.season ?? currentSeason ?? 1;
         const nextE = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
         const nextTitle = nextEpisodeObj.title || `Episode ${nextE}`;
         playTargetEpisode(nextS, nextE, nextTitle);
-    }, [nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, playTargetEpisode]);
+    }, [nextEpisodeObj, isResolvingNextEp, nextEpKey, currentSeason, currentEpisode, playTargetEpisode]);
+
+    // ── Next Episode Background Prefetch Engine (Vega Parity: useNextEpisodePrefetch) ──
+    // Silently pre-resolves the next episode's streams in background when nearing the end
+    // (duration - currentTime <= 180s or currentTime / duration >= 0.85).
+    // Results are stored in ExtensionManager's in-memory streamCache so when Next or AutoNext
+    // triggers, playback begins instantly with 0ms wait!
+    const hasPrefetchedNextEpRef = useRef(false);
+    useEffect(() => {
+        hasPrefetchedNextEpRef.current = false;
+    }, [currentSeason, currentEpisode]);
+
+    useEffect(() => {
+        if (!isSeries || !nextEpisodeObj || hasPrefetchedNextEpRef.current || isResolvingNextEp) return;
+        if (duration <= 60 || currentTime <= 0) return;
+
+        const isNearEnd = (duration - currentTime <= 180 && currentTime / duration >= 0.70) || (currentTime / duration >= 0.85);
+        if (!isNearEnd) return;
+
+        hasPrefetchedNextEpRef.current = true;
+        const targetS = nextEpisodeObj.season ?? currentSeason ?? 1;
+        const targetE = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
+        const currentTargetProvider = route.params?.targetProvider;
+        const currentTargetPostLink = route.params?.targetPostLink;
+
+        if (currentTargetProvider) {
+            extensionManager.prefetchEpisodeStreams({
+                providerValue: currentTargetProvider,
+                postLink: currentTargetPostLink,
+                meta: {
+                    ...(meta || {}),
+                    id: meta?.id || id,
+                    type: 'series',
+                    season: targetS,
+                    episode: targetE,
+                    targetPostLink: currentTargetPostLink,
+                    targetPostTitle: route.params?.targetPostTitle,
+                },
+                streamType: 'series',
+                season: targetS,
+                episode: targetE,
+            }).catch(() => {});
+        } else if (route.params?.targetAddonId || route.params?.addonId) {
+            const matchAddon = (addons || []).find(a =>
+                (route.params?.targetAddonId && a.id === route.params.targetAddonId) ||
+                (route.params?.addonId && a.id === route.params.addonId) ||
+                (route.params?.targetAddonName && a.name === route.params.targetAddonName)
+            );
+            if (matchAddon) {
+                fetchStreamsFromAddon(
+                    matchAddon,
+                    'series',
+                    meta?.imdb_id || meta?.imdbId || id,
+                    targetS,
+                    targetE
+                ).catch(() => {});
+            }
+        }
+    }, [currentTime, duration, isSeries, nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, route.params, meta, id, addons]);
 
     // ── Auto-next on episode end (Vega AutoNextOverlay parity) ─────────────
     // When an episode finishes, show a short countdown; the next episode
@@ -4691,7 +5103,7 @@ export default function PlayerScreen() {
                         style={styles.video}
                         paused={!isPlaying}
                         volume={100}
-                        muted={muted || isMutedSeeking || volume <= 0.001}
+                        muted={muted || volume <= 0.001}
                         seek={vlcSeek}
                         rate={SPEED_OPTIONS[speedIndex]}
                         textTrack={selectedTextTrack}
@@ -4728,66 +5140,80 @@ export default function PlayerScreen() {
                     <Pressable style={{ flex: 1 }} onPress={() => handleVideoTap('right')} />
                 </View>
 
-                {/* Double-tap ripple left (Modern curved acoustic wave & cascading chevrons) */}
-                <Animated.View 
+                {/* Double-tap ripple left (Classic Vega-parity acoustic disc) */}
+                <Animated.View
                     pointerEvents="none"
-                    style={[styles.doubleTapRippleContainer, styles.doubleTapLeftContainer, {
-                        opacity: doubleTapLeftAnim,
-                        transform: [{ scale: doubleTapLeftAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.0] }) }],
-                    }]}
+                    style={[
+                        styles.classicRippleContainer,
+                        {
+                            opacity: doubleTapLeftAnim,
+                        },
+                    ]}
                 >
-                    <View style={[styles.doubleTapWaveArc, styles.doubleTapWaveArcLeft, { borderColor: `${accentColor}40` }]}>
-                        <View style={styles.doubleTapContent}>
-                            {/* 3-Chevron cascading wave (<<<) */}
-                            <View style={styles.doubleTapChevronRow}>
-                                <Animated.View style={{ opacity: chevronLeft3Anim }}>
-                                    <Ionicons name="chevron-back" size={26} color="#FFFFFF" />
-                                </Animated.View>
-                                <Animated.View style={{ opacity: chevronLeft2Anim, marginHorizontal: -10 }}>
-                                    <Ionicons name="chevron-back" size={26} color="#FFFFFF" />
-                                </Animated.View>
-                                <Animated.View style={{ opacity: chevronLeft1Anim }}>
-                                    <Ionicons name="chevron-back" size={26} color="#FFFFFF" />
-                                </Animated.View>
-                            </View>
-                            {/* Luminous Delta Pill */}
-                            <Animated.View style={[styles.doubleTapDeltaPill, { transform: [{ scale: doubleTapDeltaScale }] }]}>
-                                <Text style={styles.doubleTapLabel}>{`-${doubleTapAmount}s`}</Text>
-                            </Animated.View>
-                            <Text style={styles.doubleTapSubLabel}>Rewind</Text>
-                        </View>
-                    </View>
+                    <Animated.View
+                        style={[
+                            styles.classicRippleArc,
+                            styles.classicRippleArcLeft,
+                            {
+                                transform: [{
+                                    scale: doubleTapLeftAnim.interpolate({
+                                        inputRange: [0, 1],
+                                        outputRange: [0.90, 1.0],
+                                    }),
+                                }],
+                            },
+                        ]}
+                    />
+                    <Animated.View
+                        style={[
+                            styles.classicRippleContent,
+                            styles.classicRippleContentLeft,
+                            {
+                                transform: [{ scale: doubleTapDeltaScale }],
+                            },
+                        ]}
+                    >
+                        <MaterialIcons name="fast-rewind" size={26} color="#FFFFFF" />
+                        <Text style={styles.classicRippleText}>{`-${doubleTapAmount}s`}</Text>
+                    </Animated.View>
                 </Animated.View>
 
-                {/* Double-tap ripple right (Modern curved acoustic wave & cascading chevrons) */}
-                <Animated.View 
+                {/* Double-tap ripple right (Classic Vega-parity acoustic disc) */}
+                <Animated.View
                     pointerEvents="none"
-                    style={[styles.doubleTapRippleContainer, styles.doubleTapRightContainer, {
-                        opacity: doubleTapRightAnim,
-                        transform: [{ scale: doubleTapRightAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.0] }) }],
-                    }]}
+                    style={[
+                        styles.classicRippleContainer,
+                        {
+                            opacity: doubleTapRightAnim,
+                        },
+                    ]}
                 >
-                    <View style={[styles.doubleTapWaveArc, styles.doubleTapWaveArcRight, { borderColor: `${accentColor}40` }]}>
-                        <View style={styles.doubleTapContent}>
-                            {/* 3-Chevron cascading wave (>>>) */}
-                            <View style={styles.doubleTapChevronRow}>
-                                <Animated.View style={{ opacity: chevronRight1Anim }}>
-                                    <Ionicons name="chevron-forward" size={26} color="#FFFFFF" />
-                                </Animated.View>
-                                <Animated.View style={{ opacity: chevronRight2Anim, marginHorizontal: -10 }}>
-                                    <Ionicons name="chevron-forward" size={26} color="#FFFFFF" />
-                                </Animated.View>
-                                <Animated.View style={{ opacity: chevronRight3Anim }}>
-                                    <Ionicons name="chevron-forward" size={26} color="#FFFFFF" />
-                                </Animated.View>
-                            </View>
-                            {/* Luminous Delta Pill */}
-                            <Animated.View style={[styles.doubleTapDeltaPill, { transform: [{ scale: doubleTapDeltaScale }] }]}>
-                                <Text style={styles.doubleTapLabel}>{`+${doubleTapAmount}s`}</Text>
-                            </Animated.View>
-                            <Text style={styles.doubleTapSubLabel}>Forward</Text>
-                        </View>
-                    </View>
+                    <Animated.View
+                        style={[
+                            styles.classicRippleArc,
+                            styles.classicRippleArcRight,
+                            {
+                                transform: [{
+                                    scale: doubleTapRightAnim.interpolate({
+                                        inputRange: [0, 1],
+                                        outputRange: [0.90, 1.0],
+                                    }),
+                                }],
+                            },
+                        ]}
+                    />
+                    <Animated.View
+                        style={[
+                            styles.classicRippleContent,
+                            styles.classicRippleContentRight,
+                            {
+                                transform: [{ scale: doubleTapDeltaScale }],
+                            },
+                        ]}
+                    >
+                        <Text style={styles.classicRippleText}>{`+${doubleTapAmount}s`}</Text>
+                        <MaterialIcons name="fast-forward" size={26} color="#FFFFFF" />
+                    </Animated.View>
                 </Animated.View>
 
                 {/* Brightness / volume dual-edge vertical HUD & seek HUD */}
@@ -4836,70 +5262,78 @@ export default function PlayerScreen() {
                                     <Text style={styles.indicatorText}>Brightness permission required</Text>
                                 </View>
                             </Animated.View>
-                        ) : (
-                            <Animated.View
-                                style={[
-                                    indicator.type === 'brightness' ? styles.verticalIndicatorLeft : styles.verticalIndicatorRight,
-                                    {
-                                        opacity: indicatorFadeAnim,
-                                        transform: [{ scale: indicatorScaleAnim }],
-                                    },
-                                ]}
-                                pointerEvents="none"
-                            >
-                                <View style={styles.verticalHudInner}>
-                                    <View style={styles.verticalIconCircle}>
-                                        {indicator.type === 'brightness' ? (
-                                            <Ionicons
-                                                name={
-                                                    indicator.value <= 0.05
-                                                        ? 'moon'
-                                                        : indicator.value < 0.45
-                                                            ? 'sunny-outline'
-                                                            : 'sunny'
-                                                }
-                                                size={18}
-                                                color={accentColor}
-                                            />
-                                        ) : (
-                                            <Ionicons
-                                                name={
-                                                    indicator.value <= 0.01
-                                                        ? 'volume-mute'
-                                                        : indicator.value < 0.35
-                                                            ? 'volume-low'
-                                                            : indicator.value < 0.70
-                                                                ? 'volume-medium'
-                                                                : 'volume-high'
-                                                }
-                                                size={18}
-                                                color={indicator.value <= 0.01 ? '#EF4444' : accentColor}
-                                            />
-                                        )}
-                                    </View>
-                                    <View style={styles.verticalBarTrack}>
+                        ) : (() => {
+                            const isBrightness = indicator.type === 'brightness';
+                            const isMuted = !isBrightness && (indicator.value <= 0.01 || muted);
+                            const currentVal = clamp(indicator.value || 0, 0, 1);
+                            const currentPct = Math.round(currentVal * 100);
+                            const labelText = isMuted ? 'MUTE' : `${currentPct}%`;
+
+                            return (
+                                <Animated.View
+                                    style={[
+                                        isBrightness
+                                            ? [styles.classicControlOverlayLeft, { left: Math.max(26, (insets?.left || 0) + 16) }]
+                                            : [styles.classicControlOverlayRight, { right: Math.max(26, (insets?.right || 0) + 16) }],
+                                        {
+                                            opacity: indicatorFadeAnim,
+                                            transform: [{ scale: indicatorScaleAnim }],
+                                        },
+                                    ]}
+                                    pointerEvents="none"
+                                >
+                                    {/* Top: Percentage Text */}
+                                    <Text style={[styles.classicHudPercent, isMuted && { color: '#EF4444' }]}>
+                                        {labelText}
+                                    </Text>
+
+                                    {/* Middle: Slim Vertical Slider Track */}
+                                    <View style={styles.classicHudTrack}>
                                         <Animated.View
                                             style={[
-                                                styles.verticalBarFill,
+                                                styles.classicHudFill,
                                                 {
                                                     height: indicatorProgressAnim.interpolate({
                                                         inputRange: [0, 1],
                                                         outputRange: ['0%', '100%'],
                                                     }),
-                                                    backgroundColor:
-                                                        indicator.type === 'volume' && indicator.value <= 0.01
-                                                            ? '#EF4444'
-                                                            : accentColor,
+                                                    backgroundColor: isMuted ? '#EF4444' : '#FFFFFF',
                                                 },
                                             ]}
                                         />
                                     </View>
-                                    <Text style={styles.verticalPercentage}>
-                                        {Math.round(clamp(indicator.value || 0, 0, 1) * 100)}%
-                                    </Text>
-                                </View>
-                            </Animated.View>
-                        )}
+
+                                    {/* Bottom: Classic Icon */}
+                                    <View style={styles.classicHudIconWrap}>
+                                        {isBrightness ? (
+                                            <MaterialIcons
+                                                name={
+                                                    currentVal <= 0.05
+                                                        ? 'brightness-3'
+                                                        : currentVal < 0.50
+                                                            ? 'brightness-5'
+                                                            : 'brightness-7'
+                                                }
+                                                size={22}
+                                                color="#FFFFFF"
+                                            />
+                                        ) : (
+                                            <MaterialIcons
+                                                name={
+                                                    isMuted || currentVal === 0
+                                                        ? 'volume-mute'
+                                                        : currentVal < 0.35
+                                                            ? 'volume-down'
+                                                            : 'volume-up'
+                                                }
+                                                size={22}
+                                                color={isMuted ? '#EF4444' : '#FFFFFF'}
+                                            />
+                                        )}
+                                    </View>
+                                </Animated.View>
+                            );
+                        })()}
                     </>
                 )}
 
@@ -5038,17 +5472,30 @@ export default function PlayerScreen() {
                                 {/* Rewind 10s */}
                                 <Animated.View
                                     style={{
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
                                         transform: [
                                             { scale: rewindBtnScale },
                                             {
                                                 rotate: rewindBtnRotate.interpolate({
                                                     inputRange: [-1, 0, 1],
-                                                    outputRange: ['-24deg', '0deg', '24deg'],
+                                                    outputRange: ['-32deg', '0deg', '32deg'],
                                                 }),
                                             },
                                         ],
                                     }}
                                 >
+                                    {seekBurst?.direction === 'rewind' && (
+                                        <Animated.View
+                                            style={[
+                                                styles.classicSeekBurstBadge,
+                                                { opacity: seekBurstAnim, transform: [{ scale: seekBurstAnim }] }
+                                            ]}
+                                            pointerEvents="none"
+                                        >
+                                            <Text style={styles.classicSeekBurstText}>{`-${seekBurst.seconds}s`}</Text>
+                                        </Animated.View>
+                                    )}
                                     <TouchableOpacity
                                         style={styles.centerBtnSecondary}
                                         onPress={triggerRewindBtnPress}
@@ -5061,38 +5508,53 @@ export default function PlayerScreen() {
                                 </Animated.View>
 
                                 {/* Hero Play / Pause */}
-                                <TouchableOpacity
-                                    style={styles.centerBtnPrimary}
-                                    onPress={togglePlayPause}
-                                    onPressIn={startBoost}
-                                    onPressOut={endBoost}
-                                    delayLongPress={450}
-                                    hitSlop={{ top: 20, left: 20, right: 20, bottom: 20 }}
-                                    activeOpacity={0.7}
-                                    accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
-                                >
-                                    <Ionicons
-                                        name={isPlaying ? 'pause' : 'play'}
-                                        size={50}
-                                        color="#ffffff"
-                                        style={isPlaying ? undefined : { marginLeft: 4 }}
-                                    />
-                                </TouchableOpacity>
+                                <Animated.View style={{ transform: [{ scale: playBtnScale }] }}>
+                                    <TouchableOpacity
+                                        style={styles.centerBtnPrimary}
+                                        onPress={togglePlayPause}
+                                        onPressIn={startBoost}
+                                        onPressOut={endBoost}
+                                        delayLongPress={450}
+                                        hitSlop={{ top: 20, left: 20, right: 20, bottom: 20 }}
+                                        activeOpacity={0.7}
+                                        accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+                                    >
+                                        <Ionicons
+                                            name={isPlaying ? 'pause' : 'play'}
+                                            size={48}
+                                            color="#ffffff"
+                                            style={isPlaying ? undefined : { marginLeft: 4 }}
+                                        />
+                                    </TouchableOpacity>
+                                </Animated.View>
 
                                 {/* Forward 10s */}
                                 <Animated.View
                                     style={{
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
                                         transform: [
                                             { scale: forwardBtnScale },
                                             {
                                                 rotate: forwardBtnRotate.interpolate({
                                                     inputRange: [-1, 0, 1],
-                                                    outputRange: ['-24deg', '0deg', '24deg'],
+                                                    outputRange: ['-32deg', '0deg', '32deg'],
                                                 }),
                                             },
                                         ],
                                     }}
                                 >
+                                    {seekBurst?.direction === 'forward' && (
+                                        <Animated.View
+                                            style={[
+                                                styles.classicSeekBurstBadge,
+                                                { opacity: seekBurstAnim, transform: [{ scale: seekBurstAnim }] }
+                                            ]}
+                                            pointerEvents="none"
+                                        >
+                                            <Text style={styles.classicSeekBurstText}>{`+${seekBurst.seconds}s`}</Text>
+                                        </Animated.View>
+                                    )}
                                     <TouchableOpacity
                                         style={styles.centerBtnSecondary}
                                         onPress={triggerForwardBtnPress}
@@ -5169,6 +5631,48 @@ export default function PlayerScreen() {
                                         onResponderRelease={onTimelineResponderRelease}
                                         onResponderTerminate={onTimelineResponderRelease}
                                     >
+                                        {/* Apple TV-Style Floating Scrub Time Capsule */}
+                                        {isDraggingTimeline && progressWidth > 0 && (
+                                            <View
+                                                pointerEvents="none"
+                                                style={[
+                                                    styles.floatingScrubBubble,
+                                                    {
+                                                        left: clamp(
+                                                            progressWidth * progressRatio - 52,
+                                                            0,
+                                                            Math.max(0, progressWidth - 104)
+                                                        ),
+                                                    }
+                                                ]}
+                                            >
+                                                <LinearGradient
+                                                    colors={['rgba(24, 28, 46, 0.95)', 'rgba(12, 14, 24, 0.98)']}
+                                                    style={styles.floatingScrubInner}
+                                                >
+                                                    <Text style={styles.floatingScrubTime}>
+                                                        {formatTime(dragPreviewTime)}
+                                                    </Text>
+                                                    {Math.abs(dragPreviewTime - (touchStartSeekPosRef.current || 0)) >= 1 && (
+                                                        <Text
+                                                            style={[
+                                                                styles.floatingScrubDelta,
+                                                                {
+                                                                    color: (dragPreviewTime - (touchStartSeekPosRef.current || 0)) >= 0
+                                                                        ? '#34D399'
+                                                                        : '#F87171'
+                                                                }
+                                                            ]}
+                                                        >
+                                                            {(dragPreviewTime - (touchStartSeekPosRef.current || 0)) >= 0 ? '+' : ''}
+                                                            {Math.round(dragPreviewTime - (touchStartSeekPosRef.current || 0))}s
+                                                        </Text>
+                                                    )}
+                                                </LinearGradient>
+                                                <View style={styles.floatingScrubCaret} />
+                                            </View>
+                                        )}
+
                                         <View
                                             style={[
                                                 styles.progressTrack,
@@ -5224,9 +5728,8 @@ export default function PlayerScreen() {
                                 contentFit={contentFit}
                                 muted={muted}
                                 isExternalLoading={isExternalLoading}
-                                streamsCount={streamsList?.length || 0}
-                                isSeries={mediaType === 'series' && Array.isArray(meta?.videos) && meta.videos.length > 0}
-                                onStreamsOpen={onStreamsOpenCb}
+                                isSeries={isSeries}
+                                hasEpisodes={Array.isArray(episodesList) && episodesList.length > 1}
                                 onEpisodesOpen={onEpisodesOpenCb}
                                 onFilesOpen={onFilesOpenCb}
                                 onSubtitleOpen={onSubtitleOpenCb}
@@ -5237,6 +5740,7 @@ export default function PlayerScreen() {
                                 onToggleMute={onToggleMuteCb}
                                 onTrimOpen={onTrimOpenCb}
                                 onExternalPlay={handleExternalPlay}
+                                onPip={handlePip}
                                 audioLabel={audioLabel}
                                 activeQualityLabel={activeQualityLabel}
                                 qualityIconName={qualityIconName}
@@ -5250,6 +5754,7 @@ export default function PlayerScreen() {
                                 onSnapshot={handleTakeSnapshot}
                                 availableAudioTracksCount={availableAudioTracks?.length || 0}
                                 selectedAudioTrack={selectedVlcAudioTrack}
+                                onMoreOpen={onMoreOpenCb}
                             />
                         </LinearGradient>
                 </Animated.View>
@@ -5518,6 +6023,17 @@ export default function PlayerScreen() {
                             <Ionicons name={isGatewayError ? 'server-outline' : 'warning-outline'} size={42} color="#ff6b6b" />
                             <Text style={styles.errorTitle}>{isGatewayError ? 'Gateway Unavailable' : 'Playback Error'}</Text>
                             <Text style={styles.errorText}>{errorMsg}</Text>
+                            {canTryNextSource && (
+                                <TouchableOpacity
+                                    style={[styles.retryButton, { backgroundColor: '#10B981', marginTop: 12 }]}
+                                    onPress={handleTryNextSource}
+                                >
+                                    <Ionicons name="play-skip-forward" size={16} color="#001019" />
+                                    <Text style={styles.retryLabel}>
+                                        {`Try Next Source (${streamsList[selectedStreamIndex + 1]?.quality || 'Next'})`}
+                                    </Text>
+                                </TouchableOpacity>
+                            )}
                             {isGatewayError ? (
                                 // Gateway error - retry is the primary action, external player is useless here
                                 <TouchableOpacity
@@ -5602,10 +6118,11 @@ export default function PlayerScreen() {
             <Modal visible={moreMenuOpen} transparent animationType="fade" onRequestClose={() => setMoreMenuOpen(false)}>
                 <Pressable style={styles.modalBackdrop} onPress={() => setMoreMenuOpen(false)}>
                     <Pressable style={styles.moreOptionsCard} onPress={() => { }}>
+                        <View style={styles.sheetDragHandle} />
                         <View style={styles.moreOptionsHeader}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 <Ionicons name="options-outline" size={20} color={accentColor} />
-                                <Text style={styles.modalTitle}>Playback & Options</Text>
+                                <Text style={styles.modalTitle}>Quick Settings & Options</Text>
                             </View>
                             <TouchableOpacity onPress={() => setMoreMenuOpen(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                                 <Ionicons name="close" size={22} color="#fff" />
@@ -5614,6 +6131,9 @@ export default function PlayerScreen() {
 
                         <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
                             <View style={styles.moreOptionsGrid}>
+                                {/* Playback & Framing */}
+                                <Text style={styles.moreSectionTitle}>Playback & Framing</Text>
+
                                 {/* Playback Speed */}
                                 <TouchableOpacity
                                     style={styles.moreOptionItem}
@@ -5662,6 +6182,9 @@ export default function PlayerScreen() {
                                     <Ionicons name="sync-outline" size={16} color="rgba(255,255,255,0.4)" />
                                 </TouchableOpacity>
 
+                                {/* Audio & Media */}
+                                <Text style={styles.moreSectionTitle}>Audio & Media</Text>
+
                                 {/* Audio Mute / Unmute */}
                                 <TouchableOpacity
                                     style={styles.moreOptionItem}
@@ -5692,6 +6215,27 @@ export default function PlayerScreen() {
                                     </View>
                                     <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
                                 </TouchableOpacity>
+
+                                {/* Play from Beginning (Phase 3 parity) */}
+                                {currentTime > 15 && (
+                                    <TouchableOpacity
+                                        style={styles.moreOptionItem}
+                                        onPress={() => { setMoreMenuOpen(false); handlePlayFromBeginning(); }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.15)' }]}>
+                                            <Ionicons name="refresh" size={20} color="#38BDF8" />
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                            <Text style={styles.moreOptionLabel}>Play from Beginning</Text>
+                                            <Text style={styles.moreOptionValue}>Restart playback from 0:00</Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                    </TouchableOpacity>
+                                )}
+
+                                {/* System & Sources */}
+                                <Text style={styles.moreSectionTitle}>System & Sources</Text>
 
                                 {/* External Player */}
                                 <TouchableOpacity
@@ -5736,7 +6280,10 @@ export default function PlayerScreen() {
                                 {streamsList.length > 1 && (
                                     <TouchableOpacity
                                         style={styles.moreOptionItem}
-                                        onPress={() => { setMoreMenuOpen(false); setStreamsModalOpen(true); }}
+                                        onPress={() => {
+                                            setMoreMenuOpen(false);
+                                            onStreamsOpenCb();
+                                        }}
                                         activeOpacity={0.7}
                                     >
                                         <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(167, 139, 250, 0.15)' }]}>
@@ -5809,55 +6356,136 @@ export default function PlayerScreen() {
                 </Pressable>
             </Modal>
 
-            {/* Quality Modal */}
+            {/* Unified Vega-Parity Quality & Sources Modal */}
             <Modal visible={qualityMenuOpen} transparent animationType="fade" onRequestClose={() => setQualityMenuOpen(false)}>
                 <Pressable style={styles.modalBackdrop} onPress={() => setQualityMenuOpen(false)}>
-                    <Pressable style={styles.modalCard} onPress={() => { }}>
-                        <Text style={styles.modalTitle}>Select Quality</Text>
-                        <View style={styles.modalHeaderBar} />
-                        <Text style={styles.modalDescription}>
-                            {currentProviderName
-                                ? `Available resolutions from ${currentProviderName}. Tap to switch and resume seamlessly.`
-                                : 'Select a video streaming quality. Tap to switch and resume seamlessly.'}
+                    <Pressable style={[styles.modalCard, { maxHeight: '82%' }]} onPress={() => { }}>
+                        <View style={styles.sheetDragHandle} />
+                        <Text style={styles.modalTitle}>
+                            {sourceMenuTab === 'quality' ? 'Select Resolution' : `Available Streams & Servers (${streamsList.length})`}
                         </Text>
-                        <ScrollView style={{ maxHeight: 260, marginTop: 4 }} keyboardShouldPersistTaps="handled">
-                            {availableQualityOptions.map((opt) => {
-                                const isActive = Boolean(opt.isActive);
-                                return (
-                                    <TouchableOpacity
-                                        key={opt.key || opt.quality}
-                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
-                                        onPress={() => handleSelectQualityOption(opt)}
-                                    >
-                                        <Ionicons
-                                            name={isActive ? 'sparkles' : 'stats-chart-outline'}
-                                            size={20}
-                                            color={isActive ? '#A78BFA' : '#fff'}
-                                        />
-                                        <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]}>
-                                                    {opt.label}
-                                                </Text>
-                                                <View style={{ backgroundColor: isActive ? 'rgba(167,139,250,0.3)' : 'rgba(255,255,255,0.1)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                                    <Text style={{ color: isActive ? '#A78BFA' : '#fff', fontSize: 10, fontWeight: '800' }}>
-                                                        {opt.quality}
+                        <View style={styles.modalHeaderBar} />
+
+                        {/* Segmented Tab Switcher (Vega Parity) */}
+                        <View style={styles.sourceMenuTabBar}>
+                            <TouchableOpacity
+                                style={[styles.sourceMenuTab, sourceMenuTab === 'quality' && styles.sourceMenuTabActive]}
+                                onPress={() => setSourceMenuTab('quality')}
+                                activeOpacity={0.8}
+                            >
+                                <Ionicons name="sparkles" size={13} color={sourceMenuTab === 'quality' ? '#fff' : 'rgba(255,255,255,0.6)'} />
+                                <Text style={[styles.sourceMenuTabText, sourceMenuTab === 'quality' && styles.sourceMenuTabTextActive]}>
+                                    Resolutions
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[styles.sourceMenuTab, sourceMenuTab === 'servers' && styles.sourceMenuTabActive]}
+                                onPress={() => setSourceMenuTab('servers')}
+                                activeOpacity={0.8}
+                            >
+                                <Ionicons name="server" size={13} color={sourceMenuTab === 'servers' ? '#fff' : 'rgba(255,255,255,0.6)'} />
+                                <Text style={[styles.sourceMenuTabText, sourceMenuTab === 'servers' && styles.sourceMenuTabTextActive]}>
+                                    {`Servers (${streamsList.length})`}
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+
+                        <Text style={styles.modalDescription}>
+                            {sourceMenuTab === 'quality'
+                                ? (currentProviderName
+                                    ? `Available resolutions from ${currentProviderName}. Tap to switch and resume seamlessly.`
+                                    : 'Select a video streaming quality. Tap to switch and resume seamlessly.')
+                                : 'Switch between streaming sources, qualities (4K/1080p/720p), or provider servers.'}
+                        </Text>
+
+                        {sourceMenuTab === 'quality' ? (
+                            <ScrollView style={{ maxHeight: 260, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                                {availableQualityOptions.map((opt) => {
+                                    const isActive = Boolean(opt.isActive);
+                                    return (
+                                        <TouchableOpacity
+                                            key={opt.key || opt.quality}
+                                            style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                            onPress={() => handleSelectQualityOption(opt)}
+                                        >
+                                            <Ionicons
+                                                name={isActive ? 'sparkles' : 'stats-chart-outline'}
+                                                size={20}
+                                                color={isActive ? '#A78BFA' : '#fff'}
+                                            />
+                                            <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                    <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]}>
+                                                        {opt.label}
                                                     </Text>
+                                                    <View style={{ backgroundColor: isActive ? 'rgba(167,139,250,0.3)' : 'rgba(255,255,255,0.1)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                                        <Text style={{ color: isActive ? '#A78BFA' : '#fff', fontSize: 10, fontWeight: '800' }}>
+                                                            {opt.quality}
+                                                        </Text>
+                                                    </View>
                                                 </View>
+                                                {Boolean(opt.subLabel) && (
+                                                    <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
+                                                        {opt.subLabel}
+                                                    </Text>
+                                                )}
                                             </View>
-                                            {Boolean(opt.subLabel) && (
-                                                <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
-                                                    {opt.subLabel}
-                                                </Text>
+                                            {isActive && (
+                                                <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
                                             )}
-                                        </View>
-                                        {isActive && (
-                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
-                                        )}
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </ScrollView>
+                        ) : (
+                            <ScrollView style={{ maxHeight: 260, marginTop: 4 }} keyboardShouldPersistTaps="handled">
+                                {streamsList.map((st, idx) => {
+                                    const isActive = idx === selectedStreamIndex || (st.url && st.url === safeUrl);
+                                    const q = st.quality || 'HD';
+                                    const prov = st.addonName || st.providerName || (st.isTorrent ? 'Torrent' : 'Direct');
+                                    const serverTitle = cleanServerTitle(st, prov);
+                                    return (
+                                        <TouchableOpacity
+                                            key={`stream-opt-${idx}`}
+                                            style={[styles.trackButton, isActive && styles.trackButtonActive]}
+                                            onPress={() => {
+                                                setQualityMenuOpen(false);
+                                                handleSwitchStream(st, idx);
+                                            }}
+                                        >
+                                            <Ionicons
+                                                name={isActive ? 'play-circle' : 'server-outline'}
+                                                size={20}
+                                                color={isActive ? '#A78BFA' : '#fff'}
+                                            />
+                                            <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                    <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
+                                                        {`${prov} • ${serverTitle}`}
+                                                    </Text>
+                                                    {q && (
+                                                        <View style={{ backgroundColor: 'rgba(167,139,250,0.2)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                                            <Text style={{ color: '#A78BFA', fontSize: 10, fontWeight: '800' }}>{q}</Text>
+                                                        </View>
+                                                    )}
+                                                    {Array.isArray(st.languages) && st.languages.length > 0 && (
+                                                        <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 10, fontWeight: '700' }} numberOfLines={1}>
+                                                            {languageLabels(st.languages.slice(0, 2)).join(' • ')}
+                                                        </Text>
+                                                    )}
+                                                </View>
+                                                <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
+                                                    {st.title || st.name || ''}
+                                                </Text>
+                                            </View>
+                                            {isActive && (
+                                                <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                            )}
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </ScrollView>
+                        )}
                         <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setQualityMenuOpen(false)}>
                             <Text style={styles.closeSettingsText}>Done</Text>
                         </TouchableOpacity>
@@ -5869,6 +6497,7 @@ export default function PlayerScreen() {
             <Modal visible={settingsOpen} transparent animationType="fade" onRequestClose={() => setSettingsOpen(false)}>
                 <Pressable style={styles.modalBackdrop} onPress={() => setSettingsOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Playback Speed</Text>
                         <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
@@ -5893,6 +6522,7 @@ export default function PlayerScreen() {
             <Modal visible={audioMenuOpen} transparent animationType="fade" onRequestClose={() => setAudioMenuOpen(false)}>
                 <Pressable style={styles.modalBackdrop} onPress={() => setAudioMenuOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Audio Tracks</Text>
                         <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
@@ -5980,6 +6610,7 @@ export default function PlayerScreen() {
             <Modal visible={filesModalOpen} transparent animationType="fade" onRequestClose={() => setFilesModalOpen(false)}>
                 <Pressable style={styles.modalBackdrop} onPress={() => setFilesModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Torrent Files ({torrentFiles.length})</Text>
                         <View style={styles.modalHeaderBar} />
                         <ScrollView style={{ maxHeight: 220, marginTop: 10 }} keyboardShouldPersistTaps="handled">
@@ -6103,161 +6734,76 @@ export default function PlayerScreen() {
                 </Pressable>
             </Modal>
 
-            {/* Streams / Servers Modal */}
-            <Modal visible={streamsModalOpen} transparent animationType="fade" onRequestClose={() => setStreamsModalOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setStreamsModalOpen(false)}>
-                    <Pressable style={styles.modalCard} onPress={() => { }}>
-                        <Text style={styles.modalTitle}>Available Streams & Servers ({streamsList.length})</Text>
-                        <View style={styles.modalHeaderBar} />
-                        <Text style={styles.modalDescription}>
-                            Switch between streaming sources, qualities (4K/1080p/720p), or provider servers.
-                        </Text>
-                        <ScrollView style={{ maxHeight: 220, marginTop: 4 }} keyboardShouldPersistTaps="handled">
-                            {streamsList.map((st, idx) => {
-                                const isActive = idx === selectedStreamIndex || (st.url && st.url === safeUrl);
-                                const q = st.quality || 'HD';
-                                const prov = st.addonName || st.providerName || (st.isTorrent ? 'Torrent' : 'Direct');
-                                const server = st.name || st.server || 'Server';
-                                return (
-                                    <TouchableOpacity
-                                        key={`stream-opt-${idx}`}
-                                        style={[styles.trackButton, isActive && styles.trackButtonActive]}
-                                        onPress={() => handleSwitchStream(st, idx)}
-                                    >
-                                        <Ionicons
-                                            name={isActive ? 'play-circle' : 'server-outline'}
-                                            size={20}
-                                            color={isActive ? '#A78BFA' : '#fff'}
-                                        />
-                                        <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
-                                                    {`${prov} • ${server}`}
-                                                </Text>
-                                                {q && (
-                                                    <View style={{ backgroundColor: 'rgba(167,139,250,0.2)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                                        <Text style={{ color: '#A78BFA', fontSize: 10, fontWeight: '800' }}>{q}</Text>
-                                                    </View>
-                                                )}
-                                                {Array.isArray(st.languages) && st.languages.length > 0 && (
-                                                    <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 10, fontWeight: '700' }} numberOfLines={1}>
-                                                        {languageLabels(st.languages.slice(0, 2)).join(' • ')}
-                                                    </Text>
-                                                )}
-                                            </View>
-                                            <Text style={[styles.fileSizeText, isActive && styles.fileSizeTextActive]} numberOfLines={1}>
-                                                {st.title || st.name || ''}
-                                            </Text>
-                                        </View>
-                                        {isActive && (
-                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
-                                        )}
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
-                        <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setStreamsModalOpen(false)}>
-                            <Text style={styles.closeSettingsText}>Close</Text>
-                        </TouchableOpacity>
-                    </Pressable>
-                </Pressable>
-            </Modal>
-
             {/* Series Episodes Drawer (Vega Parity Slide-In from Right) */}
-            <Modal visible={episodesModalOpen} transparent animationType="fade" onRequestClose={() => setEpisodesModalOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setEpisodesModalOpen(false)}>
-                    <Pressable
-                        style={{
-                            position: 'absolute',
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                            width: 360,
-                            maxWidth: '85%',
-                            backgroundColor: 'rgba(14, 14, 18, 0.97)',
-                            borderLeftWidth: 1,
-                            borderLeftColor: 'rgba(255, 255, 255, 0.12)',
-                            paddingTop: 16,
-                            paddingBottom: 24,
-                            paddingHorizontal: 16,
-                            elevation: 24,
-                            shadowColor: '#000',
-                            shadowOpacity: 0.6,
-                            shadowRadius: 20,
-                        }}
-                        onPress={() => { }}
-                    >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(255, 255, 255, 0.08)' }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                <Ionicons name="list" size={20} color="#A78BFA" />
-                                <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700' }}>Episodes</Text>
-                                <View style={{ backgroundColor: 'rgba(167, 139, 250, 0.2)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
-                                    <Text style={{ color: '#A78BFA', fontSize: 11, fontWeight: '700' }}>
-                                        {(meta?.videos || meta?.episodes || route.params?.episodeList || []).length}
-                                    </Text>
+            {episodesModalOpen && (
+                <Modal visible={episodesModalOpen} transparent animationType="fade" onRequestClose={() => setEpisodesModalOpen(false)}>
+                    <Pressable style={styles.modalBackdrop} onPress={() => setEpisodesModalOpen(false)}>
+                        <Pressable
+                            style={{
+                                position: 'absolute',
+                                top: 0,
+                                right: 0,
+                                bottom: 0,
+                                width: 360,
+                                maxWidth: '85%',
+                                backgroundColor: 'rgba(14, 14, 18, 0.97)',
+                                borderLeftWidth: 1,
+                                borderLeftColor: 'rgba(255, 255, 255, 0.12)',
+                                paddingTop: 16,
+                                paddingBottom: 24,
+                                paddingHorizontal: 16,
+                                elevation: 24,
+                                shadowColor: '#000',
+                                shadowOpacity: 0.6,
+                                shadowRadius: 20,
+                            }}
+                            onPress={() => { }}
+                        >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(255, 255, 255, 0.08)' }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                    <Ionicons name="list" size={20} color="#A78BFA" />
+                                    <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700' }}>Episodes</Text>
+                                    <View style={{ backgroundColor: 'rgba(167, 139, 250, 0.2)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
+                                        <Text style={{ color: '#A78BFA', fontSize: 11, fontWeight: '700' }}>
+                                            {sortedEpisodes.length}
+                                        </Text>
+                                    </View>
                                 </View>
+                                <TouchableOpacity onPress={() => setEpisodesModalOpen(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                    <Ionicons name="close" size={22} color="#fff" />
+                                </TouchableOpacity>
                             </View>
-                            <TouchableOpacity onPress={() => setEpisodesModalOpen(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                                <Ionicons name="close" size={22} color="#fff" />
-                            </TouchableOpacity>
-                        </View>
-                        <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
-                            {(meta?.videos || meta?.episodes || route.params?.episodeList || [])
-                                .filter(v => v && (v.season !== undefined ? v.season >= 0 : true))
-                                .sort((a, b) => {
-                                    const sa = a.season ?? 1, sb = b.season ?? 1;
-                                    if (sa !== sb) return sa - sb;
-                                    const ea = a.episodeNumber ?? a.episode ?? 1, eb = b.episodeNumber ?? b.episode ?? 1;
-                                    return ea - eb;
-                                })
-                                .map((ep, idx) => {
-                                    const epSeason = ep.season ?? 1;
-                                    const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
-                                    const isActive = epSeason === season && epNumber === episode;
-                                    const epThumb = ep.thumbnail || ep.poster || ep.image || (ep.still_path ? `https://image.tmdb.org/t/p/w300${ep.still_path}` : null);
-                                    return (
-                                        <TouchableOpacity
-                                            key={`ep-sidebar-${idx}`}
-                                            style={[
-                                                styles.trackButton,
-                                                { marginVertical: 4, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
-                                                isActive && styles.trackButtonActive
-                                            ]}
-                                            onPress={() => handleSelectEpisode({ season: epSeason, episode: epNumber })}
-                                        >
-                                            {epThumb ? (
-                                                <Image
-                                                    source={{ uri: epThumb }}
-                                                    recyclingKey={epThumb}
-                                                    style={styles.episodeThumb}
-                                                    contentFit="cover"
-                                                    cachePolicy="memory-disk"
-                                                />
-                                            ) : (
-                                                <View style={styles.episodeThumb}>
-                                                    <Ionicons name="film-outline" size={16} color="rgba(255,255,255,0.4)" />
-                                                </View>
-                                            )}
-                                            <View style={{ flex: 1 }}>
-                                                <Text style={[styles.trackButtonText, { marginLeft: 0, fontSize: 13 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
-                                                    {`S${epSeason} E${epNumber} • ${ep.title || ep.name || `Episode ${epNumber}`}`}
-                                                </Text>
-                                                {ep.overview || ep.description ? (
-                                                    <Text style={[styles.fileSizeText, { fontSize: 11, marginTop: 2 }, isActive && styles.fileSizeTextActive]} numberOfLines={2}>
-                                                        {ep.overview || ep.description}
-                                                    </Text>
-                                                ) : null}
-                                            </View>
-                                            {isActive && (
-                                                <Ionicons name="play-circle" size={22} color="#A78BFA" />
-                                            )}
-                                        </TouchableOpacity>
-                                    );
-                                })}
-                        </ScrollView>
+                            <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+                                {sortedEpisodes.length === 0 ? (
+                                    <View style={{ padding: 32, alignItems: 'center', justifyContent: 'center' }}>
+                                        <ActivityIndicator size="small" color="#A78BFA" />
+                                        <Text style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: 13, marginTop: 10 }}>
+                                            Loading episodes...
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    sortedEpisodes.map((ep, idx) => {
+                                        const epSeason = ep.season ?? 1;
+                                        const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
+                                        const isActive = epSeason === currentSeason && epNumber === currentEpisode;
+                                        return (
+                                            <PlayerEpisodeItem
+                                                key={`ep-sidebar-${ep.id || idx}`}
+                                                ep={ep}
+                                                idx={idx}
+                                                isActive={isActive}
+                                                imdbId={imdbId}
+                                                fallbackUri={finalBackground || poster || meta?.background || meta?.poster || route.params?.background || route.params?.poster}
+                                                onSelect={handleSelectEpisode}
+                                            />
+                                        );
+                                    })
+                                )}
+                            </ScrollView>
+                        </Pressable>
                     </Pressable>
-                </Pressable>
-            </Modal>
+                </Modal>
+            )}
 
             {/* Video Trimmer & Clip Downloader Modal */}
             <VideoTrimModal
@@ -6286,6 +6832,7 @@ export default function PlayerScreen() {
             <Modal visible={sleepModalOpen} transparent animationType="fade" onRequestClose={() => setSleepModalOpen(false)}>
                 <Pressable style={styles.modalBackdrop} onPress={() => setSleepModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
+                        <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Sleep Timer</Text>
                         <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
@@ -6385,81 +6932,74 @@ const styles = StyleSheet.create({
     lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },
     lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 12, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(167,139,250,0.4)' },
     lockBadgeText: { color: '#A78BFA', fontSize: 13, fontWeight: '700' },
-    doubleTapRippleContainer: {
+    classicRippleContainer: {
         position: 'absolute',
         top: 0,
-        bottom: 0,
-        width: '45%',
-        justifyContent: 'center',
-        zIndex: 40,
-    },
-    doubleTapLeftContainer: {
-        left: 0,
-        alignItems: 'flex-start',
-    },
-    doubleTapRightContainer: {
         right: 0,
-        alignItems: 'flex-end',
+        bottom: 0,
+        left: 0,
+        width: '100%',
+        height: '100%',
+        zIndex: 999,
+        overflow: 'hidden',
     },
-    doubleTapWaveArc: {
-        width: 175,
-        height: 220,
-        backgroundColor: 'rgba(12, 14, 26, 0.82)',
-        borderWidth: 1.5,
-        justifyContent: 'center',
-        alignItems: 'center',
-        elevation: 12,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
+    classicRippleArc: {
+        position: 'absolute',
+        top: '-20%',
+        width: '90%',
+        height: '140%',
+        backgroundColor: '#000000',
+        borderRadius: 9999,
+        opacity: 0.32,
     },
-    doubleTapWaveArcLeft: {
-        borderTopRightRadius: 120,
-        borderBottomRightRadius: 120,
-        borderLeftWidth: 0,
-        paddingLeft: 22,
-        paddingRight: 10,
+    classicRippleArcLeft: {
+        left: '-48%',
     },
-    doubleTapWaveArcRight: {
-        borderTopLeftRadius: 120,
-        borderBottomLeftRadius: 120,
-        borderRightWidth: 0,
-        paddingRight: 22,
-        paddingLeft: 10,
+    classicRippleArcRight: {
+        right: '-48%',
     },
-    doubleTapContent: {
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    doubleTapChevronRow: {
+    classicRippleContent: {
+        position: 'absolute',
+        top: '50%',
+        marginTop: -32,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        marginBottom: 6,
-    },
-    doubleTapDeltaPill: {
-        backgroundColor: 'rgba(255, 255, 255, 0.14)',
+        gap: 6,
         paddingHorizontal: 12,
-        paddingVertical: 3,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.25)',
-        marginBottom: 4,
+        paddingVertical: 8,
     },
-    doubleTapLabel: {
+    classicRippleContentLeft: {
+        left: '18%',
+    },
+    classicRippleContentRight: {
+        right: '18%',
+    },
+    classicRippleText: {
         color: '#FFFFFF',
-        fontSize: 16,
-        fontWeight: '900',
+        fontSize: 20,
+        fontWeight: '700',
         fontVariant: ['tabular-nums'],
-        letterSpacing: 0.5,
+        letterSpacing: 0.4,
     },
-    doubleTapSubLabel: {
-        color: 'rgba(255, 255, 255, 0.70)',
-        fontSize: 10.5,
+    classicSeekBurstBadge: {
+        position: 'absolute',
+        top: -30,
+        backgroundColor: 'rgba(0, 0, 0, 0.75)',
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.18)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 10,
+    },
+    classicSeekBurstText: {
+        color: '#FFFFFF',
+        fontSize: 12,
         fontWeight: '800',
-        textTransform: 'uppercase',
-        letterSpacing: 1.2,
+        fontVariant: ['tabular-nums'],
     },
     boostToast: {
         position: 'absolute',
@@ -6560,7 +7100,7 @@ const styles = StyleSheet.create({
     },
     titleWrap: { flex: 1, minWidth: 0 },
     title: { color: '#fff', fontSize: 16, fontWeight: '700', letterSpacing: 0.2 },
-    metaChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
+    metaChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'nowrap', overflow: 'hidden' },
     metaChip: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -6595,15 +7135,79 @@ const styles = StyleSheet.create({
         height: 72,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: 'transparent',
     },
     centerBtnSecondary: {
-        width: 54,
-        height: 54,
+        width: 52,
+        height: 52,
         alignItems: 'center',
         justifyContent: 'center',
+        marginHorizontal: 32,
+    },
+    floatingScrubBubble: {
+        position: 'absolute',
+        top: -46,
+        alignItems: 'center',
+        width: 104,
+        zIndex: 50,
+    },
+    floatingScrubInner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 8,
+        borderWidth: 1.2,
+        borderColor: 'rgba(255, 255, 255, 0.20)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.5,
+        shadowRadius: 10,
+        elevation: 8,
+    },
+    floatingScrubTime: {
+        color: '#FFFFFF',
+        fontSize: 13,
+        fontWeight: '800',
+        fontVariant: ['tabular-nums'],
+        letterSpacing: 0.3,
+    },
+    floatingScrubDelta: {
+        fontSize: 11,
+        fontWeight: '700',
+        fontVariant: ['tabular-nums'],
+    },
+    floatingScrubCaret: {
+        width: 0,
+        height: 0,
         backgroundColor: 'transparent',
-        marginHorizontal: 36,
+        borderStyle: 'solid',
+        borderLeftWidth: 5,
+        borderRightWidth: 5,
+        borderTopWidth: 5,
+        borderLeftColor: 'transparent',
+        borderRightColor: 'transparent',
+        borderTopColor: 'rgba(10, 12, 22, 0.98)',
+        alignSelf: 'center',
+    },
+    sheetDragHandle: {
+        width: 38,
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: 'rgba(255, 255, 255, 0.28)',
+        alignSelf: 'center',
+        marginBottom: 12,
+    },
+    moreSectionTitle: {
+        color: 'rgba(255, 255, 255, 0.45)',
+        fontSize: 11,
+        fontWeight: '800',
+        letterSpacing: 1.2,
+        textTransform: 'uppercase',
+        marginTop: 8,
+        marginBottom: 4,
+        paddingHorizontal: 4,
     },
     bottomDock: {
         position: 'absolute',
@@ -6672,38 +7276,53 @@ const styles = StyleSheet.create({
         shadowRadius: 8,
         elevation: 8,
     },
-    bottomMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingBottom: 4 },
+    bottomMenuRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'center',
+        alignContent: 'center',
+        columnGap: 14,
+        rowGap: 10,
+        width: '100%',
+        paddingHorizontal: 4,
+        paddingBottom: 6,
+    },
+    bottomMenuScroll: {
+        width: '100%',
+        maxHeight: 112,
+    },
 
     menuButton: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6.5,
-        paddingVertical: 7,
-        paddingHorizontal: 12.5,
-        borderRadius: 999,
-        backgroundColor: 'rgba(18, 22, 36, 0.65)',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
+        justifyContent: 'center',
+        gap: 7,
+        minWidth: 82,
+        minHeight: 38,
+        paddingVertical: 9,
+        paddingHorizontal: 11,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        borderColor: 'transparent',
+        borderRadius: 0,
     },
     menuButtonActive: {
-        backgroundColor: 'rgba(139, 92, 246, 0.22)',
-        borderColor: 'rgba(139, 92, 246, 0.65)',
-        shadowColor: '#8B5CF6',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.35,
-        shadowRadius: 5,
-        elevation: 3,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        borderColor: 'transparent',
     },
     menuButtonMuted: {
-        backgroundColor: 'rgba(239, 68, 68, 0.20)',
-        borderColor: 'rgba(239, 68, 68, 0.55)',
-        shadowColor: '#ef4444',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.35,
-        shadowRadius: 5,
-        elevation: 3,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        borderColor: 'transparent',
     },
-    menuButtonText: { color: 'rgba(255, 255, 255, 0.92)', fontSize: 12.5, fontWeight: '600', letterSpacing: 0.2 },
+    menuButtonText: {
+        color: 'rgba(255, 255, 255, 0.85)',
+        fontSize: 12.5,
+        fontWeight: '500',
+        letterSpacing: 0.1,
+    },
     activeDotIndicator: {
         width: 5.5,
         height: 5.5,
@@ -6763,6 +7382,43 @@ const styles = StyleSheet.create({
         color: '#FFFFFF',
         fontSize: 14,
         fontWeight: '600',
+    },
+    sourceMenuTabBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        borderRadius: 14,
+        padding: 4,
+        marginTop: 10,
+        marginBottom: 12,
+        gap: 6,
+    },
+    sourceMenuTab: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingVertical: 9,
+        paddingHorizontal: 10,
+        borderRadius: 10,
+        gap: 6,
+    },
+    sourceMenuTabActive: {
+        backgroundColor: '#8B5CF6',
+        shadowColor: '#8B5CF6',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.4,
+        shadowRadius: 6,
+        elevation: 3,
+    },
+    sourceMenuTabText: {
+        fontSize: 13,
+        fontWeight: '700',
+        color: 'rgba(255, 255, 255, 0.65)',
+    },
+    sourceMenuTabTextActive: {
+        color: '#FFFFFF',
+        fontWeight: '800',
     },
     moreOptionValue: {
         color: 'rgba(255, 255, 255, 0.6)',
@@ -6905,71 +7561,68 @@ const styles = StyleSheet.create({
         overflow: 'hidden',
         zIndex: 999,
     },
-    verticalIndicatorLeft: {
+    classicControlOverlayLeft: {
         position: 'absolute',
         left: 28,
-        top: '32%',
-        borderRadius: 999,
-        backgroundColor: 'rgba(12, 14, 24, 0.88)',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
-        elevation: 14,
-        overflow: 'hidden',
-        zIndex: 999,
+        top: '50%',
+        marginTop: -98,
+        width: 52,
+        paddingHorizontal: 8,
+        paddingVertical: 14,
+        alignItems: 'center',
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        borderColor: 'transparent',
+        shadowOpacity: 0,
+        elevation: 0,
+        zIndex: 1000,
     },
-    verticalIndicatorRight: {
+    classicControlOverlayRight: {
         position: 'absolute',
         right: 28,
-        top: '32%',
-        borderRadius: 999,
-        backgroundColor: 'rgba(12, 14, 24, 0.88)',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
-        elevation: 14,
-        overflow: 'hidden',
-        zIndex: 999,
-    },
-    verticalHudInner: {
-        alignItems: 'center',
-        paddingVertical: 14,
+        top: '50%',
+        marginTop: -98,
+        width: 52,
         paddingHorizontal: 8,
-        width: 44,
-        gap: 8,
-    },
-    verticalIconCircle: {
-        width: 28,
-        height: 28,
-        borderRadius: 14,
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        paddingVertical: 14,
         alignItems: 'center',
-        justifyContent: 'center',
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        borderColor: 'transparent',
+        shadowOpacity: 0,
+        elevation: 0,
+        zIndex: 1000,
     },
-    verticalBarTrack: {
-        width: 5,
-        height: 85,
-        borderRadius: 2.5,
-        backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    classicHudPercent: {
+        color: '#FFFFFF',
+        fontSize: 13,
+        fontWeight: '700',
+        marginBottom: 9,
+        fontVariant: ['tabular-nums'],
+        textAlign: 'center',
+        textShadowColor: 'rgba(0, 0, 0, 0.90)',
+        textShadowOffset: { width: 0, height: 1 },
+        textShadowRadius: 4,
+    },
+    classicHudTrack: {
+        width: 6,
+        height: 120,
+        borderRadius: 3,
+        backgroundColor: 'rgba(255, 255, 255, 0.28)',
         overflow: 'hidden',
         justifyContent: 'flex-end',
     },
-    verticalBarFill: {
+    classicHudFill: {
         width: '100%',
-        borderRadius: 2.5,
+        borderRadius: 3,
+        backgroundColor: '#FFFFFF',
     },
-    verticalPercentage: {
-        color: '#FFFFFF',
-        fontSize: 10,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-        textAlign: 'center',
+    classicHudIconWrap: {
+        marginTop: 10,
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 26,
+        height: 26,
     },
     quickToastPill: {
         position: 'absolute',
@@ -7353,15 +8006,37 @@ const styles = StyleSheet.create({
         zIndex: 60,
         elevation: 10,
     },
-    episodeThumb: {
-        width: 64,
-        height: 40,
+    episodeThumbWrapper: {
+        width: 66,
+        height: 42,
         borderRadius: 6,
         backgroundColor: 'rgba(255, 255, 255, 0.08)',
         justifyContent: 'center',
         alignItems: 'center',
         marginRight: 10,
         overflow: 'hidden',
+        position: 'relative',
+    },
+    episodeThumb: {
+        width: '100%',
+        height: '100%',
+        borderRadius: 6,
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    episodeThumbPill: {
+        position: 'absolute',
+        bottom: 2,
+        right: 2,
+        backgroundColor: 'rgba(0, 0, 0, 0.72)',
+        paddingHorizontal: 4,
+        paddingVertical: 1,
+        borderRadius: 3,
+    },
+    episodeThumbPillText: {
+        color: '#FFFFFF',
+        fontSize: 9,
+        fontWeight: '700',
     },
 });
-

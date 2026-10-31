@@ -6,7 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
  * providers (including WAF clearance cookies) are never sent or shown to
  * another author's providers.
  *
- * Cookies match by domain only (path and Secure are ignored).
+ * Cookies are scoped by domain, request path, and Secure transport.
  * In-memory map provides fast synchronous reads during provider fetch/stream
  * preparation, backed by persistent AsyncStorage writes.
  */
@@ -30,6 +30,32 @@ const hostOf = (url) => {
   } catch {
     return undefined;
   }
+};
+
+const requestParts = (url) => {
+  try {
+    const parsed = new URL(url);
+    return {
+      host: parsed.hostname.toLowerCase(),
+      path: parsed.pathname || '/',
+      secure: parsed.protocol === 'https:',
+    };
+  } catch {
+    return { host: undefined, path: '/', secure: false };
+  }
+};
+
+const defaultCookiePath = (url) => {
+  const path = requestParts(url).path;
+  if (!path || path === '/') return '/';
+  const index = path.lastIndexOf('/');
+  return index <= 0 ? '/' : path.slice(0, index);
+};
+
+const pathMatches = (requestPath, cookiePath) => {
+  const normalized = cookiePath || '/';
+  if (requestPath === normalized) return true;
+  return requestPath.startsWith(normalized.endsWith('/') ? normalized : `${normalized}/`);
 };
 
 const readJarSync = (author) => {
@@ -80,7 +106,7 @@ const domainMatches = (host, domain, hostOnly) =>
   host === domain || (!hostOnly && host.endsWith(`.${domain}`));
 
 const putCookies = (authorRaw, url, cookies) => {
-  const host = hostOf(url);
+  const { host } = requestParts(url);
   if (!host || !Array.isArray(cookies) || cookies.length === 0) {
     return;
   }
@@ -110,6 +136,8 @@ const putCookies = (authorRaw, url, cookies) => {
         value: cookie.value,
         expiresAt,
         hostOnly: !attrDomain,
+        path: cookie.path || defaultCookiePath(url),
+        secure: Boolean(cookie.secure),
       };
     }
   }
@@ -142,6 +170,10 @@ const parseSetCookie = (header) => {
       if (!isNaN(time)) {
         cookie.expiresAt = time;
       }
+    } else if (key === 'path' && value.startsWith('/')) {
+      cookie.path = value;
+    } else if (key === 'secure') {
+      cookie.secure = true;
     }
   }
   if (maxAge !== undefined) {
@@ -157,7 +189,7 @@ const splitSetCookie = (value) => {
 
 /** Name -> value map of this author's cookies for the URL. */
 export const getJarCookieMap = (author, url) => {
-  const host = hostOf(url);
+  const { host, path, secure } = requestParts(url);
   const map = {};
   if (!host) {
     return map;
@@ -169,6 +201,8 @@ export const getJarCookieMap = (author, url) => {
     for (const [name, cookie] of Object.entries(jar[domain])) {
       if (
         domainMatches(host, domain, cookie.hostOnly) &&
+        pathMatches(path, cookie.path) &&
+        (!cookie.secure || secure) &&
         (cookie.expiresAt === null || cookie.expiresAt > now)
       ) {
         map[name] = cookie.value;
@@ -272,4 +306,3 @@ export const clearJarCookies = (authorRaw) => {
   inMemoryJars.delete(author);
   AsyncStorage.removeItem(`${STORAGE_PREFIX}${author}`).catch(() => {});
 };
-

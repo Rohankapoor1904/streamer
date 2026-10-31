@@ -401,9 +401,15 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       targetProviderName: source.isAddon ? undefined : source.providerName,
       targetPostLink: source.isAddon ? undefined : source.postLink,
       targetPostTitle: source.isAddon ? undefined : source.postTitle,
+      targetQuality: source.quality,
+      targetSize: source.size,
+      targetLanguages: source.languages,
+      targetAltPostLinks: Array.isArray(source.altPostLinks) ? source.altPostLinks : [],
+      targetSource: source ? { providerValue: source.providerValue, providerName: source.providerName, postLink: source.postLink, altPostLinks: Array.isArray(source.altPostLinks) ? source.altPostLinks : [], postTitle: source.postTitle, quality: source.quality, languages: Array.isArray(source.languages) ? source.languages : [], size: source.size, isTorrent: !!source.isTorrent, isAddon: !!source.isAddon, isProvider: !!source.isProvider } : null,
+      initialSources: Array.isArray(sources) ? sources.map(s => ({ providerValue: s.providerValue, providerName: s.providerName, postLink: s.postLink, altPostLinks: Array.isArray(s.altPostLinks) ? s.altPostLinks : [], postTitle: s.postTitle, quality: s.quality, languages: Array.isArray(s.languages) ? s.languages : [], size: s.size, isTorrent: !!s.isTorrent, isAddon: !!s.isAddon, isProvider: !!s.isProvider })) : [],
       targetAddon: source.isAddon ? source.addon : undefined,
     });
-  }, [meta, item, itemId, route.params, navigation, mediaType, isSeries, selectedSeason]);
+  }, [meta, item, itemId, route.params, navigation, mediaType, isSeries, selectedSeason, sources]);
 
   const genres = (meta.genres || meta.genre || []).slice(0, 4);
 
