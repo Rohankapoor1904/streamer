@@ -558,7 +558,7 @@ const BottomMenuRow = React.memo(({
     contentFit = 'contain', muted = false, _isExternalLoading = false,
     isSeries = false, hasEpisodes = false, onEpisodesOpen,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
-    onCycleContentFit,     onToggleMute, _onExternalPlay, _onTrimOpen,
+    onCycleContentFit, _onExternalPlay, _onTrimOpen,
     audioLabel, activeQualityLabel, activeVideoHeight = 0,
     accentColor = '#8B5CF6',
     sleepTimerMinutes = null,
@@ -597,7 +597,7 @@ const BottomMenuRow = React.memo(({
     const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
     const isAspectCustom = contentFit !== 'contain';
     const isAudioActive = selectedAudioTrack !== -1 || availableAudioTracksCount > 1 || (Boolean(audioLabel) && !audioLabel.includes('Default') && !audioLabel.includes('AUD'));
-    const isMoreActive = Boolean(sleepTimerMinutes) || isRepeat || muted;
+    const isMoreActive = Boolean(sleepTimerMinutes);
     const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
 
     return (
@@ -706,40 +706,8 @@ const BottomMenuRow = React.memo(({
                 </Text>
             </TouchableOpacity>
 
-            {/* Quick playback actions */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onToggleMute}
-                activeOpacity={0.7}
-                accessibilityLabel={muted ? 'Unmute' : 'Mute'}
-            >
-                <Ionicons
-                    name={muted ? 'volume-mute-outline' : 'volume-high-outline'}
-                    size={18}
-                    color={muted ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, muted && { color: accentColor }]}>
-                    {muted ? 'Muted' : 'Sound'}
-                </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onToggleRepeat}
-                activeOpacity={0.7}
-                accessibilityLabel="Repeat"
-            >
-                <Ionicons
-                    name="repeat-outline"
-                    size={18}
-                    color={isRepeat ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, isRepeat && { color: accentColor }]}>
-                    Repeat
-                </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
+                    {/* Quick snapshot action */}
+                    <TouchableOpacity
                 style={styles.menuButton}
                 onPress={onTakeSnapshot}
                 activeOpacity={0.7}
@@ -5737,7 +5705,6 @@ export default function PlayerScreen() {
                                 onQualityOpen={onQualityOpenCb}
                                 onSpeedOpen={onSpeedOpenCb}
                                 onCycleContentFit={cycleContentFit}
-                                onToggleMute={onToggleMuteCb}
                                 onTrimOpen={onTrimOpenCb}
                                 onExternalPlay={handleExternalPlay}
                                 onPip={handlePip}
@@ -5747,7 +5714,6 @@ export default function PlayerScreen() {
                                 activeVideoHeight={activeVideoHeight}
                                 accentColor={accentColor}
                                 isRepeat={isRepeat}
-                                onToggleRepeat={toggleRepeat}
                                 sleepRemainingSec={sleepRemainingSec}
                                 onSleepOpen={() => setSleepModalOpen(true)}
                                 onTakeSnapshot={handleTakeSnapshot}
@@ -6185,21 +6151,6 @@ export default function PlayerScreen() {
                                 {/* Audio & Media */}
                                 <Text style={styles.moreSectionTitle}>Audio & Media</Text>
 
-                                {/* Audio Mute / Unmute */}
-                                <TouchableOpacity
-                                    style={styles.moreOptionItem}
-                                    onPress={onToggleMuteCb}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: muted ? 'rgba(239, 68, 68, 0.15)' : 'rgba(255, 255, 255, 0.1)' }]}>
-                                        <Ionicons name={muted ? "volume-mute-outline" : "volume-high-outline"} size={20} color={muted ? "#ef4444" : "#fff"} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.moreOptionLabel}>Audio Volume</Text>
-                                        <Text style={[styles.moreOptionValue, muted && { color: '#ef4444' }]}>{muted ? 'Muted' : 'Unmuted'}</Text>
-                                    </View>
-                                </TouchableOpacity>
-
                                 {/* Trim Clip */}
                                 <TouchableOpacity
                                     style={styles.moreOptionItem}
@@ -6315,24 +6266,6 @@ export default function PlayerScreen() {
                                         </Text>
                                     </View>
                                     <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
-                                </TouchableOpacity>
-
-                                {/* Repeat Mode */}
-                                <TouchableOpacity
-                                    style={styles.moreOptionItem}
-                                    onPress={toggleRepeat}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: isRepeat ? 'rgba(167, 139, 250, 0.25)' : 'rgba(255, 255, 255, 0.08)' }]}>
-                                        <Ionicons name="repeat" size={20} color={isRepeat ? accentColor : '#fff'} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.moreOptionLabel}>Repeat Playback</Text>
-                                        <Text style={[styles.moreOptionValue, isRepeat && { color: accentColor }]}>
-                                            {isRepeat ? 'Looping current video' : 'Play once'}
-                                        </Text>
-                                    </View>
-                                    <View style={[styles.activeDotIndicator, { backgroundColor: isRepeat ? accentColor : 'transparent' }]} />
                                 </TouchableOpacity>
 
                                 {/* Frame Snapshot */}
