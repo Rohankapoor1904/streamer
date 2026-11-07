@@ -715,6 +715,7 @@ const InlineStreamList = ({
 
         {filteredSources.length > 0 && displayStreams.length === 0 && !loadingStreams && (
           <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+            <Ionicons name="flash-outline" size={20} color={theme.colors.primary} style={{ opacity: 0.75, marginBottom: 4 }} />
             <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.textSecondary }}>
               Tap any provider or addon above to load streams
             </Text>

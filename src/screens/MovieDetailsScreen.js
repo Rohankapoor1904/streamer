@@ -346,21 +346,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
         }));
       };
 
-      // Auto-extracted provider streams — shown inline under the source cards.
-      const seenInlineUrls = new Set();
-      const handleAutoStreams = (newStreams) => {
-        if (signal?.aborted || !Array.isArray(newStreams) || newStreams.length === 0) return;
-        setStreams(prev => {
-          const fresh = newStreams.filter(s => {
-            const key = s?.url || s?.link || s?.infoHash || null;
-            if (!key || seenInlineUrls.has(key)) return false;
-            seenInlineUrls.add(key);
-            return true;
-          });
-          return fresh.length > 0 ? [...prev, ...fresh] : prev;
-        });
-      };
-
+      // PHASE 1 ONLY: Fast provider discovery (getSearchPosts only).
+      // Zero auto-extraction of streams across all providers on banner click to prevent thread
+      // saturation and race conditions. Streams will strictly be loaded on-demand once the user chooses a provider.
       const streamType = mediaType || (isSeries ? 'series' : 'movie');
       const scraperPostsPromise = extensionManager.getProviderPosts(
         queryMeta,
@@ -368,8 +356,8 @@ const MovieDetailsScreen = ({ route, navigation }) => {
         signal,
         addSource,
         handleProviderStatus,
-        handleAutoStreams,
-        15 // auto-resolve matched providers up to limit; the rest stay tap-to-load
+        null, // No auto-extraction of streams across all providers on movie banner click
+        0     // autoExtractLimit = 0: strictly Phase 1 provider matching only
       ).catch(err => console.warn('[MovieDetailsScreen] Phase1 error:', err?.message));
 
       await scraperPostsPromise;
@@ -381,6 +369,11 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   };
 
   const handleSourceTap = useCallback((source) => {
+    // Abort in-flight Phase 1 provider discovery immediately so that network sockets,
+    // JS thread, and WebView sandbox are 100% dedicated to the chosen provider's streams.
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
     const streamType = mediaType || item?.type || meta?.type || route.params?.type || (isSeries ? 'series' : 'movie');
     navigation.navigate('StreamList', {
       meta: {

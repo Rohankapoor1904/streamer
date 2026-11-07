@@ -947,19 +947,17 @@ const StreamListScreen = ({ route, navigation }) => {
           }));
         };
 
+        // PHASE 1 ONLY: Discover matching provider source cards.
+        // Do not auto-extract streams across all providers in the background.
+        // Streams are extracted on-demand when the user taps their chosen provider.
         const scrapersPromise = extensionManager.getProviderPosts(
           effectiveMeta,
           streamType,
           signal,
           addSource,
           handleProviderStatus,
-          (providerStreams) => {
-            queueStreams(providerStreams, signal);
-            if (!signal?.aborted && Array.isArray(providerStreams) && providerStreams.length > 0) {
-              setLoadingStreams(false); // Progressive early unblock as soon as first scraper streams land
-            }
-          },
-          4 // Auto-extract top 4 matched providers (prevents rate-limiter queue exhaustion)
+          null, // No auto-extraction across all providers
+          0     // autoExtractLimit = 0: strictly Phase 1 provider discovery
         ).catch(err => {
           console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
           return [];
@@ -1018,8 +1016,8 @@ const StreamListScreen = ({ route, navigation }) => {
         abortControllerRef.current?.signal,
         addSource,
         handleProviderStatus,
-        (providerStreams) => queueStreams(providerStreams, abortControllerRef.current?.signal),
-        15
+        null, // No auto-extraction: discover provider source cards only
+        0     // autoExtractLimit = 0
       );
     } catch (e) {
       console.warn('[StreamListScreen] handleSearchAllProviders error:', e?.message || e);

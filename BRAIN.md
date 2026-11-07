@@ -2510,6 +2510,24 @@ npm run type-check  # Run compiler diagnostics check
     - Comprehensive documentation: [`docs/features/VEGA_PARITY_LOWER_CONTROLS_BOXLESS_HUD_AND_SETTINGS_OVERLAP_FIXES_V1271.md`](file:///d:/streamer/adm/docs/features/VEGA_PARITY_LOWER_CONTROLS_BOXLESS_HUD_AND_SETTINGS_OVERLAP_FIXES_V1271.md).
     - Version bumped to `v1.2.71` (versionCode `1271`).
 
+- **2026-11-07: Movie On-Demand Provider Stream Loading Architecture & Race Condition Elimination (v1.2.72)**:
+  * **PROBLEM & ROOT CAUSE**:
+    - When clicking a movie banner, `MovieDetailsScreen` previously triggered background stream extraction across up to 15 matching providers concurrently (`autoExtractLimit = 15`) during initial discovery.
+    - This saturated the JavaScript bridge, WebView sandbox, and network sockets. When the user subsequently selected a specific provider, the chosen provider was blocked in line behind in-flight requests, causing 15–30s delays, queue timeouts, and corrupted session/cookie state.
+  * **ARCHITECTURAL REFACTOR**:
+    1. **Strict 2-Phase On-Demand Stream Flow**:
+       - In `MovieDetailsScreen.loadProviderSources`: set `autoExtractLimit = 0` and `onStreamFound = null`. Banner open now performs Phase 1 provider matching ONLY; zero eager stream extractions run across providers.
+       - In `MovieDetailsScreen.handleSourceTap`: immediately aborts `abortControllerRef.current` before navigation to terminate in-flight provider discovery and dedicate 100% bandwidth/resources to the chosen provider.
+       - In `StreamListScreen.js`: general scraper searches and `handleSearchAllProviders` configure `autoExtractLimit = 0` and `onStreamFound = null`, strictly rendering provider cards and extracting streams only upon explicit card selection.
+    2. **UI & Guidance Polish**:
+       - `InlineStreamList.js` renders a clean `flash-outline` prompt indicating "Tap any provider or addon above to load streams".
+  * **TESTING & VERIFICATION**:
+    - Added dedicated test suite `__tests__/unit/movieOnDemandProviderFlow.test.js` (4/4 tests passed).
+    - Full test suite passed: **49/49 test suites, 487/487 tests passed (100% pass rate)**.
+    - TypeScript compilation clean: 0 errors (`tsc --noEmit`).
+    - Comprehensive documentation: [`docs/features/MOVIE_ON_DEMAND_PROVIDER_STREAMS.md`](file:///d:/streamer/adm/docs/features/MOVIE_ON_DEMAND_PROVIDER_STREAMS.md).
+    - Version bumped to `v1.2.72` (versionCode `1272`).
+
 
 
 
