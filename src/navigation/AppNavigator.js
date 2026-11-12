@@ -40,7 +40,9 @@ const DiscoverStack = React.memo(function DiscoverStack() {
                 headerBackTitleVisible: false,
                 animation: 'slide_from_right',
                 // Snappier-than-default push/pop keeps navigation feeling fluid
-                animationDuration: 280,
+                animationDuration: 260,
+                gestureEnabled: true,
+                fullScreenGestureEnabled: true,
             }}
         >
             <Stack.Screen name="DiscoverHome" component={DiscoverScreen} options={{ headerShown: false }} />
@@ -99,9 +101,8 @@ const MainTabs = React.memo(function MainTabs() {
                                     focused && [
                                         navStyles.iconPillActive,
                                         {
-                                            backgroundColor: withAlpha(color, 0.16),
-                                            borderColor: withAlpha(color, 0.32),
-                                            shadowColor: color,
+                                            backgroundColor: withAlpha(color, 0.12),
+                                            borderColor: withAlpha(color, 0.22),
                                         },
                                     ],
                                 ]}
@@ -116,12 +117,12 @@ const MainTabs = React.memo(function MainTabs() {
                     );
                 },
                 tabBarActiveTintColor: theme.colors.primary,
-                tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(0, 0, 0, 0.45)',
+                tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.45)',
                 tabBarBackground: () => (
                     <LinearGradient
                         colors={isDark
-                            ? ['rgba(10, 10, 16, 0.0)', 'rgba(10, 10, 16, 0.82)', 'rgba(10, 10, 16, 0.98)']
-                            : ['rgba(255, 255, 255, 0.0)', 'rgba(255, 255, 255, 0.85)', 'rgba(255, 255, 255, 0.98)']}
+                            ? ['rgba(11, 13, 20, 0.0)', 'rgba(11, 13, 20, 0.88)', 'rgba(11, 13, 20, 0.98)']
+                            : ['rgba(255, 255, 255, 0.0)', 'rgba(255, 255, 255, 0.88)', 'rgba(255, 255, 255, 0.98)']}
                         locations={[0, 0.35, 1]}
                         style={StyleSheet.absoluteFill}
                         pointerEvents="none"
@@ -171,9 +172,9 @@ const MainTabs = React.memo(function MainTabs() {
                     tabBarBadge: activeCount > 0 ? activeCount : undefined,
                     tabBarBadgeStyle: {
                         backgroundColor: theme.colors.primary,
-                        color: '#fff',
+                        color: '#FFFFFF',
                         fontSize: 11,
-                        fontWeight: '800',
+                        fontWeight: '700',
                         minWidth: 18,
                         height: 18,
                         lineHeight: 18,
@@ -313,10 +314,7 @@ const navStyles = StyleSheet.create({
         justifyContent: 'center',
     },
     iconPillActive: {
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.45,
-        shadowRadius: 8,
-        elevation: 3,
+        borderWidth: 1,
     },
 });
 

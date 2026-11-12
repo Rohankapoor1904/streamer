@@ -332,4 +332,183 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
       }
     }
   }
+
+  @ReactMethod
+  fun saveToDownloads(sourcePath: String, filename: String, mimeType: String?, promise: Promise) {
+    executor.execute {
+      try {
+        val cleanPath = if (sourcePath.startsWith("file://")) sourcePath.substring(7) else sourcePath
+        val sourceFile = File(cleanPath)
+        if (!sourceFile.exists() || !sourceFile.canRead()) {
+          promise.reject("FILE_NOT_FOUND", "Source file does not exist or cannot be read: $cleanPath")
+          return@execute
+        }
+
+        val resolvedMime = mimeType ?: when {
+          filename.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
+          filename.endsWith(".mkv", ignoreCase = true) -> "video/x-matroska"
+          filename.endsWith(".webm", ignoreCase = true) -> "video/webm"
+          filename.endsWith(".avi", ignoreCase = true) -> "video/x-msvideo"
+          filename.endsWith(".mov", ignoreCase = true) -> "video/quicktime"
+          filename.endsWith(".flv", ignoreCase = true) -> "video/x-flv"
+          filename.endsWith(".wmv", ignoreCase = true) -> "video/x-ms-wmv"
+          filename.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
+          filename.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
+          else -> "video/mp4"
+        }
+
+        var publicFilePath: String? = null
+        var contentUriStr: String? = null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          // Android 10+ (API 29+): Use MediaStore.Downloads for Scoped Storage compatibility
+          try {
+            val values = android.content.ContentValues().apply {
+              put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+              put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+              // Android MediaStore REQUIRES RELATIVE_PATH to end with a trailing slash ('/')
+              put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ADM/")
+              put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+
+            val resolver = reactContext.contentResolver
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val itemUri = resolver.insert(collection, values)
+              ?: throw java.io.IOException("Failed to create record in MediaStore.Downloads")
+
+            resolver.openOutputStream(itemUri)?.use { outStream ->
+              sourceFile.inputStream().use { inStream ->
+                inStream.copyTo(outStream, bufferSize = 128 * 1024)
+              }
+            }
+
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(itemUri, values, null, null)
+
+            contentUriStr = itemUri.toString()
+
+            // Resolve exact filesystem path from MediaStore.MediaColumns.DATA
+            try {
+              resolver.query(itemUri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                  val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                  if (dataIdx != -1) {
+                    val actualPath = cursor.getString(dataIdx)
+                    if (!actualPath.isNullOrEmpty()) {
+                      publicFilePath = actualPath
+                    }
+                  }
+                }
+              }
+            } catch (_: Exception) {}
+
+            if (publicFilePath == null) {
+              val publicFile = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "ADM/$filename"
+              )
+              publicFilePath = publicFile.absolutePath
+            }
+
+            // Scan with MediaScanner so both Downloads and Video Galleries detect it immediately
+            try {
+              android.media.MediaScannerConnection.scanFile(
+                reactContext,
+                arrayOf(publicFilePath),
+                arrayOf(resolvedMime),
+                null
+              )
+            } catch (_: Exception) {}
+          } catch (mediaStoreErr: Exception) {
+            Log.w("AppStorage", "MediaStore.Downloads insert failed, trying direct filesystem write to Download/ADM: ${mediaStoreErr.message}")
+            val downloadsDir = File(
+              Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+              "ADM"
+            )
+            if (!downloadsDir.exists()) {
+              downloadsDir.mkdirs()
+            }
+            val destFile = File(downloadsDir, filename)
+            sourceFile.copyTo(destFile, overwrite = true)
+
+            publicFilePath = destFile.absolutePath
+            contentUriStr = "file://${destFile.absolutePath}"
+
+            try {
+              android.media.MediaScannerConnection.scanFile(
+                reactContext,
+                arrayOf(destFile.absolutePath),
+                arrayOf(resolvedMime),
+                null
+              )
+            } catch (_: Exception) {}
+          }
+        } else {
+          // Android 9 and lower: Direct file copy to /storage/emulated/0/Download/ADM/
+          val downloadsDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "ADM"
+          )
+          if (!downloadsDir.exists()) {
+            downloadsDir.mkdirs()
+          }
+          val destFile = File(downloadsDir, filename)
+          sourceFile.copyTo(destFile, overwrite = true)
+
+          publicFilePath = destFile.absolutePath
+          contentUriStr = "file://${destFile.absolutePath}"
+
+          try {
+            android.media.MediaScannerConnection.scanFile(
+              reactContext,
+              arrayOf(destFile.absolutePath),
+              arrayOf(resolvedMime),
+              null
+            )
+          } catch (_: Exception) {}
+        }
+
+        val map = Arguments.createMap().apply {
+          putString("filePath", publicFilePath ?: "")
+          putString("fileUri", if (publicFilePath != null) "file://$publicFilePath" else (contentUriStr ?: ""))
+          putString("contentUri", contentUriStr ?: "")
+          putBoolean("success", true)
+        }
+
+        promise.resolve(map)
+      } catch (e: Exception) {
+        Log.e("AppStorage", "saveToDownloads failed: ${e.message}", e)
+        promise.reject("SAVE_FAILED", e.message ?: "Failed to save file to Downloads", e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun deleteDownload(fileUriOrPath: String?, contentUriStr: String?, promise: Promise) {
+    executor.execute {
+      try {
+        var deleted = false
+        if (!contentUriStr.isNullOrBlank()) {
+          try {
+            val uri = android.net.Uri.parse(contentUriStr)
+            val rows = reactContext.contentResolver.delete(uri, null, null)
+            if (rows > 0) deleted = true
+          } catch (_: Exception) {}
+        }
+        if (!fileUriOrPath.isNullOrBlank()) {
+          try {
+            val clean = if (fileUriOrPath.startsWith("file://")) fileUriOrPath.substring(7) else fileUriOrPath
+            val f = File(clean)
+            if (f.exists()) {
+              if (f.delete()) deleted = true
+            }
+          } catch (_: Exception) {}
+        }
+        promise.resolve(deleted)
+      } catch (e: Exception) {
+        promise.resolve(false)
+      }
+    }
+  }
 }

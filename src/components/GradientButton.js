@@ -81,10 +81,10 @@ const GradientButton = ({
       activeOpacity={0.9}
       style={[
         styles.container,
-        { transform: [{ scale: pressScale }], shadowColor: activeColors[0] || theme.colors.primary },
+        { transform: [{ scale: pressScale }] },
         variant === 'glass' && {
-          backgroundColor: theme.colors.glassBackground,
-          borderColor: theme.colors.glassBorder,
+          backgroundColor: theme.colors.cardBackground,
+          borderColor: theme.colors.border,
           borderWidth: 1,
         },
         style,
@@ -100,14 +100,14 @@ const GradientButton = ({
         ]}
       >
         {loading ? (
-          <ActivityIndicator color={variant === 'glass' ? theme.colors.text : '#fff'} size="small" />
+          <ActivityIndicator color={variant === 'glass' ? theme.colors.text : '#FFFFFF'} size="small" />
         ) : (
           <>
             {icon ? (
               <Ionicons
                 name={icon}
                 size={sz.iconSize}
-                color={disabled ? theme.colors.textTertiary : (variant === 'glass' ? theme.colors.primary : '#fff')}
+                color={disabled ? theme.colors.textTertiary : (variant === 'glass' ? theme.colors.primary : '#FFFFFF')}
               />
             ) : null}
             <Text
@@ -117,7 +117,7 @@ const GradientButton = ({
                   fontSize: sz.fs,
                   color: disabled
                     ? theme.colors.textTertiary
-                    : (variant === 'glass' ? theme.colors.text : '#fff'),
+                    : (variant === 'glass' ? theme.colors.text : '#FFFFFF'),
                 },
               ]}
             >
@@ -132,26 +132,22 @@ const GradientButton = ({
 
 const styles = StyleSheet.create({
   container: {
-    borderRadius: 14,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     overflow: 'hidden',
-    ...Platform.select({
-      ios: {
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.28,
-        shadowRadius: 10,
-      },
-      android: { elevation: 6 },
-    }),
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
   },
   gradient: {
+    borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
   },
   label: {
-    fontWeight: '700',
-    letterSpacing: 0.3,
+    fontWeight: '600',
+    letterSpacing: 0.1,
   },
 });
 

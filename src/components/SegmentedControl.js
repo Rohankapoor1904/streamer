@@ -54,9 +54,9 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
       })
     : 0;
 
-  const thumbBg = colors.primary || '#8B5CF6';
-  const trackBg = colors.trackBg || 'rgba(127,127,127,0.12)';
-  const trackBorder = colors.trackBorder || 'rgba(127,127,127,0.16)';
+  const thumbBg = colors.primary || '#3B82F6';
+  const trackBg = colors.trackBg || 'rgba(255,255,255,0.04)';
+  const trackBorder = colors.trackBorder || 'rgba(255,255,255,0.08)';
 
   return (
     <View style={[styles.track, { backgroundColor: trackBg, borderColor: trackBorder }, style]}>
@@ -69,7 +69,6 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
               left: segmentBox.x,
               width: segmentBox.width,
               backgroundColor: thumbBg,
-              shadowColor: thumbBg,
               transform: [{ translateX }, { scaleX: thumbScale }],
             },
           ]}
@@ -78,7 +77,7 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
       )}
       {segments.map((seg, index) => {
         const isActive = seg.key === active;
-        const labelColor = isActive ? '#fff' : (colors.labelMuted || 'rgba(127,127,127,0.9)');
+        const labelColor = isActive ? '#FFFFFF' : (colors.labelMuted || 'rgba(255,255,255,0.65)');
         return (
           <TouchableOpacity
             key={seg.key}
@@ -91,14 +90,14 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
             } : undefined}
           >
             {seg.icon ? (
-              <Ionicons name={seg.icon} size={15} color={isActive ? '#fff' : labelColor} />
+              <Ionicons name={seg.icon} size={15} color={isActive ? '#FFFFFF' : labelColor} />
             ) : null}
             <Text style={[styles.label, { color: labelColor }]} numberOfLines={1}>
               {seg.label}
             </Text>
             {typeof seg.count === 'number' && seg.count > 0 && (
-              <View style={[styles.countBadge, { backgroundColor: isActive ? 'rgba(255,255,255,0.25)' : (colors.primaryLight || 'rgba(127,127,127,0.16)') }]}>
-                <Text style={[styles.countText, { color: isActive ? '#fff' : (colors.primary || '#8B5CF6') }]}>{seg.count}</Text>
+              <View style={[styles.countBadge, { backgroundColor: isActive ? 'rgba(255,255,255,0.22)' : (colors.primaryLight || 'rgba(255,255,255,0.08)') }]}>
+                <Text style={[styles.countText, { color: isActive ? '#FFFFFF' : (colors.primary || '#3B82F6') }]}>{seg.count}</Text>
               </View>
             )}
           </TouchableOpacity>
@@ -113,19 +112,23 @@ export default SegmentedControl;
 const styles = StyleSheet.create({
   track: {
     flexDirection: 'row',
-    borderRadius: 14,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
-    padding: 4,
+    padding: 3,
     position: 'relative',
   },
   thumb: {
     position: 'absolute',
-    top: 4,
-    bottom: 4,
-    borderRadius: 10,
-    shadowOpacity: 0.4,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
+    top: 3,
+    bottom: 3,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   },
   segment: {
     flex: 1,
@@ -133,26 +136,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 9,
-    borderRadius: 10,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     zIndex: 2,
   },
   label: {
     fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.2,
+    fontWeight: '600',
+    letterSpacing: 0.1,
   },
   countBadge: {
     minWidth: 17,
     height: 17,
-    borderRadius: 9,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 5,
   },
   countText: {
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '600',
   },
 });
 

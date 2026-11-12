@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import * as Network from 'expo-network';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Alert, Linking as RNLinking, AppState } from 'react-native';
+import { Alert, Linking as RNLinking, AppState, NativeModules } from 'react-native';
 import { getFilenameFromUrl } from '../utils/formatters';
 import { LEGACY_DEFAULT_ADDONS, fetchAddonManifest, getInbuiltAddons } from '../utils/addons';
 import { validateStreamUrl } from '../utils/urlValidator';
@@ -1363,9 +1363,32 @@ export const DownloadProvider = ({ children }) => {
     } catch (_) { }
   };
 
-  const saveFileToMediaLibrary = async (localUri) => {
+  const saveFileToDownloads = async (localUri, filename) => {
     try {
       if (Platform.OS === 'android') {
+        // 1. Native AppStorage module saves directly to the public /storage/emulated/0/Download/ADM folder
+        // and indexes with MediaStore.Downloads (API 29+) so it appears in device's phone storage "Downloads".
+        if (NativeModules?.AppStorage?.saveToDownloads) {
+          try {
+            const cleanPath = (localUri || '').replace(/^file:\/\//, '');
+            const result = await NativeModules.AppStorage.saveToDownloads(cleanPath, filename || 'download.mp4', null);
+            if (result && (result.filePath || result.fileUri)) {
+              return {
+                fileUri: result.fileUri || (result.filePath ? `file://${result.filePath}` : localUri),
+                contentUri: result.contentUri || null,
+                publicPath: result.filePath || filename,
+              };
+            }
+          } catch (nativeErr) {
+            await logWarning('[DownloadContext] Native AppStorage.saveToDownloads failed, falling back to MediaLibrary', {
+              error: nativeErr?.message,
+              localUri,
+              filename,
+            });
+          }
+        }
+
+        // 2. Fallback: Save to MediaLibrary
         let perm = await MediaLibrary.getPermissionsAsync();
         if (!perm.granted && perm.canAskAgain) {
           perm = await MediaLibrary.requestPermissionsAsync();
@@ -1375,7 +1398,6 @@ export const DownloadProvider = ({ children }) => {
           try {
             const asset = await MediaLibrary.createAssetAsync(localUri);
             if (asset) {
-              // Add to a named album so the file is easy to find in the Gallery
               try {
                 let album = await MediaLibrary.getAlbumAsync('Streamer');
                 if (!album) {
@@ -1384,7 +1406,11 @@ export const DownloadProvider = ({ children }) => {
                   await MediaLibrary.addAssetsToAlbumAsync([asset], album.id, false);
                 }
               } catch (_) { }
-              return asset.uri || asset.localUri || null;
+              return {
+                fileUri: asset.uri || asset.localUri || localUri,
+                contentUri: asset.uri || null,
+                publicPath: asset.filename || filename,
+              };
             }
             await logWarning('MediaLibrary.createAssetAsync returned null', { localUri });
           } catch (e) {
@@ -1393,7 +1419,7 @@ export const DownloadProvider = ({ children }) => {
         } else {
           Alert.alert(
             'Storage Permission Required',
-            'Grant media/storage permission so downloaded videos are saved to your Gallery. Go to App Settings â†’ Permissions â†’ Storage and allow access, then retry the download.'
+            'Grant media/storage permission so downloaded videos are saved to your Downloads and Gallery. Go to App Settings -> Permissions -> Storage and allow access, then retry the download.'
           );
         }
 
@@ -1401,9 +1427,15 @@ export const DownloadProvider = ({ children }) => {
       }
       return false; // iOS / other
     } catch (e) {
-      await logWarning('Failed to save to media library (generic)', { error: e?.message });
+      await logWarning('Failed to save to downloads (generic)', { error: e?.message });
       return false;
     }
+  };
+
+  const saveFileToMediaLibrary = async (localUri, filename) => {
+    const res = await saveFileToDownloads(localUri, filename);
+    if (!res) return false;
+    return typeof res === 'object' ? (res.fileUri || res.contentUri || null) : res;
   };
 
   const downloadFileFromGateway = async (streamUrl, destPath, progressCb, downloadId) => {
@@ -1606,10 +1638,10 @@ export const DownloadProvider = ({ children }) => {
             try {
               const localResult = await downloadFileFromGateway(streamUrl, tmpPath, null, downloadItem.id);
               if (localResult && localResult.uri) {
-                const publicUri = await saveFileToMediaLibrary(localResult.uri, downloadItem.filename);
-                if (publicUri) {
+                const saveResult = await saveFileToDownloads(localResult.uri, downloadItem.filename);
+                if (saveResult && saveResult.fileUri) {
                   try { await FileSystem.deleteAsync(localResult.uri, { idempotent: true }); } catch (_) { }
-                  completeDownload(downloadItem.id, publicUri);
+                  completeDownload(downloadItem.id, saveResult);
                 } else {
                   // If saving to public storage failed, keep the file in app storage by moving it to the 'fileUri'
                   try {
@@ -1800,11 +1832,13 @@ export const DownloadProvider = ({ children }) => {
 
         const result = await Promise.race([downloadResumable.downloadAsync(), startupGuard]);
         if (result) {
-          const publicUri = await saveFileToMediaLibrary(downloadItem.fileUri, downloadItem.filename);
-          if (publicUri) {
-            // File was moved to the public media library â€” remove the copy in internal storage
-            try { await FileSystem.deleteAsync(downloadItem.fileUri, { idempotent: true }); } catch (_) { }
-            completeDownload(downloadItem.id, publicUri);
+          const saveResult = await saveFileToDownloads(downloadItem.fileUri, downloadItem.filename);
+          if (saveResult && saveResult.fileUri) {
+            // File was moved to the public downloads folder / media library — remove the copy in internal storage
+            if (saveResult.fileUri !== downloadItem.fileUri) {
+              try { await FileSystem.deleteAsync(downloadItem.fileUri, { idempotent: true }); } catch (_) { }
+            }
+            completeDownload(downloadItem.id, saveResult);
           } else {
             // MediaLibrary save failed (permission denied or error).
             // Keep the file in documentDirectory as a last resort and complete.
@@ -1932,29 +1966,47 @@ export const DownloadProvider = ({ children }) => {
     delete downloadResumables.current[id];
 
     const item = downloads.find((d) => d.id === id);
-    if (item?.fileUri) {
-      try {
-        await FileSystem.deleteAsync(item.fileUri, { idempotent: true });
-      } catch (_) { }
+    if (item) {
+      if (Platform.OS === 'android' && NativeModules?.AppStorage?.deleteDownload) {
+        try {
+          NativeModules.AppStorage.deleteDownload(item.fileUri, item.contentUri || null).catch(() => {});
+        } catch (_) {}
+      }
+      if (item.fileUri) {
+        try {
+          await FileSystem.deleteAsync(item.fileUri, { idempotent: true });
+        } catch (_) { }
+      }
     }
 
     setDownloads((prev) => prev.filter((d) => d.id !== id));
   };
 
-  const completeDownload = (id, newUri = null) => {
-    setDownloads((prev) => prev.map((d) => (
-      d.id === id
-        ? {
-          ...d,
-          status: 'Completed',
-          progress: 1,
-          downloadedSize: d.totalSize || d.downloadedSize,
-          resumeData: null,
-          retries: 0,
-          ...(newUri ? { fileUri: newUri } : {})
-        }
-        : d
-    )));
+  const completeDownload = (id, newUriOrResult = null) => {
+    setDownloads((prev) => prev.map((d) => {
+      if (d.id !== id) return d;
+      let newFileUri = d.fileUri;
+      let newContentUri = d.contentUri || null;
+      let newPublicPath = d.publicPath || null;
+      if (typeof newUriOrResult === 'string') {
+        newFileUri = newUriOrResult;
+      } else if (newUriOrResult && typeof newUriOrResult === 'object') {
+        if (newUriOrResult.fileUri) newFileUri = newUriOrResult.fileUri;
+        if (newUriOrResult.contentUri) newContentUri = newUriOrResult.contentUri;
+        if (newUriOrResult.publicPath) newPublicPath = newUriOrResult.publicPath;
+      }
+      return {
+        ...d,
+        status: 'Completed',
+        progress: 1,
+        downloadedSize: d.totalSize || d.downloadedSize,
+        resumeData: null,
+        retries: 0,
+        fileUri: newFileUri,
+        ...(newContentUri ? { contentUri: newContentUri } : {}),
+        ...(newPublicPath ? { publicPath: newPublicPath } : {}),
+      };
+    }));
     delete downloadResumables.current[id];
   };
 
@@ -2095,6 +2147,7 @@ export const DownloadProvider = ({ children }) => {
   actionsRef.current = {
     addDownload,
     addClipDownload,
+    saveFileToDownloads,
     saveFileToMediaLibrary,
     pauseDownload,
     resumeDownload,

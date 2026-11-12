@@ -16,6 +16,7 @@ import {
     KeyboardAvoidingView,
     Platform,
     Modal,
+    useWindowDimensions,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -38,7 +39,7 @@ const HERO_HEIGHT = 320;
 const ITEMS_PER_PAGE = 50; // Stremio returns 50 items per page
 
 const ALL_GENRES = [
-    'Default',
+    'All',
     'Action',
     'Adventure',
     'Animation',
@@ -169,7 +170,7 @@ const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab }) => {
         return () => loop.stop();
     }, [pulseAnim]);
 
-    const showHeroSkeleton = activeGenre === 'Default' || activeGenre === 'Popular';
+    const showHeroSkeleton = !activeGenre || activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular';
     const skeletonCards = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
     return (
@@ -216,7 +217,7 @@ const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab }) => {
                         color={theme.colors.primary}
                     />
                     <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
-                        {activeGenre === 'Default' || activeGenre === 'Popular'
+                        {(!activeGenre || activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular')
                             ? (activeTab === 'movie' ? 'Popular Movies' : 'Popular Series')
                             : `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`}
                     </Text>
@@ -295,6 +296,7 @@ export const getCwSubtitle = (item) => {
 
 const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
     const [imgError, setImgError] = useState(false);
+    const [isResuming, setIsResuming] = useState(false);
     
     const rawPoster = React.useMemo(() => {
         if (item.background) return item.background;
@@ -322,6 +324,8 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     }
                 ]}
                 onPress={() => {
+                    if (isResuming) return;
+                    setIsResuming(true);
                     const parts = String(item.id || '').split(':');
                     const isSeries = item.mediaType === 'series' || (item.season !== undefined && item.episode !== undefined) || parts.length > 1;
                     const rawId = item.seriesId || item.mediaId || parts[0];
@@ -333,7 +337,9 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     if (safeUrl && safeUrl.includes('/api/stream')) {
                         fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                     }
-                    navigation.navigate('Player', {
+
+                    const resumeItem = {
+                        ...item,
                         url: safeUrl,
                         title: item.title,
                         mediaTitle: item.mediaTitle || item.title,
@@ -354,6 +360,14 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                         targetPostLink: item.targetPostLink || null,
                         targetPostTitle: item.targetPostTitle || null,
                         headers: item.headers || null,
+                    };
+
+                    ContinueWatching.resumeContinueWatchingItem(resumeItem, navigation, {
+                        onLoadingChange: (loading) => setIsResuming(loading),
+                        onError: () => {
+                            setIsResuming(false);
+                            navigation.navigate('Player', resumeItem);
+                        },
                     });
                 }}
             >
@@ -382,7 +396,11 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                             colors={theme.colors.primaryGradient}
                             style={styles.cwPlayCircle}
                         >
-                            <Ionicons name="play" size={14} color="#fff" style={{ marginLeft: 2 }} />
+                            {isResuming ? (
+                                <ActivityIndicator size="small" color="#fff" />
+                            ) : (
+                                <Ionicons name="play" size={14} color="#fff" style={{ marginLeft: 2 }} />
+                            )}
                         </LinearGradient>
                     </View>
 
@@ -461,9 +479,17 @@ const DiscoverScreen = ({ navigation }) => {
         } catch (_) {}
     }, []);
 
+    const { width: windowWidth } = useWindowDimensions();
+    const numColumns = useMemo(() => {
+        if (windowWidth >= 900) return 5;
+        if (windowWidth >= 600) return 4;
+        if (windowWidth < 350) return 2;
+        return 3;
+    }, [windowWidth]);
+
     const [activeTab, setActiveTab] = useState('movie');
-    const [activeGenre, setActiveGenre] = useState('Default');
-    const [sortBy, setSortBy] = useState('Default'); // 'Default' | 'Newest' | 'Oldest'
+    const [activeGenre, setActiveGenre] = useState('All');
+    const [sortBy, setSortBy] = useState('Default'); // 'Default' | 'Rating' | 'Newest' | 'Oldest'
     const [isFilterModalVisible, setIsFilterModalVisible] = useState(false);
     const [selectedCwItem, setSelectedCwItem] = useState(null);
 
@@ -534,7 +560,7 @@ const DiscoverScreen = ({ navigation }) => {
     const hasMoreRef = useRef(true);
     const skipRef = useRef(0);
     const activeTabRef = useRef(activeTab);
-    const activeGenreRef = useRef('Default');
+    const activeGenreRef = useRef('All');
     
     // Dynamic genre list based on active tab
     const genresList = useMemo(() => {
@@ -545,9 +571,9 @@ const DiscoverScreen = ({ navigation }) => {
         const subscription = DeviceEventEmitter.addListener('ResetDiscoverSearch', () => {
             setQuery('');
             activeTabRef.current = 'movie';
-            activeGenreRef.current = 'Default';
+            activeGenreRef.current = 'All';
             setActiveTab('movie');
-            setActiveGenre('Default');
+            setActiveGenre('All');
             setSortBy('Default');
         });
         return () => subscription.remove();
@@ -581,7 +607,8 @@ const DiscoverScreen = ({ navigation }) => {
         setIsFetching(true);
         try {
             let newItems = [];
-            if (genre === 'Default' || genre === 'Popular') {
+            const isAllGenre = !genre || genre === 'All' || genre === 'Default' || genre === 'Popular';
+            if (isAllGenre) {
                 if (category === 'trending') {
                     newItems = await safeFetchTrending(tab, currentSkip, forceRefresh);
                 } else if (category === 'new') {
@@ -740,13 +767,21 @@ const DiscoverScreen = ({ navigation }) => {
         }
     }, [loadCatalogPage, loadCarousels, refreshContinueWatching]);
 
-    const featuredItem = useMemo(() => catalogData[0] || null, [catalogData]);
+    const featuredItem = useMemo(() => {
+        return catalogData[0] || trendingCarouselList[0] || nowPlayingList[0] || null;
+    }, [catalogData, trendingCarouselList, nowPlayingList]);
 
     const heroUri = useMemo(() => {
         if (!featuredItem) return null;
-        const rawBgUri = isCellular
+        let rawBgUri = isCellular
             ? (featuredItem.poster || featuredItem.background)
             : (featuredItem.background || featuredItem.poster);
+        if (!rawBgUri && featuredItem.id) {
+            const match = String(featuredItem.id).match(/(tt\d+)/);
+            if (match) {
+                rawBgUri = `https://images.metahub.space/background/medium/${match[1]}/img`;
+            }
+        }
         return rawBgUri && /^http:\/\//i.test(rawBgUri) ? rawBgUri.replace(/^http:\/\//i, 'https://') : rawBgUri;
     }, [featuredItem, isCellular]);
 
@@ -769,7 +804,18 @@ const DiscoverScreen = ({ navigation }) => {
     }, [navigation]);
 
     const renderHeroBanner = () => {
-        if (!featuredItem || query.trim() || (activeGenre !== 'Default' && activeGenre !== 'Popular')) return null;
+        const isAllOrFeaturedGenre = !activeGenre || activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular';
+        if (query.trim() || !isAllOrFeaturedGenre) return null;
+
+        if (!featuredItem) {
+            return (
+                <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
+                    <View style={[styles.heroImage, styles.heroImageSkeleton, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
+                        <Ionicons name="film-outline" size={48} color={theme.colors.textTertiary} />
+                    </View>
+                </View>
+            );
+        }
 
         return (
             <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
@@ -854,9 +900,24 @@ const DiscoverScreen = ({ navigation }) => {
                                 </Text>
                             </View>
                         ) : null}
-                        <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.08)', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 1 }]}>
-                            <Text style={[styles.heroPillText, { color: '#E2E8F0', letterSpacing: 0.5 }]}>4K ULTRA HD</Text>
-                        </View>
+                        {(() => {
+                            // Show verified quality if available, or primary genre / media type (never hardcode fake 4K)
+                            const rawQ = featuredItem.quality || (featuredItem.stream && featuredItem.stream.quality);
+                            let qLabel = null;
+                            if (rawQ) {
+                                if (/\b(4k|2160p|uhd)\b/i.test(rawQ)) qLabel = '4K UHD';
+                                else if (/\b(1080p|fhd)\b/i.test(rawQ)) qLabel = '1080p FHD';
+                                else if (/\b(720p|hd)\b/i.test(rawQ)) qLabel = '720p HD';
+                                else qLabel = String(rawQ).toUpperCase();
+                            }
+                            const badgeText = qLabel || (Array.isArray(featuredItem.genres) && featuredItem.genres[0]) || (Array.isArray(featuredItem.genre) && featuredItem.genre[0]) || (featuredItem.type === 'series' ? 'TV Series' : 'Movie');
+                            if (!badgeText) return null;
+                            return (
+                                <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.08)', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 1 }]}>
+                                    <Text style={[styles.heroPillText, { color: '#E2E8F0', letterSpacing: 0.5 }]}>{badgeText}</Text>
+                                </View>
+                            );
+                        })()}
                     </View>
 
                     {/* Action Buttons */}
@@ -902,6 +963,11 @@ const DiscoverScreen = ({ navigation }) => {
         if (sortBy === 'Default') return catalogData;
 
         return [...catalogData].sort((a, b) => {
+            if (sortBy === 'Rating') {
+                const rA = parseFloat(a.imdbRating || a.rating || 0) || 0;
+                const rB = parseFloat(b.imdbRating || b.rating || 0) || 0;
+                return rB - rA;
+            }
             const yrA = parseInt(String(a.year || '').split('-')[0], 10) || 0;
             const yrB = parseInt(String(b.year || '').split('-')[0], 10) || 0;
             if (sortBy === 'Newest') {
@@ -1172,13 +1238,18 @@ const DiscoverScreen = ({ navigation }) => {
 
                 {/* Category Selector Filter Pills */}
                 {!query.trim() && (
-                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12, paddingHorizontal: 4 }}>
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={{ flexDirection: 'row', gap: 8, paddingHorizontal: 4 }}
+                        style={{ marginBottom: 12 }}
+                    >
                         {[
                             { id: 'trending', label: 'Trending', icon: 'flame' },
                             { id: 'new', label: 'New Releases', icon: 'sparkles' },
                             { id: 'popular', label: 'Top Rated', icon: 'star' },
                         ].map((cat) => {
-                            const isSelected = activeCategory === cat.id && activeGenre === 'Default';
+                            const isSelected = activeCategory === cat.id && (activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular');
                             return (
                                 <TouchableOpacity
                                     key={cat.id}
@@ -1213,7 +1284,7 @@ const DiscoverScreen = ({ navigation }) => {
                                 </TouchableOpacity>
                             );
                         })}
-                    </View>
+                    </ScrollView>
                 )}
 
                 {/* Catalog Section Header */}
@@ -1225,7 +1296,7 @@ const DiscoverScreen = ({ navigation }) => {
                             color={theme.colors.primary}
                         />
                         <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
-                            {activeGenre !== 'Default' && activeGenre !== 'Popular'
+                            {activeGenre !== 'All' && activeGenre !== 'Default' && activeGenre !== 'Popular'
                                 ? `${activeGenre} ${activeTab === 'movie' ? 'Movies' : 'Series'}`
                                 : activeCategory === 'trending'
                                     ? (activeTab === 'movie' ? 'Trending Movies' : 'Trending Series')
@@ -1368,9 +1439,9 @@ const DiscoverScreen = ({ navigation }) => {
                                         activeOpacity={0.8}
                                         onPress={() => {
                                             activeTabRef.current = tab.key;
-                                            activeGenreRef.current = 'Popular';
+                                            activeGenreRef.current = 'All';
                                             setActiveTab(tab.key);
-                                            setActiveGenre('Popular');
+                                            setActiveGenre('All');
                                         }}
                                     >
                                         <Ionicons
@@ -1506,11 +1577,11 @@ const DiscoverScreen = ({ navigation }) => {
                         <DiscoverSkeleton theme={theme} activeGenre={activeGenre} activeTab={activeTab} />
                     ) : (
                         <FlashList
-                            key="discover-grid-list"
+                            key={`discover-grid-${numColumns}`}
                             data={sortedCatalogData}
                             keyExtractor={(item) => item.id || item.imdb_id || item.name}
                             renderItem={renderGridItem}
-                            numColumns={3}
+                            numColumns={numColumns}
                             estimatedItemSize={210}
                             drawDistance={Math.round(SCREEN_HEIGHT * 0.8)}
                             contentContainerStyle={styles.listContainer}
@@ -1604,7 +1675,9 @@ const DiscoverScreen = ({ navigation }) => {
                                 if (safeUrl && safeUrl.includes('/api/stream')) {
                                     fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                                 }
-                                navigation.navigate('Player', {
+
+                                const resumeItem = {
+                                    ...item,
                                     url: safeUrl,
                                     title: item.title,
                                     mediaTitle: item.mediaTitle || item.title,
@@ -1625,7 +1698,9 @@ const DiscoverScreen = ({ navigation }) => {
                                     targetPostLink: item.targetPostLink || null,
                                     targetPostTitle: item.targetPostTitle || null,
                                     headers: item.headers || null,
-                                });
+                                };
+
+                                ContinueWatching.resumeContinueWatchingItem(resumeItem, navigation);
                             }}
                         >
                             <Ionicons name="play-circle-outline" size={20} color={theme.colors.primary} style={{ marginRight: 12 }} />
@@ -1683,17 +1758,128 @@ const DiscoverScreen = ({ navigation }) => {
                     activeOpacity={1}
                     onPress={() => setIsFilterModalVisible(false)}
                 >
-                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
+                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder, maxHeight: '85%' }]}>
                         <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
 
-                        <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Sort & Filter</Text>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                            <Text style={[styles.modalTitle, { color: theme.colors.text, marginBottom: 0 }]}>Sort & Filter</Text>
+                            <TouchableOpacity
+                                activeOpacity={0.7}
+                                onPress={() => {
+                                    activeGenreRef.current = 'All';
+                                    setActiveGenre('All');
+                                    activeCategoryRef.current = 'trending';
+                                    setActiveCategory('trending');
+                                    setSortBy('Default');
+                                }}
+                            >
+                                <Text style={{ color: theme.colors.primary, fontSize: 13, fontWeight: '700' }}>Reset</Text>
+                            </TouchableOpacity>
+                        </View>
 
-                        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
+                        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 35 }}>
+                            {/* Media Type Switcher */}
+                            <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>CONTENT TYPE</Text>
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+                                {[
+                                    { key: 'movie', label: 'Movies', icon: 'film' },
+                                    { key: 'series', label: 'TV Series', icon: 'tv' },
+                                ].map((tab) => {
+                                    const isSelected = activeTab === tab.key;
+                                    return (
+                                        <TouchableOpacity
+                                            key={tab.key}
+                                            style={{
+                                                flex: 1,
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                paddingVertical: 10,
+                                                borderRadius: 12,
+                                                backgroundColor: isSelected ? theme.colors.primaryLight : 'transparent',
+                                                borderWidth: 1,
+                                                borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
+                                                gap: 6,
+                                            }}
+                                            onPress={() => {
+                                                if (activeTab === tab.key) return;
+                                                activeTabRef.current = tab.key;
+                                                activeGenreRef.current = 'All';
+                                                setActiveTab(tab.key);
+                                                setActiveGenre('All');
+                                            }}
+                                        >
+                                            <Ionicons
+                                                name={isSelected ? tab.icon : `${tab.icon}-outline`}
+                                                size={16}
+                                                color={isSelected ? theme.colors.primary : theme.colors.textSecondary}
+                                            />
+                                            <Text style={{
+                                                color: isSelected ? theme.colors.primary : theme.colors.textSecondary,
+                                                fontWeight: isSelected ? '800' : '600',
+                                                fontSize: 13,
+                                            }}>
+                                                {tab.label}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </View>
+
+                            {/* Feed / Category */}
+                            <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>CATEGORY & RELEASES</Text>
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+                                {[
+                                    { id: 'trending', label: 'Trending', icon: 'flame' },
+                                    { id: 'new', label: 'New Releases', icon: 'sparkles' },
+                                    { id: 'popular', label: 'Top Rated', icon: 'star' },
+                                ].map((cat) => {
+                                    const isSelected = activeCategory === cat.id && (activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular');
+                                    return (
+                                        <TouchableOpacity
+                                            key={cat.id}
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                paddingHorizontal: 13,
+                                                paddingVertical: 8,
+                                                borderRadius: 12,
+                                                backgroundColor: isSelected ? theme.colors.primary : 'transparent',
+                                                borderWidth: 1,
+                                                borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
+                                                gap: 6,
+                                            }}
+                                            onPress={() => {
+                                                activeGenreRef.current = 'All';
+                                                setActiveGenre('All');
+                                                handleCategoryChange(cat.id);
+                                            }}
+                                        >
+                                            <Ionicons
+                                                name={cat.icon}
+                                                size={14}
+                                                color={isSelected ? '#fff' : theme.colors.textSecondary}
+                                            />
+                                            <Text style={{
+                                                color: isSelected ? '#fff' : theme.colors.textSecondary,
+                                                fontWeight: isSelected ? '700' : '500',
+                                                fontSize: 12.5,
+                                            }}>
+                                                {cat.label}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </View>
+
+                            <View style={[styles.modalSeparator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />
+
                             {/* Sort Options */}
                             <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>SORT BY</Text>
-                            <View style={styles.sortOptionsRow}>
+                            <View style={[styles.sortOptionsRow, { flexWrap: 'wrap', gap: 8, marginBottom: 14 }]}>
                                 {[
                                     { label: 'Popular', value: 'Default', icon: 'flame-outline' },
+                                    { label: 'Highest Rated', value: 'Rating', icon: 'star-outline' },
                                     { label: 'Newest First', value: 'Newest', icon: 'calendar-outline' },
                                     { label: 'Oldest First', value: 'Oldest', icon: 'time-outline' }
                                 ].map((opt) => (
@@ -1703,7 +1889,8 @@ const DiscoverScreen = ({ navigation }) => {
                                             styles.sortOptionChip,
                                             {
                                                 borderColor: sortBy === opt.value ? theme.colors.primary : theme.colors.border,
-                                                backgroundColor: sortBy === opt.value ? theme.colors.primaryLight : 'transparent'
+                                                backgroundColor: sortBy === opt.value ? theme.colors.primaryLight : 'transparent',
+                                                marginBottom: 4,
                                             }
                                         ]}
                                         onPress={() => setSortBy(opt.value)}
@@ -1726,32 +1913,45 @@ const DiscoverScreen = ({ navigation }) => {
 
                             <View style={[styles.modalSeparator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />
 
-                            {/* Genres List */}
+                            {/* Genres Grid */}
                             <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>FILTER BY GENRE</Text>
-                            {genresList.map((g) => (
-                                <TouchableOpacity
-                                    key={g}
-                                    style={styles.genreOptionRow}
-                                    onPress={() => {
-                                        activeGenreRef.current = g;
-                                        setActiveGenre(g);
-                                        setIsFilterModalVisible(false);
-                                    }}
-                                >
-                                    <Text style={[
-                                        styles.genreOptionText,
-                                        {
-                                            color: activeGenre === g ? theme.colors.primary : theme.colors.text,
-                                            fontWeight: activeGenre === g ? '800' : '500'
-                                        }
-                                    ]}>
-                                        {g}
-                                    </Text>
-                                    {activeGenre === g && (
-                                        <Ionicons name="checkmark-circle" size={19} color={theme.colors.primary} />
-                                    )}
-                                </TouchableOpacity>
-                            ))}
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                {genresList.map((g) => {
+                                    const isSelected = activeGenre === g || (g === 'All' && (!activeGenre || activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular'));
+                                    return (
+                                        <TouchableOpacity
+                                            key={g}
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                paddingHorizontal: 12,
+                                                paddingVertical: 7,
+                                                borderRadius: 10,
+                                                backgroundColor: isSelected ? theme.colors.primaryLight : 'transparent',
+                                                borderWidth: 1,
+                                                borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
+                                                gap: 5,
+                                            }}
+                                            onPress={() => {
+                                                activeGenreRef.current = g;
+                                                setActiveGenre(g);
+                                                setIsFilterModalVisible(false);
+                                            }}
+                                        >
+                                            <Text style={{
+                                                fontSize: 12.5,
+                                                color: isSelected ? theme.colors.primary : theme.colors.text,
+                                                fontWeight: isSelected ? '800' : '500',
+                                            }}>
+                                                {g}
+                                            </Text>
+                                            {isSelected && (
+                                                <Ionicons name="checkmark" size={14} color={theme.colors.primary} />
+                                            )}
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </View>
                         </ScrollView>
                     </View>
                 </TouchableOpacity>
@@ -1774,10 +1974,10 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     headline: {
-        fontFamily: 'Inter-ExtraBold',
-        fontSize: 30,
-        fontWeight: '800',
-        letterSpacing: -0.6,
+        fontFamily: 'Inter-Bold',
+        fontSize: 28,
+        fontWeight: '700',
+        letterSpacing: -0.5,
     },
     subHeadline: {
         fontSize: 12.5,
@@ -1810,7 +2010,8 @@ const styles = StyleSheet.create({
     },
     segmentedContainer: {
         flexDirection: 'row',
-        borderRadius: 14,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
         padding: 4,
         gap: 4,
@@ -1821,7 +2022,8 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         paddingVertical: 8,
-        borderRadius: 10,
+        borderRadius: 999,
+        borderCurve: 'continuous',
     },
     segmentedTabActive: {
         borderWidth: 1,
@@ -1842,6 +2044,7 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         borderRadius: 999,
+        borderCurve: 'continuous',
         paddingHorizontal: 14,
         paddingVertical: 7,
         borderWidth: 1,
@@ -1899,27 +2102,29 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         borderWidth: 1,
-        paddingHorizontal: 8,
+        paddingHorizontal: 10,
         paddingVertical: 3.5,
-        borderRadius: 8,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         gap: 4.5,
     },
     featuredBadgeText: {
         fontSize: 10,
-        fontWeight: '800',
-        letterSpacing: 0.6,
+        fontWeight: '600',
+        letterSpacing: 0.3,
     },
     heroTitleLogo: {
-        width: 260,
-        height: 85,
+        maxWidth: '85%',
+        width: 240,
+        height: 75,
         resizeMode: 'contain',
         alignSelf: 'flex-start',
         marginBottom: 8,
     },
     heroTitle: {
         fontFamily: 'Inter-Bold',
-        fontSize: 23,
-        fontWeight: '800',
+        fontSize: 22,
+        fontWeight: '700',
         letterSpacing: -0.3,
         marginBottom: 6,
     },
@@ -1930,9 +2135,10 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     heroPill: {
-        paddingHorizontal: 8,
-        paddingVertical: 3,
-        borderRadius: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 3.5,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 3,
@@ -1948,7 +2154,8 @@ const styles = StyleSheet.create({
     heroPrimaryBtnContainer: {
         flex: 1,
         maxWidth: 160,
-        borderRadius: 14,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         overflow: 'hidden',
         elevation: 4,
     },
@@ -1961,8 +2168,8 @@ const styles = StyleSheet.create({
         gap: 6,
     },
     heroPrimaryBtnText: {
-        color: '#fff',
-        fontWeight: '800',
+        color: '#FFFFFF',
+        fontWeight: '600',
         fontSize: 13,
     },
     heroSecondaryBtn: {
@@ -1971,7 +2178,8 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         paddingVertical: 10,
         paddingHorizontal: 16,
-        borderRadius: 14,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
         gap: 6,
     },
@@ -1986,7 +2194,8 @@ const styles = StyleSheet.create({
     },
     card: {
         width: '100%',
-        borderRadius: 15,
+        borderRadius: 16,
+        borderCurve: 'continuous',
         overflow: 'hidden',
         borderWidth: 1,
         ...Platform.select({
@@ -2049,9 +2258,10 @@ const styles = StyleSheet.create({
         position: 'absolute',
         top: 6,
         right: 6,
-        paddingHorizontal: 5.5,
+        paddingHorizontal: 6,
         paddingVertical: 2.5,
-        borderRadius: 7,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 2.5,
@@ -2063,7 +2273,7 @@ const styles = StyleSheet.create({
     },
     ratingText: {
         fontSize: 10,
-        fontWeight: '800',
+        fontWeight: '700',
     },
     // Sections
     sectionContainer: {
@@ -2085,9 +2295,9 @@ const styles = StyleSheet.create({
     },
     sectionTitle: {
         fontFamily: 'Inter-Bold',
-        fontSize: 19,
-        fontWeight: '800',
-        letterSpacing: -0.3,
+        fontSize: 18,
+        fontWeight: '700',
+        letterSpacing: -0.2,
     },
     horizontalList: {
         paddingHorizontal: 16,
@@ -2131,7 +2341,7 @@ const styles = StyleSheet.create({
     cwSectionTitle: {
         fontFamily: 'Inter-Bold',
         fontSize: 18,
-        fontWeight: '800',
+        fontWeight: '700',
         letterSpacing: -0.2,
     },
     seeAllBtn: {
@@ -2251,9 +2461,10 @@ const styles = StyleSheet.create({
     filterButton: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 10,
+        paddingHorizontal: 12,
         paddingVertical: 6,
-        borderRadius: 10,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
     },
     filterButtonText: {
@@ -2269,6 +2480,7 @@ const styles = StyleSheet.create({
     modalContent: {
         borderTopLeftRadius: 28,
         borderTopRightRadius: 28,
+        borderCurve: 'continuous',
         borderTopWidth: 1,
         borderLeftWidth: 1,
         borderRightWidth: 1,
@@ -2279,20 +2491,20 @@ const styles = StyleSheet.create({
     modalHandle: {
         width: 36,
         height: 4,
-        borderRadius: 2,
+        borderRadius: 999,
         alignSelf: 'center',
         marginBottom: 14,
     },
     modalTitle: {
-        fontSize: 19,
-        fontWeight: '800',
+        fontSize: 18,
+        fontWeight: '700',
         marginBottom: 16,
         textAlign: 'center',
     },
     modalSectionTitle: {
         fontSize: 10.5,
-        fontWeight: '800',
-        letterSpacing: 0.8,
+        fontWeight: '600',
+        letterSpacing: 0.4,
         marginBottom: 10,
         marginTop: 4,
     },
@@ -2306,8 +2518,9 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         borderWidth: 1,
-        borderRadius: 10,
-        paddingHorizontal: 12,
+        borderRadius: 999,
+        borderCurve: 'continuous',
+        paddingHorizontal: 14,
         paddingVertical: 7,
     },
     sortOptionChipText: {

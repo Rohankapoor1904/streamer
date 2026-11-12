@@ -1,4 +1,4 @@
-﻿/**
+/**
  * ErrorBoundary
  * Catches React render errors and shows a recovery UI instead of crashing.
  * Logs errors to persistent AsyncStorage via the app logger.
@@ -143,7 +143,7 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '700',
     color: '#F8FAFC',
     marginBottom: 8,
     textAlign: 'center',

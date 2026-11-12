@@ -415,10 +415,40 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
       ...(seriesVideos.length > 0 ? { videos: seriesVideos } : {}),
     };
 
-    // 2. Fetch fresh stream in real-time
+    // 2. Fast check: If existing item.url is a local torrent gateway stream, prewarm and play directly
+    if (item.url && typeof item.url === 'string' && item.url.includes('/api/stream?infoHash=')) {
+      const safeUrl = item.url.replace(':8888', ':3045');
+      fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+      onLoadingChange?.(false);
+      navigation.navigate('Player', {
+        url: safeUrl,
+        title: item.title || finalMeta.name,
+        mediaTitle: finalMeta.name || item.title,
+        poster: item.poster || finalMeta.poster,
+        background: item.background || item.poster || finalMeta.background,
+        startTime: resumePosition,
+        id: mediaId,
+        season,
+        episode,
+        seriesId: isSeries ? mediaId : undefined,
+        mediaType: streamType,
+        meta: finalMeta,
+        episodeList: seriesVideos,
+        targetProvider: item.targetProvider || null,
+        targetProviderName: item.targetProviderName || null,
+        targetAddonId: item.targetAddonId || null,
+        targetAddonName: item.targetAddonName || null,
+        targetPostLink: item.targetPostLink || null,
+        targetPostTitle: item.targetPostTitle || null,
+        headers: item.headers || null,
+      });
+      return;
+    }
+
+    // 3. Fetch fresh stream in real-time
     let freshStreams = [];
 
-    // 2a. Priority: Provider if user previously used one
+    // 3a. Priority: Provider if user previously used one
     if (item.targetProvider) {
       try {
         const fetched = await extensionManager.getStreamForProvider(
@@ -523,7 +553,36 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
       }
     }
 
-    // 4. Graceful Fallback: Open StreamListScreen with resumePosition preserved
+    // 4. Fallback check: If item has a saved direct HTTP/HTTPS URL, attempt direct playback
+    if (item.url && typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) {
+      const safeUrl = item.url.replace(':8888', ':3045');
+      onLoadingChange?.(false);
+      navigation.navigate('Player', {
+        url: safeUrl,
+        title: item.title || finalMeta.name,
+        mediaTitle: finalMeta.name || item.title,
+        poster: item.poster || finalMeta.poster,
+        background: item.background || item.poster || finalMeta.background,
+        startTime: resumePosition,
+        id: mediaId,
+        season,
+        episode,
+        seriesId: isSeries ? mediaId : undefined,
+        mediaType: streamType,
+        meta: finalMeta,
+        episodeList: seriesVideos,
+        targetProvider: item.targetProvider || null,
+        targetProviderName: item.targetProviderName || null,
+        targetAddonId: item.targetAddonId || null,
+        targetAddonName: item.targetAddonName || null,
+        targetPostLink: item.targetPostLink || null,
+        targetPostTitle: item.targetPostTitle || null,
+        headers: item.headers || null,
+      });
+      return;
+    }
+
+    // 5. Graceful Fallback: Open StreamListScreen with resumePosition preserved
     onLoadingChange?.(false);
     navigation.navigate('StreamList', {
       meta: finalMeta,

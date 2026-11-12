@@ -54,7 +54,7 @@ const StatusChip = ({
           grad: theme.colors.primaryGradient,
           flatBg: theme.colors.primaryLight,
           textColor: theme.colors.primary,
-          borderColor: theme.colors.glassBorderGlow,
+          borderColor: theme.colors.borderLight || 'rgba(255, 255, 255, 0.08)',
         };
       default: // info
         return {
@@ -129,11 +129,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
+    borderCurve: 'continuous',
     gap: 4,
   },
   containerSmall: {
     paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingVertical: 2.5,
     gap: 3,
   },
   containerGradient: {

@@ -96,8 +96,12 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
       )}
 
       {/* Media Type Badge */}
-      <View style={[styles.typeBadge, { backgroundColor: isSeries ? 'rgba(168, 85, 247, 0.75)' : 'rgba(0, 0, 0, 0.65)' }]}>
-        <Text style={styles.typeBadgeText}>{isSeries ? 'SERIES' : 'MOVIE'}</Text>
+      <View style={[styles.typeBadge, {
+        backgroundColor: isSeries ? 'rgba(245, 158, 11, 0.20)' : 'rgba(0, 0, 0, 0.65)',
+        borderColor: isSeries ? 'rgba(245, 158, 11, 0.40)' : 'rgba(255, 255, 255, 0.15)',
+        borderWidth: 1,
+      }]}>
+        <Text style={[styles.typeBadgeText, { color: isSeries ? '#F59E0B' : '#fff' }]}>{isSeries ? 'Series' : 'Movie'}</Text>
       </View>
 
       {/* Title & Metadata Bottom Fade */}
@@ -233,7 +237,12 @@ export default function LibraryScreen() {
 
   const handlePlay = useCallback((item) => {
     if (item?.fileUri) {
-      navigation.navigate('Player', { url: item.fileUri, title: item.filename || 'Video' });
+      navigation.navigate('Player', {
+        url: item.fileUri,
+        title: item.filename || 'Video',
+        mediaTitle: item.filename || 'Video',
+        isLocalFile: true,
+      });
     } else {
       Alert.alert('File Missing', 'Could not locate the downloaded file.');
     }
@@ -666,7 +675,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   headerTitleWrap: { flex: 1 },
-  title: { fontFamily: 'Inter-ExtraBold', fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  title: { fontFamily: 'Inter-Bold', fontSize: 28, fontWeight: '700', letterSpacing: -0.5 },
   subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
   clearBtn: {
     borderRadius: 12,
@@ -710,14 +719,15 @@ const styles = StyleSheet.create({
   filterCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     gap: 5,
   },
   filterDot: { width: 5, height: 5, borderRadius: 3 },
-  filterText: { fontSize: 11, fontWeight: '700' },
+  filterText: { fontSize: 11, fontWeight: '600' },
 
   // Liked Grid
   likedList: { paddingHorizontal: 12, paddingBottom: 110 },
@@ -725,6 +735,7 @@ const styles = StyleSheet.create({
     flex: 1,
     aspectRatio: 2 / 3,
     borderRadius: 16,
+    borderCurve: 'continuous',
     overflow: 'hidden',
     marginBottom: 10,
     marginHorizontal: 4,
@@ -752,27 +763,29 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0, 0, 0, 0.75)',
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     gap: 2.5,
     zIndex: 2,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.12)',
   },
-  ratingText: { fontSize: 9, fontWeight: '900' },
+  ratingText: { fontSize: 9, fontWeight: '700' },
   typeBadge: {
     position: 'absolute',
     top: 8,
     right: 8,
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
     paddingVertical: 2.5,
-    borderRadius: 5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     zIndex: 2,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.15)',
   },
-  typeBadgeText: { color: '#fff', fontSize: 8, fontWeight: '800', letterSpacing: 0.4 },
+  typeBadgeText: { color: '#fff', fontSize: 8, fontWeight: '600', letterSpacing: 0.3 },
   posterOverlay: {
     position: 'absolute',
     left: 0,
@@ -786,12 +799,12 @@ const styles = StyleSheet.create({
   posterTitle: {
     color: '#fff',
     fontSize: 11,
-    fontWeight: '800',
+    fontWeight: '600',
     textShadowColor: 'rgba(0, 0, 0, 0.65)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
   },
-  posterYear: { color: 'rgba(255, 255, 255, 0.75)', fontSize: 9, fontWeight: '700', marginTop: 2 },
+  posterYear: { color: 'rgba(255, 255, 255, 0.75)', fontSize: 9, fontWeight: '500', marginTop: 2 },
 
   // Downloaded Linear List
   list: { paddingHorizontal: 16, paddingBottom: 110 },
@@ -828,9 +841,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 3,
     backgroundColor: 'rgba(229, 9, 20, 0.12)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     marginRight: 4,
   },
   clipBadgeText: { fontSize: 10, color: '#E50914', fontWeight: '700' },
@@ -840,12 +854,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingVertical: 3.5,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     gap: 4,
   },
-  doneChipText: { fontSize: 11, fontWeight: '700' },
+  doneChipText: { fontSize: 11, fontWeight: '600' },
   actions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -857,24 +872,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 7,
-    borderRadius: 10,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   actionBtnText: { fontSize: 12, fontWeight: '700' },
-  playBtnWrap: { borderRadius: 10, overflow: 'hidden' },
+  playBtnWrap: { borderRadius: 999, borderCurve: 'continuous', overflow: 'hidden' },
   playBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 8,
   },
   playBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   iconActionBtn: {
     width: 34,
     height: 34,
-    borderRadius: 10,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },

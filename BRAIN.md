@@ -1,5 +1,51 @@
 # Project Brain (BRAIN.md)
 
+---
+
+## 🚀 Release: v1.2.84 (Build 1284) — 2026-11-09
+
+**Type:** Version bump build — no code changes from v1.2.83
+**Build time:** 12m 16s — BUILD SUCCESSFUL ✅
+**Bundle:** 3144.67 KB (1127 modules)
+
+### APK Artifacts
+| APK | Size |
+|-----|------|
+| `app-arm64-v8a-release.apk` | 67.27 MB ⭐ recommended |
+| `app-armeabi-v7a-release.apk` | 72.23 MB |
+| `app-x86_64-release.apk` | 70.44 MB |
+| `app-x86-release.apk` | 63.99 MB |
+| `app-universal-release.apk` | 216.38 MB |
+
+### Version Trio Updated
+- `package.json`: `1.2.83` → `1.2.84`
+- `app.json`: `1.2.83` / `1283` → `1.2.84` / `1284`
+- `android/app/build.gradle`: `1283` / `1.2.83` → `1284` / `1.2.84`
+
+---
+
+## 🚀 Release: v1.2.83 (Build 1283) — 2026-11-09
+
+**Type:** Version bump build — no code changes from v1.2.82
+**Build time:** 4m 50s — BUILD SUCCESSFUL ✅
+**Bundle:** 3144.67 KB (1127 modules)
+
+### APK Artifacts
+| APK | Size |
+|-----|------|
+| `app-arm64-v8a-release.apk` | 67.27 MB ⭐ recommended |
+| `app-armeabi-v7a-release.apk` | 72.23 MB |
+| `app-x86_64-release.apk` | 70.44 MB |
+| `app-x86-release.apk` | 63.99 MB |
+| `app-universal-release.apk` | 216.38 MB |
+
+### Version Trio Updated
+- `package.json`: `1.2.82` → `1.2.83`
+- `app.json`: `1.2.82` / `1282` → `1.2.83` / `1283`
+- `android/app/build.gradle`: `1282` / `1.2.82` → `1283` / `1.2.83`
+
+---
+
 This file acts as a persistent memory and context layer for AI coding agents and human developers. It defines the core architecture, stack, patterns, constraints, and guidelines of the **ADM (Advanced Download & Streaming Manager)** project.
 
 ---
@@ -2510,23 +2556,185 @@ npm run type-check  # Run compiler diagnostics check
     - Comprehensive documentation: [`docs/features/VEGA_PARITY_LOWER_CONTROLS_BOXLESS_HUD_AND_SETTINGS_OVERLAP_FIXES_V1271.md`](file:///d:/streamer/adm/docs/features/VEGA_PARITY_LOWER_CONTROLS_BOXLESS_HUD_AND_SETTINGS_OVERLAP_FIXES_V1271.md).
     - Version bumped to `v1.2.71` (versionCode `1271`).
 
-- **2026-11-07: Movie On-Demand Provider Stream Loading Architecture & Race Condition Elimination (v1.2.72)**:
-  * **PROBLEM & ROOT CAUSE**:
-    - When clicking a movie banner, `MovieDetailsScreen` previously triggered background stream extraction across up to 15 matching providers concurrently (`autoExtractLimit = 15`) during initial discovery.
-    - This saturated the JavaScript bridge, WebView sandbox, and network sockets. When the user subsequently selected a specific provider, the chosen provider was blocked in line behind in-flight requests, causing 15–30s delays, queue timeouts, and corrupted session/cookie state.
-  * **ARCHITECTURAL REFACTOR**:
-    1. **Strict 2-Phase On-Demand Stream Flow**:
-       - In `MovieDetailsScreen.loadProviderSources`: set `autoExtractLimit = 0` and `onStreamFound = null`. Banner open now performs Phase 1 provider matching ONLY; zero eager stream extractions run across providers.
-       - In `MovieDetailsScreen.handleSourceTap`: immediately aborts `abortControllerRef.current` before navigation to terminate in-flight provider discovery and dedicate 100% bandwidth/resources to the chosen provider.
-       - In `StreamListScreen.js`: general scraper searches and `handleSearchAllProviders` configure `autoExtractLimit = 0` and `onStreamFound = null`, strictly rendering provider cards and extracting streams only upon explicit card selection.
-    2. **UI & Guidance Polish**:
-       - `InlineStreamList.js` renders a clean `flash-outline` prompt indicating "Tap any provider or addon above to load streams".
+- **2026-11-07: Discover Filters, Responsive Small Displays, CW Resilience & Metadata Polish (v1.2.73)**:
+  * **PROBLEMS & ROOT CAUSES**:
+    - Abrupt app exit (backgrounding, swiping away, screen lock, or edge-swipe back) lost Continue Watching progress due to high threshold (`pos > 5`) and async unmount races.
+    - Tapping Continue Watching cards produced playback errors or black screens when cached direct URLs expired, had obsolete `:8888` ports, or lacked loading feedback.
+    - Small screens (<350dp) experienced horizontal overflow, awkward wrapping, and clipped 260px logos.
+    - UI aesthetics were rigid/boxy with lack of fluid edge-swipe transitions.
+    - Provider cards during Phase 1 discovery omitted parsed language, quality, and size metadata.
+    - Discover filter sheet omitted Media Type (Movies vs TV Series), category releases (Trending/New/Top Rated), rating sorting, and had incomplete genre lists.
+    - Hero banners and Movie Details unconditionally displayed a fake `4K ULTRA HD` badge.
+  * **ARCHITECTURAL REFACTOR & FIXES**:
+    1. **Continue Watching Save Resilience on Exit (`PlayerScreen.js`)**:
+       - Lowered save threshold from `pos > 5` to `pos > 2` and converted `saveCurrentProgress` to return Promise.
+       - Hooked `navigation.addListener('beforeRemove')` for synchronous ref-based position flushing on back pop.
+       - Captured `seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : savedPositionRef.current)` on `AppState` changes.
+    2. **CW Tap Playback Resilience (`continueWatching.js`, `DiscoverScreen.js`, `SeeAllScreen.js`)**:
+       - Fast-path prewarming (`/api/prewarm?`) for local torrent streams (`/api/stream?infoHash=`).
+       - Carried provider metadata (`targetProvider`, `targetPostLink`, `targetPostTitle`) to re-extract fresh non-expired streams.
+       - Added inline `ActivityIndicator` spinners and defensive null guards with graceful fallback to `StreamList`.
+    3. **Responsive Display Size Adaptation (`DiscoverScreen.js`, `MovieDetailsScreen.js`)**:
+       - Calculated dynamic `numColumns` via `useWindowDimensions()`: 2 cols for <350dp, 3 cols for 350-599dp, 4 cols for 600-899dp, 5 cols for >=900dp.
+       - Applied `maxWidth: '85%'` on hero and detail logos.
+       - Horizontally scrollable category pills.
+    4. **Removal of Fake 4K Badge & Dynamic Metadata (`DiscoverScreen.js`, `MovieDetailsScreen.js`)**:
+       - Dynamic badge resolves `4K UHD`, `1080p FHD`, `720p HD` only when verified; otherwise defaults to primary Genre or Media Type.
+    5. **Phase 1 Provider Audio Language Extraction (`ExtensionManager.js`, `StreamListScreen.js`)**:
+       - `parsePostTitleDetails` detects audio languages (`HI`, `EN`, `DUAL`, `MULTI`, `TA`, `JA`, etc.) across titles, audio, descriptions, and tags.
+       - Rendered `LanguagePill` tags on provider source cards in `StreamListScreen`.
+    6. **Discover Filters & Rating Sort (`DiscoverScreen.js`)**:
+       - Replaced `'Default'` with `'All'` in `ALL_GENRES` and initialized `activeGenre` to `'All'`.
+       - Upgraded filter modal with Content Type, Category & Releases, Sort By (`Popular`, `Highest Rated`, `Newest`, `Oldest`), and wrapped multi-genre grid with checkmarks.
+    7. **Fluid Gesture Transitions (`AppNavigator.js`)**:
+       - Configured `gestureEnabled: true`, `fullScreenGestureEnabled: true`, and `animationDuration: 260`.
+    8. **Hero Poster & "Stream Now" Restoration (`DiscoverScreen.js`)**:
+       - Restored `renderHeroBanner` check to include `activeGenre === 'All'` so the large hero banner and "Stream Now" button render on the default Discover feed.
   * **TESTING & VERIFICATION**:
-    - Added dedicated test suite `__tests__/unit/movieOnDemandProviderFlow.test.js` (4/4 tests passed).
-    - Full test suite passed: **49/49 test suites, 487/487 tests passed (100% pass rate)**.
+    - Added dedicated test suite `__tests__/unit/discoverFiltersAndCwResilience.test.js` (14/14 tests passed).
+    - Verified `SeeAllScreen.test.js`, `playerQualityAudioCwFixes.test.js`, `playerLoadingIntroCwFixes.test.js`, `playerContinueWatchingRefresh.test.js`.
+    - Full test suite passed: **50/50 test suites, 500/500 tests passed (100% pass rate)**.
     - TypeScript compilation clean: 0 errors (`tsc --noEmit`).
-    - Comprehensive documentation: [`docs/features/MOVIE_ON_DEMAND_PROVIDER_STREAMS.md`](file:///d:/streamer/adm/docs/features/MOVIE_ON_DEMAND_PROVIDER_STREAMS.md).
-    - Version bumped to `v1.2.72` (versionCode `1272`).
+    - Comprehensive documentation: [`docs/features/DISCOVER_FILTERS_RESPONSIVE_CW_FIXES.md`](file:///d:/streamer/adm/docs/features/DISCOVER_FILTERS_RESPONSIVE_CW_FIXES.md).
+    - Version bumped to `v1.2.74` (versionCode `1274`).
+
+- **Version 1.2.75 (Build 1275)**:
+  * **UPSTREAM VEGA ARCHITECTURE ALIGNMENT & PROGRESSIVE STREAM SEEKING FIXES**:
+    1. **Direct Download / Progressive Stream Seeking Guard (`PlayerScreen.js`)**:
+       - Fixed critical zero-duration calculation where `react-native-vlc-media-player`'s relative position ratio `target / dur` evaluated to `0` when VLC duration was unknown or 0.
+       - Implemented `parseDurationSeconds` and `getEffectiveDuration` hook cascading across `vlcDurationRef.current` -> `duration` state -> `savedDurationRef.current` -> `route.params.meta.runtime` -> `route.params.meta.duration` -> `stream.duration`.
+       - Added strict zero-duration seek guard: if duration cannot be resolved, `seek(0)` is NEVER dispatched to VLC, eliminating the bug where tapping +10s forward or -10s rewind reset the media to `00:00:00`.
+       - Seeded `vlcDurationRef.current` and React `duration` state from metadata runtime on mount for download-only streams.
+       - Upgraded `onTimelineResponderGrant`, `onTimelineResponderMove`, and `onTimelineResponderRelease` to use `getEffectiveDuration()` so progress bar scrubbing functions reliably on all stream types.
+       - Injected `--http-cookies`, `--http-forward-cookies`, and `--http-continuous` into `buildVlcInitOptions` for LibVLC to preserve HTTP session cookies and prevent dropping connections on byte-range seeks.
+    2. **Provider Concurrency & Timeout Alignment with Upstream Vega (`ExtensionManager.js`)**:
+       - Addressed provider failure root cause: running 16 providers at once flooded the single-threaded WebView sandbox queue, causing tasks to time out before starting.
+       - Reduced `PHASE1_CONCURRENCY` from 16 to 4 to prevent overwhelming the WebView sandbox bridge.
+       - Increased `PHASE1_POSTS_TIMEOUT_MS` from 10,000ms to 25,000ms (matching upstream Vega's 25s search timeout).
+       - Increased `getMetaData` and `getEpisodes` timeouts from 15,000ms to 25,000ms.
+       - Reduced `TARGET_CONCURRENCY` from 5 to 3 in stream resolution to prevent mobile network choking.
+       - Increased `getStream` timeout from 14,000ms to 40,000ms (matching upstream Vega's 45s threshold), allowing multi-hop scrapers (MoviesDrive, UHDMovies, HubCloud, Vega, GDToT, StreamWish) ample time to decrypt tokens and resolve direct streams.
+  * **TESTING & VERIFICATION**:
+    - Created dedicated unit test suite `__tests__/unit/playerSeekingAndProviderConcurrency.test.js` (3/3 tests passed).
+    - Full Jest test suite verified: **51/51 test suites, 504/504 tests passed (100% pass rate)**.
+    - TypeScript compilation verified clean: 0 errors (`tsc --noEmit`).
+    - Comprehensive documentation created at [`docs/features/PROVIDER_CONCURRENCY_TIMEOUTS_AND_PROGRESSIVE_STREAM_SEEK_FIXES_V1275.md`](file:///d:/streamer/adm/docs/features/PROVIDER_CONCURRENCY_TIMEOUTS_AND_PROGRESSIVE_STREAM_SEEK_FIXES_V1275.md).
+    - Version bumped to `v1.2.75` (versionCode `1275`) across `package.json`, `app.json`, and `android/app/build.gradle`.
+
+- **Version 1.2.78 (Build 1278)**:
+  * **TV SERIES PROVIDER SEARCH MATCHING, DOWNLOAD PUBLIC STORAGE & LIBVLC LOCAL PLAYBACK**:
+    1. **TV Series Multi-Season Provider Search Parity with Vega App (`ExtensionManager.js`)**:
+       - Investigated the provider count disparity on TV series (e.g. "The Terminal List"): ADM found 7-8 sources while Vega App found 18 sources (`hdhub4u`, `kmmovies`, `zeefliz`, `world4u`, `drive`, `mod`, etc.).
+       - Isolated root cause: `extractCoreTitle` and `isExactTitleAndYearMatch` stripped movie tags but kept TV tags and audio numbers (e.g. `Season 01 – 02`, `S01-S02`, `5.1`). In `isExactTitleAndYearMatch`, `queryNums` (`""`) was compared against `postNums` (`"01 02 5 1"`), triggering a false `sequel_number_mismatch` (treating season releases like movie sequels "Avatar 2" for "Avatar"). All 25 scrapers that found the series were discarded as "no match"!
+       - Upgraded `extractCoreTitle` with regex stripping for TV season/series/episode patterns, ratings (`⭐ 7.9`), audio channels (`5.1`, `7.1`), and tags (`fixed`, `completed`, `primevideo`, `amazon original`).
+       - In `isExactTitleAndYearMatch`, when `streamType === 'series'`, season/channel digits are excluded from sequel comparisons, allowing the multi-season weighting logic to properly rank and accept posts.
+       - Re-enabled `uhd`, `katmovies`, `multi` in `DEFAULT_MANIFEST`.
+    2. **Downloaded Video Playback Fix in LibVLC (`ReactVlcPlayerView.java` & `patch-vlc.js`)**:
+       - Fixed critical playback failure on downloaded files (`Could not play downloaded file. The file may be incomplete, moved, or missing.`).
+       - Root cause: `new Media(libvlc, Uri.parse(uriString))` invoked `libvlc_media_new_location` in native C, which fails on Android `content://` and `file://` URIs due to lack of ContentResolver access and scoped storage path restrictions.
+       - Patched `ReactVlcPlayerView.java`: `content://` URIs open a native `ParcelFileDescriptor` (`openFileDescriptor(uri, "r")`) and pass `pfd.getFileDescriptor()` to `new Media(libvlc, fd)` (`nativeNewFromFd`). Local `file://` URIs are stripped to clean native filesystem paths and passed to `new Media(libvlc, cleanPath)` (`nativeNewFromPath`). Added `mCurrentPfd` cleanup in `releasePlayer()`.
+    3. **Download Storage Visibility in Device Phone Storage (`AppStorageModule.kt` & `CompletedScreen.js`)**:
+       - Fixed issue where downloaded videos remained trapped in private app internal storage (`/data/user/0/...`) and never appeared in phone file managers (Files by Google, My Files).
+       - Root cause: On Android 10+ (API 29+), `MediaStore.MediaColumns.RELATIVE_PATH` strictly requires a trailing slash (`/`). `Environment.DIRECTORY_DOWNLOADS + "/ADM"` was missing the trailing slash, throwing `IllegalArgumentException` on Android 14/15/16.
+       - Fixed `RELATIVE_PATH` to `Environment.DIRECTORY_DOWNLOADS + "/ADM/"` (with `/`), added direct filesystem fallback in `Download/ADM/`, queried `MediaStore.MediaColumns.DATA` for exact resolved path, and triggered `MediaScannerConnection.scanFile`.
+       - In `CompletedScreen.js`, updated Play and Share to seamlessly handle both `contentUri` and `fileUri`, with proper MIME types for video sharing.
+  * **TESTING & VERIFICATION**:
+    - Created dedicated unit test suite `__tests__/unit/terminalListMatchTest.test.js` (4/4 tests passed, verifying exact TV series title matching, multi-season titles, and movie sequel preservation).
+    - Full Jest test suite verified: **54 test suites, 518 tests passed (100% pass rate)**.
+    - TypeScript compilation clean: 0 errors (`tsc --noEmit`).
+    - Release build verified: `build_release.ps1` (`assembleRelease --no-daemon`) completed successfully in 6m 14s.
+    - Generated APK binaries (`android/app/build/outputs/apk/release/`):
+      1. `app-arm64-v8a-release.apk` (70.5 MB)
+      2. `app-armeabi-v7a-release.apk` (75.7 MB)
+      3. `app-universal-release.apk` (226.8 MB)
+      4. `app-x86-release.apk` (67.0 MB)
+      5. `app-x86_64-release.apk` (73.8 MB)
+    - Comprehensive documentation created at [`docs/features/TV_SERIES_MATCHING_AND_DOWNLOAD_STORAGE_PLAYBACK_FIXES_V1278.md`](file:///d:/streamer/adm/docs/features/TV_SERIES_MATCHING_AND_DOWNLOAD_STORAGE_PLAYBACK_FIXES_V1278.md).
+    - Version bumped to `v1.2.78` (versionCode `1278`) across `package.json`, `app.json`, and `android/app/build.gradle`.
+
+- **Version 1.2.79 (Build 1279)**:
+  * **PLAYER PLAYBACK STUTTER, PREMATURE NEXT EPISODE OVERLAY, & RESUME SEEKING FIXES**:
+    1. **Player Stutter & Buffer Freezing Fixes in Movies and Series (`PlayerScreen.js`)**:
+       - Diagnosed critical stuttering and frame stalls in LibVLC: `--http-continuous` option was recently added to LibVLC init options. In VLC's HTTP access module (`modules/access/http.c`), `--http-continuous` forces VLC to ignore HTTP `Content-Length` headers and treat standard VOD streams (MP4/MKV) as unending live radio streams. This broke byte-range seeking, corrupted playback duration detection, caused continuous buffer starvation, and produced repeated playback stalls.
+       - Removed `--http-continuous` completely from `buildVlcInitOptions`.
+       - Reordered codecs in `MOBILE_VLC_OPTIONS` to prioritize `--codec=mediacodec_jni,mediacodec_ndk,all` and `TV_VLC_OPTIONS` to `--codec=mediacodec_jni,avcodec,all`, resolving frame drops and decoding deadlocks seen on Mali, Exynos, and MediaTek devices with pure NDK.
+       - Optimized `--network-caching=3000` (down from 12000ms which caused 12-second stall freezes on cellular networks), set `--file-caching=2000`, and added `--drop-late-frames` and `--skip-frames` to maintain smooth 60fps playback without audio-video desync.
+       - Updated `buildVlcInitOptions` to accept `isNetworkStream` so hardware decoding and caching options are provided for both network and local downloaded media.
+    2. **Premature "Next Episode" Prompt Fix (`PlayerScreen.js`)**:
+       - User reported the Next Episode button appeared within the first few minutes of starting an episode.
+       - Isolated two primary triggers:
+         a) `onVlcEnd` lacked duration and progress checks. When VLC encountered a transient network hiccup, socket drop, or buffer EOF at minute 2–5, `onVlcEnd` treated the stream as completed, wiped Continue Watching progress from storage, and called `beginAutoNext()`, jumping to Episode 2 in 8 seconds.
+         b) Bogus partial duration reported by VLC (<300s, e.g. 120s) during initial stream buffering. Evaluating `currentTime / duration >= 0.88` at minute 2 triggered the Next Episode prompt 2 minutes into a 50-minute episode.
+       - Implemented strict legitimate ending validation in `onVlcEnd`: `dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90)`. If VLC aborts prematurely at 2–5 minutes in, `beginAutoNext()` is aborted, playback progress is preserved in Continue Watching, and reconnect is debounced.
+       - Hardened `showNextEpOverlay` with strict double-guards: `effectiveDuration >= 300 && currentTime >= 240 && currentTime / effectiveDuration >= 0.88`.
+       - Upgraded `getEffectiveDuration` to resolve episode duration from metadata/route/VLC, prioritizing reliable metadata durations (>=300s) over bogus partial VLC chunk lengths (<300s).
+       - Hardened `useNextEpisodePrefetch` to require `dur >= 300` and use `getEffectiveDuration()`.
+    3. **Resume Seeking & Scrubber Synchronization (`PlayerScreen.js`)**:
+       - Fixed resume seek drop bug in `loadProgress`: only marks `initialSeekDoneRef.current = true` if `vlcDurationRef.current > 0`, allowing `onVlcLoad` / `onVlcProgress` to seek accurately when VLC opens.
+       - Synchronized `seekTo` by calling both `vlcPlayerRef.current.seek(ratio)` and `setVlcSeek(ratio)`.
+       - Upgraded `parseDurationSeconds` with human-readable string support (`"1h 45m"`, `"1 hr 45 min"`, `"2h"`, `"45 min"`, `"HH:MM:SS"`, `"MM:SS"`).
+       - Upgraded `panResponder` horizontal seek scrubbing to use `getEffectiveDuration()`.
+       - Added `handleToggleOrientation` for smooth orientation switching.
+  * **TESTING & VERIFICATION**:
+    - Created dedicated unit test suite `__tests__/unit/playerStutterAndPrematureNextEpFixes.test.js` (17/17 tests passed).
+    - Full Jest test suite verified: **55 test suites, 535 tests passed (100% pass rate)**.
+    - TypeScript compilation clean: 0 errors (`tsc --noEmit`).
+    - Release build verified: `build_release.ps1` (`assembleRelease --no-daemon`) completed successfully.
+    - Generated APK binaries (`android/app/build/outputs/apk/release/`):
+      1. `app-arm64-v8a-release.apk` (67.27 MB)
+      2. `app-armeabi-v7a-release.apk` (72.24 MB)
+      3. `app-universal-release.apk` (216.38 MB)
+      4. `app-x86-release.apk` (63.99 MB)
+      5. `app-x86_64-release.apk` (70.44 MB)
+    - Comprehensive documentation created at [`docs/features/PLAYER_STUTTER_PREMATURE_NEXT_EPISODE_AND_SEEK_FIXES_V1279.md`](file:///d:/streamer/adm/docs/features/PLAYER_STUTTER_PREMATURE_NEXT_EPISODE_AND_SEEK_FIXES_V1279.md).
+    - Version bumped to `v1.2.79` (versionCode `1279`) across `package.json`, `app.json`, and `android/app/build.gradle`.
+
+- **Version 1.2.80 (Build 1280)**:
+  * **UNSLOPPED CINEMATIC OBSIDIAN REDESIGN & FULL UI REFACTOR**:
+    1. **Design System & Theme Foundations (`theme.js` & `ThemeContext.js`)**:
+       - Re-engineered dark palette around **Cinematic Obsidian** theme: deep charcoal surfaces (`#0B0D14` background, `#121622` surface, `#181E2E` elevated, hairline borders `rgba(255,255,255,0.08)`).
+       - Changed default accent to **Cinema Amber** (`#F59E0B`, dark `#D97706`) with high-contrast dark text (`#0B0D14`, `>4.5:1` contrast ratio).
+       - Stripped all `accentGlow` blur halos, neon glows, and gradient washes.
+       - Normalized typography scale: 700/600 headings (down from 800/900), zero negative tracking on small text.
+    2. **De-slopped Component Layer (`AmbientGlow.js`, `GlassCard.js`, `SegmentedControl.js`, `GradientButton.js`, `StatusChip.js`, `EmptyState.js`, `AnimatedCard.js`)**:
+       - `AmbientGlow.js`: Removed 260px violet gradient wash across all headers (component returns `null`).
+       - `GlassCard.js`: Removed CPU/battery-draining continuous 2200ms `Animated.loop` shimmer animation, specular highlight lines, and neon `borderGlow`; applied quiet matte surfaces with 16px nested radius.
+       - `SegmentedControl.js`: Removed colored drop shadow, added clean amber active thumb with high-contrast text and 12px radius.
+       - `GradientButton.js`: Replaced saturated rainbow gradients with solid high-contrast amber/neutral CTA buttons without colored drop shadows.
+       - `StatusChip.js`: Removed neon glass border glows and 999 pill radius in favor of clean 6px nested hairline borders.
+       - `EmptyState.js`: Removed purple gradient icon wrap; button uses nested 10px radius with `#0B0D14` text on amber.
+       - `AnimatedCard.js`: Removed primary glowing shadow halos on TV focus state in favor of crisp 1.5px border and surface elevation with subtle black shadow.
+    3. **Video Player Skin & Scrub Controls (`PlayerScreen.js`)**:
+       - Eradicated all hardcoded violet/lavender hex values (`#8B5CF6`, `#A78BFA`, `#C4B5FD`) across bottom sheet dialogs, stream pickers, subtitle loaders, audio track menus, and auto-next overlays.
+       - Replaced cliché `sparkles` icon in quality picker with precise `checkmark-circle`.
+       - Stripped 18px violet aura textShadow, `fontWeight: '900'`, and uppercase tracking from Stremio title loader.
+       - Removed glowing halos from scrub dots (`shadowColor: '#8B5CF6'` with 0.9 opacity); switched progress fill to Cinema Amber.
+       - Replaced 999 pill radius overload on buttons and banners with 8-10px nested radii.
+    4. **Stream Lists & Addons (`StreamListScreen.js`, `InlineStreamList.js`, `AddonsScreen.js`)**:
+       - Fixed `QUALITY_COLORS['4K']` and `'2160p'` that had `#A78BFA` labeled as "champagne gold" (violet hex); replaced with authentic Cinema Amber (`#F59E0B`).
+       - Removed sparkle icons from 4K stream badges.
+       - Converted uppercase badges (`CACHED`, `AVAILABLE SOURCES`, `PLAYABLE STREAMS`) to sentence-case with `600` weight.
+       - Replaced 999 pill radiuses on stream cards, metadata pills, and addon tabs with 6-8px nested radii.
+       - Updated all amber action buttons in `AddonsScreen.js` to high-contrast `#0B0D14` text and spinners.
+    5. **Video Trimming & Global Screens (`VideoTrimModal.js`, `DiscoverScreen.js`, `HomeScreen.js`, `LibraryScreen.js`, `SettingsScreen.js`, `MovieDetailsScreen.js`, `SeeAllScreen.js`, `CompletedScreen.js`, `DevTorrentScreen.js`, `AppNavigator.js`)**:
+       - Converted all remaining `800` and `900` font weights across every screen to standard `700` headings and `600` labels.
+       - Replaced movie clapper `🎬` in settings language picker with clean globe `🌐`.
+       - Updated bottom navigation badge to high-contrast `#0B0D14` on amber.
+    6. **Onboarding Screen Transformation (`OnboardingScreen.js`)**:
+       - Replaced cliché rocket 🚀 and sparkle ✨ icons with clean line icons (`film-outline`, `shield-outline`, `hardware-chip-outline`, `checkmark-circle-outline`).
+       - Replaced AI template hype copy with clear, grounded product descriptions (BitTorrent streaming, local storage, Stremio addon protocol, native VLC player).
+       - Replaced multi-colored gradient card fills with quiet neutral surfaces and unified amber CTA.
+    7. **Build & Release Verification**:
+       - Production release build executed via `build_release.ps1` (`assembleRelease --no-daemon`) with JDK 17 (Temurin-17.0.18+8) in **3m 16s**.
+       - Generated production APK binaries (`android/app/build/outputs/apk/release/`):
+         1. `app-arm64-v8a-release.apk` (67.26 MB) — *Recommended for modern 64-bit devices*
+         2. `app-armeabi-v7a-release.apk` (72.23 MB) — *Legacy 32-bit ARM devices*
+         3. `app-universal-release.apk` (216.38 MB) — *All-in-one universal binary*
+         4. `app-x86-release.apk` (63.99 MB) — *Intel 32-bit emulators*
+         5. `app-x86_64-release.apk` (70.44 MB) — *Intel 64-bit emulators / Chromebooks*
+       - Comprehensive documentation logged at [`docs/features/UNSLOP_CINEMATIC_OBSIDIAN_REDESIGN_V1280.md`](file:///d:/streamer/adm/docs/features/UNSLOP_CINEMATIC_OBSIDIAN_REDESIGN_V1280.md).
+       - All 55 test suites and 535 Jest tests passing cleanly (100% pass rate).
+       - Version bumped to `v1.2.80` (versionCode `1280`) across `package.json`, `app.json`, and `android/app/build.gradle`.
 
 
 
@@ -2534,3 +2742,50 @@ npm run type-check  # Run compiler diagnostics check
 
 
 
+
+
+
+
+
+
+---
+
+### Release Notes - Version 1.2.81 (Build 1281)
+- **Release Date**: November 9, 2026
+- **Summary**: Appllama Streaming Design System Refactor & Electric Sapphire Dark Aesthetics
+  - **Global Skill Installation**:
+    - Installed `appllama-app-design-skill` globally under `C:\Users\rohan\.gemini\config\skills\appllama-app-design-skill\` and packaged under plugin directory.
+  - **Shape System (Shape Lock & Continuous Squircles)**:
+    - Restored smooth rounded shapes (`borderRadius: 999` with `borderCurve: 'continuous'`) across all interactive action buttons, segmented controls, filter pills, quality badges, metadata chips, and bottom bar badges.
+    - Card surfaces and modal bottom sheets restored to continuous 16-24px squircles (`borderCurve: 'continuous'`), eliminating sharp boxy corners.
+  - **Color Palette Overhaul**:
+    - Replaced the dull obsidian charcoal/amber theme with an attractive, modern, benchmark streaming aesthetic:
+      - **Primary Accent**: Electric Sapphire / Cyber Azure (`#3B82F6`, gradient `['#38BDF8', '#3B82F6', '#2563EB']`).
+      - **Backgrounds**: Midnight navy-slate abyss (`#080B11` base, `#0E131F` alt).
+      - **Surfaces**: `#111625` surface, `#171E32` elevated surface with clean `rgba(255, 255, 255, 0.08)` borders.
+      - **Typography**: Clean high-contrast text (`#F8FAFC` primary, `#94A3B8` secondary, `#FFFFFF` on filled action buttons and badges).
+  - **Screen & Component Harmonization**:
+    - Updated `theme.js`, `ThemeContext.js` (bumped to `@adm_theme_config_v6`), `AppNavigator.js`, `SegmentedControl.js`, `GradientButton.js`, `StatusChip.js`, `LanguagePill.js`, `GlassCard.js`, `EmptyState.js`, `InlineStreamList.js`, `VideoTrimModal.js`, `ErrorLogsModal.js`, `HomeScreen.js`, `DiscoverScreen.js`, `LibraryScreen.js`, `AddonsScreen.js`, `MovieDetailsScreen.js`, `PlayerScreen.js`, `SettingsScreen.js`, `CompletedScreen.js`, and `OnboardingScreen.js`.
+  - **Verification & Testing**:
+    - Full test suite passed: 55/55 test suites, 535/535 tests passing cleanly.
+    - Comprehensive documentation recorded at `docs/features/APPELLAMA_STREAMING_REDESIGN_V1281.md`.
+
+
+---
+
+### Release Notes - Version 1.2.82 (Build 1282)
+- **Release Date**: November 9, 2026
+- **Summary**: Attractive & Friendly Entertainment Theme & Rounded HUD Fixes
+  - **Online UX Research & Theme Overhaul**:
+    - Replaced corporate cold blue with **Electric Violet / Radiant Iris** (`#8B5CF6`, dark `#7C3AED`, gradient `['#A78BFA', '#8B5CF6', '#7C3AED']`), the benchmark color for streaming entertainment (Stremio, HBO Max, Twitch).
+    - Atmospheric dark mode palette updated to **Midnight Iris** (`#0D0B14` base, `#181428` surface, `#221D38` elevated surface, `#C4B5FD` soft lavender text secondary, `#FFFFFF` high contrast action text).
+    - Theme storage bumped to `@adm_theme_config_v7` to apply the friendly aesthetic automatically.
+  - **Player Top Bar Boxy Elements Fixed**:
+    - `clockPill` (`12:26 am • Ends 12:40 am`) restored from sharp boxy `borderRadius: 6` to continuous smooth rounded pill (`borderRadius: 999, borderCurve: 'continuous'`).
+    - `metaChip` (`S1 • E1`, `720p`, `Fill`, `CC`) restored from sharp boxy `borderRadius: 6` to continuous smooth rounded pills (`borderRadius: 999, borderCurve: 'continuous'`).
+    - Replaced AI sparkle emoji in quality pill with clean `film-outline` icon and bold authentic quality typography.
+    - Updated `boostToast`, `unlockBtn`, `headerBtn`, `floatingScrubInner`, `nextEpisodePlayBtn`, `episodeThumbPill`, and quality dialog options to continuous rounded pills.
+    - Fixed error badge in `HomeScreen.js`, `comingSoonBadge` in `MovieDetailsScreen.js`, `adjustBtn` in `VideoTrimModal.js`, `iconWrap` in `CompletedScreen.js`, and `WafWebViewDialog.js` buttons.
+  - **Verification**:
+    - 55/55 Jest test suites passing (535/535 tests, 100% pass rate).
+    - Detailed documentation logged in `docs/features/ATTRACTIVE_FRIENDLY_THEME_AND_ROUNDED_HUD_FIXES_V1282.md`.

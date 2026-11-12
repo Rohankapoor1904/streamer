@@ -14,7 +14,7 @@ const LanguagePill = ({ languages, theme, max = 2 }) => {
   if (labels.length === 0) return null;
 
   return (
-    <View style={[styles.pill, { backgroundColor: theme.colors.inputBackground }]}>
+    <View style={[styles.pill, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border || 'rgba(255, 255, 255, 0.08)' }]}>
       <Ionicons name="language-outline" size={11} color={theme.colors.textSecondary} />
       <Text style={[styles.text, { color: theme.colors.textSecondary }]} numberOfLines={1}>
         {labels.join(' • ')}
@@ -28,14 +28,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
     gap: 4,
     maxWidth: 180,
   },
   text: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 11,
+    fontWeight: '500',
     flexShrink: 1,
   },
 });

@@ -204,21 +204,21 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   content: { padding: 16 },
   card: {
     borderWidth: 1,
-    borderRadius: 20,
+    borderRadius: 16,
     padding: 16,
     marginBottom: 16,
   },
   cardTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 12,
   },
-  label: { fontSize: 13, fontWeight: '700', marginTop: 8 },
+  label: { fontSize: 13, fontWeight: '600', marginTop: 8 },
   hint: { fontSize: 13, lineHeight: 18, marginBottom: 12 },
   input: {
     borderWidth: 1,
@@ -238,7 +238,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnText: { color: '#fff', fontWeight: '800', fontSize: 13 },
+  btnText: { color: '#fff', fontWeight: '600', fontSize: 13 },
   streamRowBtn: {
     flexDirection: 'row',
     alignItems: 'center',

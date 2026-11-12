@@ -105,13 +105,13 @@ const AnimatedCard = ({
     },
     disabled && { opacity: 0.65 },
     isTV && isFocused && {
-      borderColor: theme?.colors?.primary || '#E50914',
+      borderColor: theme?.colors?.primary || '#F59E0B',
       borderWidth: 1.5,
-      backgroundColor: theme?.colors?.surfaceElevated || '#2A2A32',
-      shadowColor: theme?.colors?.primary || '#E50914',
+      backgroundColor: theme?.colors?.surfaceElevated || '#181E2E',
+      shadowColor: '#000000',
       shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.4,
-      shadowRadius: 10,
+      shadowOpacity: 0.35,
+      shadowRadius: 6,
       elevation: 6,
     },
   ];

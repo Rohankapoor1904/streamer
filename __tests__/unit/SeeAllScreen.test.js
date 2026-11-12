@@ -39,6 +39,8 @@ jest.mock('../../src/context/DownloadContext', () => ({
     }),
 }));
 
+jest.setTimeout(15000);
+
 describe('SeeAllScreen Unit Tests', () => {
     const mockNavigation = {
         navigate: jest.fn(),

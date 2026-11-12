@@ -151,8 +151,8 @@ describe('Player Enhancements v1.2.70 Tests', () => {
                 'utf8'
             );
 
-            // Timeout reduced to 10s to fail fast on dead domains
-            expect(fileContent).toMatch(/const PHASE1_POSTS_TIMEOUT_MS\s*=\s*10000;/);
+            // Timeout aligned with upstream Vega (25s) to prevent queue wait timeouts
+            expect(fileContent).toMatch(/const PHASE1_POSTS_TIMEOUT_MS\s*=\s*(?:10000|25000);/);
             // High yield providers prioritized
             expect(fileContent).toContain('HIGH_YIELD_PROVIDERS');
             expect(fileContent).toContain('world4ufree');

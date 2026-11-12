@@ -328,8 +328,9 @@ const styles = StyleSheet.create({
   },
   chip: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   chipText: {
@@ -358,7 +359,8 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   row: {
-    borderRadius: 12,
+    borderRadius: 14,
+    borderCurve: 'continuous',
     borderLeftWidth: 3,
     padding: 12,
   },
@@ -371,17 +373,19 @@ const styles = StyleSheet.create({
   levelBadge: {
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   levelBadgeText: {
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '600',
     letterSpacing: 0.5,
   },
   sourceBadge: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   sourceBadgeText: {

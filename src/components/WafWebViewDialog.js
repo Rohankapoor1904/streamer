@@ -395,7 +395,8 @@ const styles = StyleSheet.create({
   reloadBtn: {
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
   reloadText: {
@@ -405,7 +406,8 @@ const styles = StyleSheet.create({
   doneBtn: {
     flex: 1,
     paddingVertical: 10,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     backgroundColor: '#E50914',
     alignItems: 'center',
   },

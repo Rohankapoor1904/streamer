@@ -26,6 +26,7 @@ import { getOptimizedImageUrl } from '../utils/cinemeta';
 
 const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
     const [imgError, setImgError] = useState(false);
+    const [isResuming, setIsResuming] = useState(false);
 
     const rawPoster = React.useMemo(() => {
         if (item.poster) return item.poster;
@@ -59,7 +60,8 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                     if (safeUrl && safeUrl.includes('/api/stream')) {
                         fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
                     }
-                    navigation.navigate('Player', {
+
+                    const resumeItem = {
                         url: safeUrl,
                         title: item.title,
                         mediaTitle: item.mediaTitle || item.title,
@@ -80,7 +82,21 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                         targetPostLink: item.targetPostLink || null,
                         targetPostTitle: item.targetPostTitle || null,
                         headers: item.headers || null,
-                    });
+                    };
+
+                    if (typeof ContinueWatching?.resumeContinueWatchingItem === 'function') {
+                        if (isResuming) return;
+                        setIsResuming(true);
+                        ContinueWatching.resumeContinueWatchingItem(resumeItem, navigation, {
+                            onLoadingChange: (loading) => setIsResuming(loading),
+                            onError: () => {
+                                setIsResuming(false);
+                                navigation.navigate('Player', resumeItem);
+                            },
+                        });
+                    } else {
+                        navigation.navigate('Player', resumeItem);
+                    }
                 }}
             >
                 <View style={[styles.posterWrap, { backgroundColor: theme.colors.skeletonBase }]}>
@@ -100,6 +116,11 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                             <Text style={[styles.fallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>
                                 {item.title || 'Video'}
                             </Text>
+                        </View>
+                    )}
+                    {isResuming && (
+                        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center', zIndex: 10 }]}>
+                            <ActivityIndicator size="small" color="#fff" />
                         </View>
                     )}
                     <LinearGradient
@@ -434,13 +455,13 @@ const styles = StyleSheet.create({
     },
     modalTitle: {
         fontSize: 18,
-        fontWeight: '800',
+        fontWeight: '700',
         marginBottom: 4,
     },
     modalSectionTitle: {
         fontSize: 11,
-        fontWeight: '800',
-        letterSpacing: 1,
+        fontWeight: '600',
+        letterSpacing: 0.5,
         marginBottom: 15,
     },
     menuOption: {

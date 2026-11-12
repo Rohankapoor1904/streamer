@@ -15,8 +15,8 @@ const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
 const EMBEDDED_GATEWAY_TARGET = '127.0.0.1:3045';
 
 const QUALITY_COLORS = {
-  '4K':    '#A78BFA',   // champagne gold for 4K
-  '2160p': '#A78BFA',
+  '4K':    '#F59E0B',   // cinema gold for 4K
+  '2160p': '#F59E0B',
   '1080p': '#8EAEC6',   // icy slate blue for 1080p
   '720p':  '#A3C4A8',   // muted sage green for 720p
   '480p':  '#D4A865',   // warm muted amber for 480p
@@ -188,19 +188,16 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
           <View style={[
             localStyles.qualityBadge,
             stream.quality === '4K' || stream.quality === '2160p'
-              ? { backgroundColor: 'rgba(167, 139, 250, 0.22)', borderColor: 'rgba(167, 139, 250, 0.65)', borderWidth: 1.2, flexDirection: 'row', alignItems: 'center' }
+              ? { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.40)', borderWidth: 1 }
               : qColor
                 ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
                 : { backgroundColor: theme.colors.chipNeutral }
           ]}>
-            {(stream.quality === '4K' || stream.quality === '2160p') && (
-              <Ionicons name="sparkles" size={9} color="#A78BFA" style={{ marginRight: 3 }} />
-            )}
             <Text style={[
               localStyles.qualityText,
               (stream.quality === '4K' || stream.quality === '2160p')
-                ? { color: '#A78BFA', fontWeight: '900', letterSpacing: 0.4 }
-                : qColor ? { color: qColor } : { color: theme.colors.textSecondary }
+                ? { color: '#F59E0B', fontWeight: '600', letterSpacing: 0.1 }
+                : qColor ? { color: qColor, fontWeight: '500' } : { color: theme.colors.textSecondary }
             ]}>
               {stream.quality}
             </Text>
@@ -215,14 +212,14 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
         {/* Debrid provider tag (RD / AD / PM …) */}
         {stream.debridTag && (
           <View style={[localStyles.streamPill, { backgroundColor: 'rgba(163,196,168,0.18)', borderColor: 'rgba(163,196,168,0.45)', borderWidth: 1 }]}>
-            <Text style={[localStyles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>{stream.debridTag}</Text>
+            <Text style={[localStyles.streamPillText, { color: '#A3C4A8', fontWeight: '600' }]}>{stream.debridTag}</Text>
           </View>
         )}
         {/* Cached badge — guaranteed instant playback */}
         {isCachedDebrid && (
           <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.22)', borderColor: '#10B981', borderWidth: 1.2 }]}>
             <Ionicons name="flash" size={10} color="#10B981" />
-            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '900', letterSpacing: 0.3 }]}>CACHED</Text>
+            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '600', letterSpacing: 0.2 }]}>Cached</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
@@ -249,7 +246,7 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
         {stream.size ? (
           <View style={[localStyles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
             <Ionicons name="save-outline" size={11} color="#10B981" />
-            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{stream.size}</Text>
+            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '600' }]}>{stream.size}</Text>
           </View>
         ) : null}
         {seederLabel && (
@@ -297,8 +294,8 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
               <Text
                 style={{
                   fontSize: 10,
-                  fontWeight: '800',
-                  color: isHdrOrDv ? '#F59E0B' : isAtmos ? '#A78BFA' : theme.colors.textSecondary,
+                  fontWeight: '600',
+                  color: isHdrOrDv ? '#F59E0B' : isAtmos ? '#38BDF8' : theme.colors.textSecondary,
                   letterSpacing: 0.2,
                 }}
               >
@@ -364,12 +361,12 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
           )
         )}
         <View style={[localStyles.streamPill, {
-          backgroundColor: isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(167,139,250,0.18)',
-          borderColor: isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(167,139,250,0.4)',
+          backgroundColor: isAddon ? 'rgba(59,130,246,0.14)' : 'rgba(245,158,11,0.14)',
+          borderColor: isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(245,158,11,0.35)',
           borderWidth: 1,
         }]}>
-          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#A78BFA"} />
-          <Text style={[localStyles.streamPillText, { color: isAddon ? "#3B82F6" : "#A78BFA", fontWeight: '800' }]}>
+          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#F59E0B"} />
+          <Text style={[localStyles.streamPillText, { color: isAddon ? "#3B82F6" : "#F59E0B", fontWeight: '600' }]}>
             {isLoading ? 'Loading...' : 'Load'}
           </Text>
         </View>
@@ -383,7 +380,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
         {source.size ? (
           <View style={[localStyles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
             <Ionicons name="save-outline" size={11} color="#10B981" />
-            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{source.size}</Text>
+            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '600' }]}>{source.size}</Text>
           </View>
         ) : null}
         <LanguagePill languages={source.languages} theme={theme} />
@@ -667,14 +664,14 @@ const InlineStreamList = ({
     <View style={{ marginTop: 18 }}>
       {isGatewayConnecting && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.65)', zIndex: 99, alignItems: 'center', justifyContent: 'center' }}>
-          <ActivityIndicator size="large" color="#A78BFA" />
+          <ActivityIndicator size="large" color={theme.colors.primary} />
           <Text style={{ color: '#fff', marginTop: 14, fontSize: 15, fontWeight: '600' }}>Starting gateway…</Text>
           <Text style={{ color: '#aaa', marginTop: 6, fontSize: 13 }}>Connecting to local torrent server (up to ~35 s on first launch)</Text>
         </View>
       )}
 
       <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 10 }}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '800' }}>Sources</Text>
+        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>Sources</Text>
         {loadingStreams && (
           <ActivityIndicator size="small" color={theme.colors.primary} />
         )}
@@ -724,7 +721,7 @@ const InlineStreamList = ({
 
         {displayStreams.length > 0 && (
           <View style={{ marginTop: 14, marginBottom: 8 }}>
-            <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
               Playable Streams ({displayStreams.length})
             </Text>
           </View>
@@ -806,37 +803,38 @@ const InlineStreamList = ({
 };
 
 const localStyles = StyleSheet.create({
-  addonTab: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
-  addonTabText: { fontWeight: '700', fontSize: 12 },
-  providerStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, marginBottom: 12 },
-  streamCard: { padding: 14, borderRadius: 14, marginBottom: 12, borderWidth: 1 },
+  addonTab: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, marginRight: 8, justifyContent: 'center' },
+  addonTabText: { fontWeight: '600', fontSize: 12 },
+  providerStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, marginBottom: 12 },
+  streamCard: { padding: 14, borderRadius: 16, borderCurve: 'continuous', marginBottom: 12, borderWidth: 1 },
   streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
   playIconContainer: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   streamName: { fontSize: 15, fontWeight: '700', flex: 1 },
-  qualityBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1 },
-  qualityText: { fontSize: 11, fontWeight: '800' },
-  streamPill: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999 },
-  streamPillText: { fontSize: 10, fontWeight: '700' },
+  qualityBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1 },
+  qualityText: { fontSize: 11, fontWeight: '600' },
+  streamPill: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderCurve: 'continuous' },
+  streamPillText: { fontSize: 10, fontWeight: '600' },
   streamTitle: { fontSize: 13, marginBottom: 10, lineHeight: 18 },
   streamFooter: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
-  metaPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4, marginRight: 8, gap: 4 },
+  metaPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, borderCurve: 'continuous', paddingHorizontal: 8, paddingVertical: 3.5, marginRight: 8, gap: 4 },
   metaPillText: { fontSize: 11, fontWeight: '600' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
-  modalContent: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, maxHeight: '80%' },
+  modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderCurve: 'continuous', padding: 20, maxHeight: '80%' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
-  modalTitle: { fontSize: 20, fontWeight: '800' },
+  modalTitle: { fontSize: 20, fontWeight: '700' },
   modalBody: { marginBottom: 20 },
   modalLabel: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', marginBottom: 4, marginTop: 12 },
   modalValue: { fontSize: 15, fontWeight: '500', lineHeight: 22 },
   modalActions: { flexDirection: 'row', gap: 12, paddingBottom: 10 },
-  modalButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 12, gap: 6 },
+  modalButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 999, borderCurve: 'continuous', gap: 6 },
   modalButtonText: { fontSize: 15, fontWeight: '700' },
   showMoreButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     marginTop: 4,
     marginBottom: 16,
     gap: 8,

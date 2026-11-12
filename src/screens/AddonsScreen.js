@@ -401,7 +401,7 @@ export default function AddonsScreen() {
                       <Text
                         style={[
                           styles.filterBadgeText,
-                          { color: isFilterActive ? '#fff' : theme.colors.textSecondary },
+                          { color: isFilterActive ? '#FFFFFF' : theme.colors.textSecondary },
                         ]}
                       >
                         {count}
@@ -510,7 +510,7 @@ export default function AddonsScreen() {
                     end={{ x: 1, y: 0 }}
                     style={styles.primaryBtnGradient}
                   >
-                    <Ionicons name="checkmark-done" size={15} color="#fff" />
+                    <Ionicons name="checkmark-done" size={15} color="#FFFFFF" />
                     <Text style={styles.primaryBtnText}>Switch Repository</Text>
                   </LinearGradient>
                 </TouchableOpacity>
@@ -677,10 +677,10 @@ export default function AddonsScreen() {
                               style={styles.primaryBtnGradient}
                             >
                               {isInstalling ? (
-                                <ActivityIndicator size="small" color="#fff" />
+                                <ActivityIndicator size="small" color="#FFFFFF" />
                               ) : (
                                 <>
-                                  <Ionicons name="cloud-download-outline" size={14} color="#fff" />
+                                  <Ionicons name="cloud-download-outline" size={14} color="#FFFFFF" />
                                   <Text style={styles.primaryBtnText}>Install Scraper</Text>
                                 </>
                               )}
@@ -793,10 +793,10 @@ export default function AddonsScreen() {
                             style={styles.primaryBtnGradient}
                           >
                             {installingUrls.includes(c.url) ? (
-                              <ActivityIndicator size="small" color="#fff" />
+                              <ActivityIndicator size="small" color="#FFFFFF" />
                             ) : (
                               <>
-                                <Ionicons name="add-circle-outline" size={15} color="#fff" />
+                                <Ionicons name="add-circle-outline" size={15} color="#FFFFFF" />
                                 <Text style={styles.primaryBtnText}>Install Addon</Text>
                               </>
                             )}
@@ -1068,10 +1068,10 @@ export default function AddonsScreen() {
                           style={styles.recommendedInstallGradient}
                         >
                           {isInstalling ? (
-                            <ActivityIndicator size="small" color="#fff" />
+                            <ActivityIndicator size="small" color="#FFFFFF" />
                           ) : (
                             <>
-                              <Ionicons name="add-circle-outline" size={13} color="#fff" />
+                              <Ionicons name="add-circle-outline" size={13} color="#FFFFFF" />
                               <Text style={styles.recommendedInstallText}>Install</Text>
                             </>
                           )}
@@ -1164,10 +1164,10 @@ export default function AddonsScreen() {
                 style={styles.primaryBtnGradient}
               >
                 {isInstallingCustom ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                  <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
                   <>
-                    <Ionicons name="add-circle-outline" size={15} color="#fff" />
+                    <Ionicons name="add-circle-outline" size={15} color="#FFFFFF" />
                     <Text style={styles.primaryBtnText}>Install Manifest</Text>
                   </>
                 )}
@@ -1196,7 +1196,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
-  title: { fontFamily: 'Inter-ExtraBold', fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  title: { fontFamily: 'Inter-Bold', fontSize: 28, fontWeight: '700', letterSpacing: -0.5 },
   subtitle: { marginTop: 2, fontSize: 13, fontWeight: '500' },
   refreshBtn: {
     width: 40,
@@ -1223,20 +1223,21 @@ const styles = StyleSheet.create({
   filterCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     gap: 6,
   },
   filterDot: { width: 5, height: 5, borderRadius: 3 },
   filterText: { fontSize: 12, fontWeight: '700' },
   filterBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
     borderRadius: 999,
   },
-  filterBadgeText: { fontSize: 10, fontWeight: '800' },
+  filterBadgeText: { fontSize: 10, fontWeight: '600' },
 
   // Content
   content: { padding: 16, paddingBottom: 110 },
@@ -1247,13 +1248,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
-  sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 16, fontWeight: '800', letterSpacing: -0.3 },
-  sectionActionText: { fontSize: 12, fontWeight: '800' },
+  sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
+  sectionActionText: { fontSize: 12, fontWeight: '600' },
   errorText: { fontSize: 13, marginBottom: 8 },
 
   // Card
   addonCard: {
-    borderRadius: 20,
+    borderRadius: 18,
+    borderCurve: 'continuous',
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
@@ -1268,6 +1270,7 @@ const styles = StyleSheet.create({
     width: 46,
     height: 46,
     borderRadius: 14,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
@@ -1281,66 +1284,70 @@ const styles = StyleSheet.create({
   rightHeaderControls: { alignItems: 'flex-end', gap: 4 },
   switchControl: { transform: [{ scaleX: 0.82 }, { scaleY: 0.82 }] },
   builtinBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
-  builtinBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.3 },
+  builtinBadgeText: { fontSize: 9, fontWeight: '600', letterSpacing: 0.3 },
   addonDescription: { fontSize: 13, lineHeight: 18, marginBottom: 12 },
 
   // Actions
   cardActionsRow: { marginTop: 2 },
   uninstallBtn: {
     height: 40,
-    borderRadius: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  uninstallBtnText: { fontSize: 13, fontWeight: '700' },
-  primaryGradientBtn: { borderRadius: 12, overflow: 'hidden' },
+  uninstallBtnText: { fontSize: 13, fontWeight: '600' },
+  primaryGradientBtn: { borderRadius: 999, borderCurve: 'continuous', overflow: 'hidden' },
   primaryBtnGradient: {
     height: 42,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
   },
-  primaryBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
 
   // Recommended Addons (manual one-tap installs)
   recommendedRow: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
+    borderCurve: 'continuous',
     padding: 12,
   },
-  recommendedName: { fontSize: 14.5, fontWeight: '800', letterSpacing: 0.1 },
+  recommendedName: { fontSize: 14.5, fontWeight: '600', letterSpacing: 0.1 },
   recommendedDesc: { fontSize: 12, fontWeight: '500', lineHeight: 16, marginTop: 2 },
-  recommendedInstallBtn: { borderRadius: 10, overflow: 'hidden' },
+  recommendedInstallBtn: { borderRadius: 999, borderCurve: 'continuous', overflow: 'hidden' },
   recommendedInstallGradient: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 9,
   },
-  recommendedInstallText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  recommendedInstallText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
   recommendedAddedBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    paddingHorizontal: 14,
     paddingVertical: 8,
   },
-  recommendedAddedText: { fontSize: 11.5, fontWeight: '800', marginLeft: 4 },
+  recommendedAddedText: { fontSize: 11.5, fontWeight: '600', marginLeft: 4 },
 
   // Repository & Preset
   repoHeaderRow: { flexDirection: 'row', alignItems: 'center' },
@@ -1349,9 +1356,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   presetChipText: { fontSize: 11, fontWeight: '700' },

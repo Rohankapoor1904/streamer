@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { providerManager } from './ProviderManager';
 import { fetchMetaDetail } from './cinemeta';
-import { detectLanguages } from './languages';
+import { detectLanguages, detectLanguagesFromFields } from './languages';
 import { COMMON_HEADERS } from './wafResolver';
 import { validateProviderUrl } from '../lib/sandbox/urlGuard';
 
@@ -12,21 +12,19 @@ const PROVIDERS_KEY = '@adm_installed_providers_v2';
 const ACTIVE_SOURCE_KEY = '@adm_active_provider_source_v2';
 const PROVIDER_SOURCES_KEY = '@adm_provider_sources_v2';
 const DISABLED_PROVIDERS_KEY = '@adm_disabled_providers_v2';
-// v3: keys are not versioned per-module, so bumping the prefix once forces a
+// v4: keys are not versioned per-module, so bumping the prefix once forces a
 // clean re-download of any stale/broken cached modules from previous builds.
-const PROVIDER_MODULES_PREFIX = '@adm_provider_modules_v3_';
+export const PROVIDER_MODULES_PREFIX = '@adm_provider_modules_v4_';
 
 const DEFAULT_SOURCE = {
   author: 'vega-org',
   url: 'https://raw.githubusercontent.com/vega-org/vega-providers/main',
 };
 
-// Phase 1 (source-card discovery) budget per query. Fast 10s budget prevents
-// unresponsive mirrors from blocking concurrent discovery slots.
-// Phase 1 (source-card discovery) budget per query (10s prevents slow mirrors from blocking slots).
-const PHASE1_POSTS_TIMEOUT_MS = 10000;
-// Phase-1 provider fan-out. Increased to 16 to utilize upgraded rate limiter (48 max total).
-const PHASE1_CONCURRENCY = 16;
+// Phase 1 (source-card discovery) budget per query (25s matching upstream Vega's tested budget).
+const PHASE1_POSTS_TIMEOUT_MS = 25000;
+// Phase-1 provider fan-out: 4 providers run concurrently to prevent saturating the single-threaded WebView sandbox queue.
+const PHASE1_CONCURRENCY = 4;
 
 // Providers whose stream modules decode `link` with JSON.parse (module-side
 // decodeLink/encodeLink contract — the meta module returns JSON-encoded
@@ -186,14 +184,17 @@ export const extractDistinctSize = (text) => {
   return raw.toUpperCase();
 };
 
-export const parsePostTitleDetails = (title = '', targetQuality = null) => {
+export const parsePostTitleDetails = (title = '', targetQuality = null, postObj = null) => {
   const result = { size: null, quality: null, languages: [] };
-  if (!title || typeof title !== 'string') return result;
+  const effectiveTitle = title || (postObj && (postObj.title || postObj.name)) || '';
+  if (!effectiveTitle && !postObj) return result;
 
   // --- Quality
-  const qualMatch = title.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?|UHD|FHD|HD|SD)\b/i);
+  const qualMatch = effectiveTitle.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?|UHD|FHD|HD|SD)\b/i);
   if (qualMatch) {
     result.quality = normalizeQuality(qualMatch[1]);
+  } else if (postObj?.quality) {
+    result.quality = normalizeQuality(postObj.quality);
   }
 
   // --- Size
@@ -202,9 +203,9 @@ export const parsePostTitleDetails = (title = '', targetQuality = null) => {
   if (effectiveQuality) {
     const qClean = String(effectiveQuality).toLowerCase().replace(/[p\s]/g, '').trim();
     if (qClean) {
-      const idx = title.toLowerCase().indexOf(qClean);
+      const idx = effectiveTitle.toLowerCase().indexOf(qClean);
       if (idx !== -1) {
-        const sub = title.slice(idx);
+        const sub = effectiveTitle.slice(idx);
         const matchSub = sub.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:MB|GB|MiB|GiB|mb|gb|mib|gib|KB|kb))\s*(?:\]|\)|\})?/i);
         if (matchSub) {
           const raw = matchSub[1].trim();
@@ -220,7 +221,7 @@ export const parsePostTitleDetails = (title = '', targetQuality = null) => {
   }
 
   if (!bestSize) {
-    const sizeMatch = title.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:MB|GB|MiB|GiB|mb|gb|mib|gib|KB|kb))\s*(?:\]|\)|\})?/i);
+    const sizeMatch = effectiveTitle.match(/(?:\[|\(|\{)?\s*([\d.]+\s*(?:MB|GB|MiB|GiB|mb|gb|mib|gib|KB|kb))\s*(?:\]|\)|\})?/i);
     if (sizeMatch) {
       const raw = sizeMatch[1].trim();
       const parts = raw.match(/([\d.]+)\s*([a-zA-Z]+)/);
@@ -229,13 +230,23 @@ export const parsePostTitleDetails = (title = '', targetQuality = null) => {
       } else {
         bestSize = raw.toUpperCase();
       }
+    } else if (postObj?.size) {
+      bestSize = extractDistinctSize(postObj.size) || String(postObj.size);
     }
   }
   result.size = bestSize;
 
-  // --- Languages (shared detector — codes like EN/HI/MULTI; the UI renders
-  // readable labels via utils/languages.js)
-  result.languages = detectLanguages(title);
+  // --- Languages (detect across title, audio, extra, description, and languages metadata)
+  const candidateTexts = [
+    effectiveTitle,
+    postObj?.audio,
+    postObj?.extra,
+    postObj?.description,
+    Array.isArray(postObj?.languages) ? postObj.languages.join(' ') : postObj?.languages,
+    postObj?.lang,
+  ].filter(t => typeof t === 'string' && t.trim().length > 0);
+
+  result.languages = detectLanguagesFromFields(...candidateTexts);
   return result;
 };
 
@@ -253,7 +264,16 @@ export const extractCoreTitle = (title) => {
       const mapped = ROMAN_MAP[n.toLowerCase()];
       return `${p.toLowerCase()} ${mapped || n}`;
     })
-    .replace(/\b(4k|2160p|1080p|720p|480p|360p|uhd|hdrip|web-dl|webrip|bluray|bdrip|brrip|dvdrip|hdtv|x264|x265|hevc|aac|dss|dd5\.1|ddp5\.1|atmos|remux|proper|repack|extended|unrated|directors cut|director s cut|imax|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam|org|esub|esubs|subs|subtitles|full movie|download|movie|stream)\b/gi, ' ')
+    // Strip star ratings (e.g. ⭐ 7.9, 7.5/10, imdb 8.2) before stripping non-alphanumeric
+    .replace(/(?:⭐\s*[\d.]+|\b\d+\.\d+\s*\/\s*10\b|\b(?:imdb|rating)\s*[\d.]+\b)/gi, ' ')
+    // Strip TV season & episode tags (e.g. Season 01-02, S01-S02, Season 1, S01, All Episode, Prime Series)
+    .replace(/\b(?:seasons?|s)\s*\d+(?:\s*[-–to]+\s*(?:seasons?|s)?\d+)?\b/gi, ' ')
+    .replace(/\b(?:episodes?|e)\s*\d+(?:\s*[-–to]+\s*(?:episodes?|e)?\d+)?\b/gi, ' ')
+    .replace(/\b(s\d{1,2}\s*e\d{1,2}|all\s+episodes?|all\s+seasons?|complete\s+series|complete\s+season|web\s+series|prime\s*series|series|amazon\s+original|primevideo|netflix\s+original|hbo\s+original|completed|fixed)\b/gi, ' ')
+    // Strip audio channels and formats
+    .replace(/\b(5\.1|7\.1|2\.0|dd5\.1|ddp5\.1|atmos|dts|truehd|ac3|flac|aac|dss)\b/gi, ' ')
+    // Strip quality, release type, and language tags
+    .replace(/\b(4k|2160p|1080p|720p|480p|360p|uhd|fhd|hd|sd|hdrip|web-dl|webdl|webrip|bluray|bdrip|brrip|dvdrip|hdtv|x264|x265|hevc|10bit|8bit|hdr|hdr10|hdr10plus|dv|dovi|dolby|vision|remux|proper|repack|extended|unrated|directors cut|director s cut|imax|dual audio|multi audio|hindi|english|korean|japanese|tamil|telugu|bengali|marathi|punjabi|kannada|malayalam|org|esub|esubs|subs|subtitles|full movie|download|movie|stream)\b/gi, ' ')
     .replace(/\[\s*[\d.]+\s*(?:mb|gb|mib|gib)\s*\]/gi, ' ')
     .replace(/\b[\d.]+\s*(?:mb|gb|mib|gib)\b/gi, ' ')
     .replace(/\b(19\d{2}|20\d{2})\b/g, ' ')
@@ -278,7 +298,9 @@ const ALLOWED_RELEASE_TAGS = new Set([
   'gdrive', 'drive', 'pixeldrain', 'dropgalaxy', 'mega', 'katdrive', 'watch',
   'online', 'free', 'all', 'episodes', 'season', 'seasons', 'series', 'episode',
   'ep', 's1', 's2', 's3', 's4', 's5', 'part', 'part1', 'part2', 'telugu',
-  'tamil', 'malayalam', 'kannada', 'bengali', 'marathi', 'punjabi', 'gujarati'
+  'tamil', 'malayalam', 'kannada', 'bengali', 'marathi', 'punjabi', 'gujarati',
+  'action', 'thriller', 'drama', 'comedy', 'adventure', 'sci', 'fi', 'crime', 'mystery', 'romance',
+  'fixed', 'completed', 'primevideo', 'amazon', 'prime'
 ]);
 
 const SUBSTANTIVE_SEQUEL_MARKERS = new Set([
@@ -355,15 +377,30 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
   const queryNums = (normQueryCore.match(/\b\d+\b/g) || []).join(' ');
   const postNums = (normPostCore.match(/\b\d+\b/g) || []).join(' ');
   if (queryNums !== postNums) {
-    // If one has sequel number(s) but the other does not, only permit match if both have a shared substantive subtitle (>= 2 extra words)
-    const normPostClean = normPostCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
-    const normQueryClean = normQueryCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
-    const queryExtraWords = normQueryClean.split(/\s+/).filter(Boolean).length;
-    if (queryExtraWords >= 3 && normPostClean === normQueryClean) {
-      return { match: true, score: 195, ratio: 0.98 };
+    if (streamType === 'series') {
+      // In series searches, post titles almost always contain season, episode, or channel digits
+      // (e.g. S01-S02, Season 1, 5.1). If the query itself has no numbers, or the cleaned core
+      // matches or contains the query core, do not reject as sequel mismatch.
+      const normPostClean = normPostCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
+      const normQueryClean = normQueryCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
+      if (!queryNums && (normPostClean === normQueryClean || normPostClean.startsWith(normQueryClean) || normQueryClean.startsWith(normPostClean))) {
+        // Proceed to phrase matching
+      } else if (normPostClean === normQueryClean) {
+        return { match: true, score: 195, ratio: 0.98 };
+      } else {
+        return { match: false, reason: 'sequel_number_mismatch' };
+      }
+    } else {
+      // If one has sequel number(s) but the other does not, only permit match if both have a shared substantive subtitle (>= 2 extra words)
+      const normPostClean = normPostCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
+      const normQueryClean = normQueryCore.replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim();
+      const queryExtraWords = normQueryClean.split(/\s+/).filter(Boolean).length;
+      if (queryExtraWords >= 3 && normPostClean === normQueryClean) {
+        return { match: true, score: 195, ratio: 0.98 };
+      }
+      // Standalone "Movie" must NEVER match "Movie 2", and vice versa!
+      return { match: false, reason: 'sequel_number_mismatch' };
     }
-    // Standalone "Movie" must NEVER match "Movie 2", and vice versa!
-    return { match: false, reason: 'sequel_number_mismatch' };
   }
 
   // 5. Contiguous word-phrase match
@@ -426,39 +463,39 @@ export const isExactTitleAndYearMatch = (meta, postTitle, streamType) => {
 };
 
 export const DEFAULT_MANIFEST = [
-  { value: 'vega', display_name: 'VMovies', version: '2.51', type: 'global', disabled: false },
-  { value: 'autoEmbed', display_name: 'MultiStream', version: '3.6', type: 'global', disabled: false },
-  { value: 'drive', display_name: 'MoviesDrive', version: '2.29', type: 'global', disabled: false },
-  { value: 'multi', display_name: 'MultiMovies', version: '1.5', type: 'global', disabled: true },
-  { value: '4khdhub', display_name: '4khdHub', version: '2.20', type: 'global', disabled: false },
-  { value: '1cinevood', display_name: 'Cinewood', version: '1.38', type: 'global', disabled: false },
+  { value: 'vega', display_name: 'VMovies', version: '2.52', type: 'global', disabled: false },
+  { value: 'autoEmbed', display_name: 'MultiStream', version: '3.7', type: 'global', disabled: false },
+  { value: 'drive', display_name: 'MoviesDrive', version: '2.30', type: 'global', disabled: false },
+  { value: 'multi', display_name: 'MultiMovies', version: '1.5', type: 'global', disabled: false },
+  { value: '4khdhub', display_name: '4khdHub', version: '2.21', type: 'global', disabled: false },
+  { value: '1cinevood', display_name: 'Cinewood', version: '1.38', type: 'global', disabled: true },
   { value: 'world4u', display_name: 'World4uFree', version: '1.8', type: 'global', disabled: false },
-  { value: 'katmovies', display_name: 'KatMoviesHd', version: '1.38', type: 'global', disabled: false },
-  { value: 'mod', display_name: 'MoviesMod', version: '2.0', type: 'global', disabled: false },
-  { value: 'uhd', display_name: 'UHDMovies', version: '2.1', type: 'global', disabled: false },
-  { value: 'protonMovies', display_name: 'ProtonMovies', version: '1.6', type: 'global', disabled: true },
-  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.20', type: 'global', disabled: true },
-  { value: 'filmyfly', display_name: 'FilmyFly', version: '1.9', type: 'global', disabled: true },
+  { value: 'katmovies', display_name: 'KatMoviesHd', version: '1.39', type: 'global', disabled: false },
+  { value: 'mod', display_name: 'MoviesMod', version: '2.1', type: 'global', disabled: false },
+  { value: 'uhd', display_name: 'UHDMovies', version: '2.2', type: 'global', disabled: false },
+  { value: 'protonMovies', display_name: 'ProtonMovies', version: '1.7', type: 'global', disabled: true },
+  { value: 'cinemaLuxe', display_name: 'CinemaLuxe', version: '1.21', type: 'global', disabled: true },
+  { value: 'filmyfly', display_name: 'FilmyFly', version: '1.10', type: 'global', disabled: true },
   { value: 'movieBox', display_name: 'MovieBox App', version: '2.5', type: 'global', disabled: true },
-  { value: 'movieBoxWeb', display_name: 'MovieBox Web', version: '2.6', type: 'global', disabled: false },
-  { value: 'gokuHD', display_name: 'GokuHD', version: '1.7', type: 'global', disabled: false },
-  { value: 'dramacool', display_name: 'DramaCool', version: '1.3', type: 'global', disabled: false },
+  { value: 'movieBoxWeb', display_name: 'MovieBox Web', version: '2.7', type: 'global', disabled: false },
+  { value: 'gokuHD', display_name: 'GokuHD', version: '1.7', type: 'global', disabled: true },
+  { value: 'dramacool', display_name: 'DramaCool', version: '1.4', type: 'global', disabled: false },
   { value: 'mkvDrama', display_name: 'MKVDrama', version: '1.74', type: 'global', disabled: true },
-  { value: 'eonMovies', display_name: 'EonMovies', version: '1.15', type: 'global', disabled: false },
-  { value: 'movies4u', display_name: 'Movies4U', version: '1.31', type: 'global', disabled: false },
-  { value: 'kmMovies', display_name: 'KmMovies', version: '2.34', type: 'global', disabled: false },
+  { value: 'eonMovies', display_name: 'EonMovies', version: '1.16', type: 'global', disabled: false },
+  { value: 'movies4u', display_name: 'Movies4U', version: '1.32', type: 'global', disabled: true },
+  { value: 'kmMovies', display_name: 'KmMovies', version: '2.35', type: 'global', disabled: false },
   { value: 'zeefliz', display_name: 'Zeefliz', version: '1.33', type: 'global', disabled: false },
   { value: 'katMovieFix', display_name: 'KatMovieFix', version: '1.18', type: 'global', disabled: true },
   { value: 'ringz', display_name: 'Ringz', version: '1.2', type: 'global', disabled: true },
   { value: 'netflixMirror', display_name: 'NetflixMirror', version: '2.11', type: 'global', disabled: false },
   { value: 'primeMirror', display_name: 'PrimeMirror', version: '2.10', type: 'global', disabled: false },
-  { value: 'disneyMirror', display_name: 'DisneyMirror', version: '2.2', type: 'global', disabled: false },
-  { value: 'hdhub4u', display_name: 'HdHub4u', version: '2.27', type: 'global', disabled: false },
+  { value: 'disneyMirror', display_name: 'DisneyMirror', version: '2.2', type: 'global', disabled: true },
+  { value: 'hdhub4u', display_name: 'HdHub4u', version: '2.30', type: 'global', disabled: false },
   { value: 'ogomovies', display_name: 'Ogomovies', version: '1.1', type: 'india', disabled: true },
-  { value: 'a111477', display_name: 'A.111477', version: '1.7', type: 'english', disabled: true },
+  { value: 'a111477', display_name: 'A.111477', version: '1.8', type: 'english', disabled: true },
   { value: 'vadapav', display_name: 'VadaPav', version: '1.1', type: 'global', disabled: true },
   { value: 'moviesApi', display_name: 'MoviesApi', version: '1.1', type: 'english', disabled: true },
-  { value: 'moviezwap', display_name: 'MoviezWap', version: '1.3', type: 'india', disabled: false },
+  { value: 'moviezwap', display_name: 'MoviezWap', version: '1.4', type: 'india', disabled: false },
   { value: 'showbox', display_name: 'ShowBox', version: '1.8', type: 'english', disabled: false },
   { value: 'ridoMovies', display_name: 'RidoMovies', version: '1.4', type: 'english', disabled: true },
   { value: 'flixhq', display_name: 'FlixHQ', version: '1.1', type: 'english', disabled: true },
@@ -468,8 +505,8 @@ export const DEFAULT_MANIFEST = [
   { value: 'tokyoInsider', display_name: 'TokyoInsider', version: '1.1', type: 'english', disabled: true },
   { value: 'kissKh', display_name: 'KissKh', version: '1.5', type: 'english', disabled: false },
   { value: 'dooflix', display_name: 'Dooflix', version: '1.5', type: 'india', disabled: true },
-  { value: 'luxMovies', display_name: 'RogMovies', version: '2.36', type: 'india', disabled: false },
-  { value: 'topmovies', display_name: 'TopMovies', version: '1.17', type: 'india', disabled: false },
+  { value: 'luxMovies', display_name: 'RogMovies', version: '2.37', type: 'india', disabled: false },
+  { value: 'topmovies', display_name: 'TopMovies', version: '1.18', type: 'india', disabled: true },
   { value: 'guardahd', display_name: 'GuardaHD', version: '2.0', type: 'italy', disabled: true },
   { value: 'skyMovieHD', display_name: 'SkyMovieHD', version: '1.18', type: 'global', disabled: true },
   { value: 'Joya9tv', display_name: 'Joya9tv', version: '1.20', type: 'india', disabled: true },
@@ -480,15 +517,15 @@ export const DEFAULT_MANIFEST = [
   { value: 'kickAssAnime', display_name: 'KickAssAnime', version: '1.6', type: 'anime', disabled: false },
   { value: 'animesub', display_name: 'AnimeSub+', version: '1.7', type: 'anime', disabled: false },
   { value: 'everything', display_name: 'Everything', version: '1.5', type: 'global', disabled: false },
-  { value: 'castle', display_name: 'Castle TV', version: '1.0', type: 'global', disabled: false },
+  { value: 'castle', display_name: 'Castle TV', version: '1.2', type: 'global', disabled: false },
   { value: 'animesalt', display_name: 'AnimeSalt', version: '1.2', type: 'anime', disabled: false },
   { value: 'animeworld', display_name: 'AnimeWorld', version: '1.0', type: 'anime', disabled: false },
   { value: 'movielinkdb', display_name: 'MovieLinkBD', version: '1.01', type: 'india', disabled: false },
   { value: 'mxplayer', display_name: 'MX Player', version: '1.1', type: 'india', disabled: false },
   { value: 'youtube', display_name: 'YouTube', version: '1.4', type: 'global', disabled: false },
-  { value: 'kartoons', display_name: 'Kartoons', version: '1.10', type: 'anime', disabled: false },
-  { value: '1flex', display_name: '1Flex', version: '1.0.5', type: 'global', disabled: false },
-  { value: 'internetArchive', display_name: 'Internet Archive', version: '1.0', type: 'global', disabled: false },
+  { value: 'kartoons', display_name: 'Kartoons', version: '1.10', type: 'anime', disabled: true },
+  { value: '1flex', display_name: '1Flex', version: '1.0.6', type: 'global', disabled: false },
+  { value: 'internetArchive', display_name: 'Internet Archive', version: '1.1', type: 'global', disabled: false },
 ];
 
 export class ExtensionManager {
@@ -1524,11 +1561,12 @@ export class ExtensionManager {
       if (abortSignal?.aborted) return;
       if (!posts.length) {
         if (onProviderStatus) {
+          const isNetworkOffline = lastError && /timeout|enotfound|econnrefused|econnreset|etimedout|network request failed|abort|cert|link your account|blocked/i.test(lastError.message || '');
           onProviderStatus({
             providerValue: provider.value,
             providerName: provider.display_name,
-            status: lastError ? 'error' : 'unavailable',
-            reason: lastError ? lastError.message : 'no results found',
+            status: (lastError && !isNetworkOffline) ? 'error' : 'unavailable',
+            reason: isNetworkOffline ? 'provider offline or no match' : (lastError ? lastError.message : 'no results found'),
           });
         }
         return;
@@ -1589,7 +1627,7 @@ export class ExtensionManager {
         return;
       }
 
-      const postDetails = parsePostTitleDetails(bestPost.title || '');
+      const postDetails = parsePostTitleDetails(bestPost.title || '', null, bestPost);
       const toAbsolute = (link) => {
         if (!link) return '';
         if (isOpaqueEncodedLink(link) || link.startsWith('http://') || link.startsWith('https://') || !providerBaseUrl) return link;
@@ -1611,9 +1649,9 @@ export class ExtensionManager {
         postLink: toAbsolute(bestPost.link || bestPost.url || ''),
         altPostLinks,
         postTitle: bestPost.title || bestPost.name || metaName,
-        quality: postDetails.quality || 'HD',
+        quality: postDetails.quality || bestPost.quality || 'HD',
         languages: postDetails.languages || [],
-        size: postDetails.size || null,
+        size: postDetails.size || bestPost.size || null,
         isTorrent: false,
         isProvider: true,
       };
@@ -1656,11 +1694,12 @@ export class ExtensionManager {
         .then(() => runProviderPostsOnly(provider))
         .catch(err => {
           if (onProviderStatus) {
+            const isNetworkOffline = /timeout|enotfound|econnrefused|econnreset|etimedout|network request failed|abort|cert|link your account|blocked/i.test(err?.message || String(err));
             onProviderStatus({
               providerValue: provider.value,
               providerName: provider.display_name,
-              status: 'error',
-              reason: err?.message || String(err),
+              status: isNetworkOffline ? 'unavailable' : 'error',
+              reason: isNetworkOffline ? 'provider offline' : (err?.message || String(err)),
             });
           }
         })
@@ -1849,7 +1888,7 @@ export class ExtensionManager {
                 provider: provider.value,
                 signal: metaController ? metaController.signal : undefined,
               }),
-              15000,
+              25000,
               `${provider.display_name}::getMeta`,
               metaController
             );
@@ -1908,7 +1947,7 @@ export class ExtensionManager {
                           providerValue: provider.value,
                           signal: epController ? epController.signal : undefined,
                         }),
-                        15000,
+                        25000,
                         `${provider.display_name}::getEpisodes`,
                         epController
                       );
@@ -1983,7 +2022,7 @@ export class ExtensionManager {
       // matched provider at once — 20 targets/provider made a single search
       // pull hundreds of MB (user-reported 50Mbps bursts).
       const activeTargets = streamTargets.slice(0, 10);
-      const TARGET_CONCURRENCY = 5;
+      const TARGET_CONCURRENCY = 3;
       const targetExecuting = new Set();
       const resolvedStreams = [];
 
@@ -2002,7 +2041,7 @@ export class ExtensionManager {
                 signal: streamController ? streamController.signal : abortSignal,
                 providerValue: provider.value,
               }),
-              14000,
+              40000,
               `${provider.display_name}::getStream`,
               streamController
             );

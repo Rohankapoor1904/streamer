@@ -11,18 +11,12 @@ const withAlpha = (color, alpha) => {
 };
 
 /**
- * Soft accent wash behind a screen header. Decorative only: absolutely
- * positioned, non-interactive, and rendered first so siblings paint above it.
+ * AmbientGlow
+ * Unslopped: Artificial colored blobs/glows removed in favor of quiet,
+ * content-first matte surfaces and natural image lighting.
  */
-const AmbientGlow = memo(function AmbientGlow({ color = '#8B5CF6', opacity = 0.20, height = 260 }) {
-  return (
-    <LinearGradient
-      pointerEvents="none"
-      colors={[withAlpha(color, opacity), withAlpha(color, 0)]}
-      locations={[0, 1]}
-      style={[styles.glow, { height }]}
-    />
-  );
+const AmbientGlow = memo(function AmbientGlow() {
+  return null;
 });
 
 export default AmbientGlow;

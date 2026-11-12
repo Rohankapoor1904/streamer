@@ -186,8 +186,8 @@ const buildGatewayTorrentUrl = (target, infoHash, fileIdx, trackers = []) => {
 };
 
 const QUALITY_COLORS = {
-  '4K':    '#A78BFA',   // champagne gold for 4K
-  '2160p': '#A78BFA',
+  '4K':    '#F59E0B',   // Cinema Amber for 4K
+  '2160p': '#F59E0B',
   '1080p': '#8EAEC6',   // icy slate blue for 1080p
   '720p':  '#A3C4A8',   // muted sage green for 720p
   '480p':  '#D4A865',   // warm muted amber for 480p
@@ -328,18 +328,15 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
           <View style={[
             styles.qualityBadge,
             stream.quality === '4K' || stream.quality === '2160p'
-              ? { backgroundColor: 'rgba(167, 139, 250, 0.22)', borderColor: 'rgba(167, 139, 250, 0.65)', borderWidth: 1.2, flexDirection: 'row', alignItems: 'center' }
+              ? { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.45)', borderWidth: 1 }
               : qColor
                 ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
                 : { backgroundColor: theme.colors.chipNeutral }
           ]}>
-            {(stream.quality === '4K' || stream.quality === '2160p') && (
-              <Ionicons name="sparkles" size={9} color="#A78BFA" style={{ marginRight: 3 }} />
-            )}
             <Text style={[
               styles.qualityText,
               (stream.quality === '4K' || stream.quality === '2160p')
-                ? { color: '#A78BFA', fontWeight: '900', letterSpacing: 0.4 }
+                ? { color: '#F59E0B', fontWeight: '600', letterSpacing: 0.2 }
                 : qColor ? { color: qColor } : { color: theme.colors.textSecondary }
             ]}>
               {stream.quality}
@@ -355,14 +352,14 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
         {/* Debrid provider tag (RD / AD / PM …) */}
         {stream.debridTag && (
           <View style={[styles.streamPill, { backgroundColor: 'rgba(163,196,168,0.18)', borderColor: 'rgba(163,196,168,0.45)', borderWidth: 1 }]}>
-            <Text style={[styles.streamPillText, { color: '#A3C4A8', fontWeight: '800' }]}>{stream.debridTag}</Text>
+            <Text style={[styles.streamPillText, { color: '#A3C4A8', fontWeight: '600' }]}>{stream.debridTag}</Text>
           </View>
         )}
         {/* Cached badge — guaranteed instant playback */}
         {isCachedDebrid && (
           <View style={[styles.streamPill, { backgroundColor: 'rgba(16,185,129,0.22)', borderColor: '#10B981', borderWidth: 1.2 }]}>
             <Ionicons name="flash" size={10} color="#10B981" />
-            <Text style={[styles.streamPillText, { color: '#10B981', fontWeight: '900', letterSpacing: 0.3 }]}>CACHED</Text>
+            <Text style={[styles.streamPillText, { color: '#10B981', fontWeight: '600', letterSpacing: 0.2 }]}>Cached</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
@@ -389,7 +386,7 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
         {stream.size && stream.size !== '?' ? (
           <View style={[styles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
             <Ionicons name="save-outline" size={11} color="#10B981" />
-            <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{stream.size}</Text>
+            <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '600' }]}>{stream.size}</Text>
           </View>
         ) : null}
         {/* Seeder count badge */}
@@ -438,8 +435,8 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
               <Text
                 style={{
                   fontSize: 10,
-                  fontWeight: '800',
-                  color: isHdrOrDv ? '#F59E0B' : isAtmos ? '#A78BFA' : theme.colors.textSecondary,
+                  fontWeight: '600',
+                  color: isHdrOrDv ? '#F59E0B' : isAtmos ? '#38BDF8' : theme.colors.textSecondary,
                   letterSpacing: 0.2,
                 }}
               >
@@ -502,20 +499,20 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading, hasError }
         <View style={[styles.streamPill, {
           backgroundColor: hasError
             ? 'rgba(248,113,113,0.15)'
-            : isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(167,139,250,0.18)',
+            : isAddon ? 'rgba(59,130,246,0.18)' : 'rgba(245,158,11,0.16)',
           borderColor: hasError
             ? 'rgba(248,113,113,0.4)'
-            : isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(167,139,250,0.4)',
+            : isAddon ? 'rgba(59,130,246,0.4)' : 'rgba(245,158,11,0.4)',
           borderWidth: 1,
         }]}>
           <Ionicons
             name={isLoading ? "sync" : hasError ? "alert-circle-outline" : "flash-outline"}
             size={10}
-            color={hasError ? '#F87171' : isAddon ? "#3B82F6" : "#A78BFA"}
+            color={hasError ? '#F87171' : isAddon ? "#3B82F6" : (theme.colors.primary || '#F59E0B')}
           />
           <Text style={[styles.streamPillText, {
-            color: hasError ? '#F87171' : isAddon ? "#3B82F6" : "#A78BFA",
-            fontWeight: '800',
+            color: hasError ? '#F87171' : isAddon ? "#3B82F6" : (theme.colors.primary || '#F59E0B'),
+            fontWeight: '600',
           }]}>
             {isLoading ? 'Loading...' : hasError ? 'Retry' : 'Load'}
           </Text>
@@ -530,7 +527,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading, hasError }
         {source.size ? (
           <View style={[styles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
             <Ionicons name="save-outline" size={11} color="#10B981" />
-            <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '800' }]}>{source.size}</Text>
+            <Text style={[styles.metaPillText, { color: '#10B981', fontWeight: '600' }]}>{source.size}</Text>
           </View>
         ) : null}
         <LanguagePill languages={source.languages} theme={theme} />
@@ -1401,7 +1398,7 @@ const StreamListScreen = ({ route, navigation }) => {
             </Text>
             {(streams.length > 0 || sources.length > 0) && (
               <View style={{ backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '800' }}>
+                <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '600' }}>
                   {streams.length > 0
                     ? `${streams.length} stream${streams.length === 1 ? '' : 's'} • ${sources.length} source${sources.length === 1 ? '' : 's'}`
                     : `${sources.length} source${sources.length === 1 ? '' : 's'}`}
@@ -1439,7 +1436,7 @@ const StreamListScreen = ({ route, navigation }) => {
             filteredSources.length > 0 ? (
               <View style={{ marginBottom: 16 }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
                     Available Sources ({filteredSources.length})
                   </Text>
                   {hasTargetChoice ? (
@@ -1486,7 +1483,7 @@ const StreamListScreen = ({ route, navigation }) => {
 
                 {displayStreams.length > 0 && (
                   <View style={{ marginTop: 14, marginBottom: 4 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '800', color: theme.colors.textSecondary, letterSpacing: 0.5, textTransform: 'uppercase' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
                       Playable Streams ({displayStreams.length})
                     </Text>
                   </View>
@@ -1547,38 +1544,38 @@ const StreamListScreen = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   headerInfo: { paddingHorizontal: 20, paddingVertical: 20, borderBottomWidth: 1 },
-  headerTitle: { fontFamily: 'Inter-Bold', fontSize: 22, fontWeight: '800', marginBottom: 4 },
+  headerTitle: { fontFamily: 'Inter-Bold', fontSize: 22, fontWeight: '700', marginBottom: 4 },
   headerSubtitle: { fontSize: 15, fontWeight: '600' },
   streamsSection: { flex: 1, paddingTop: 16 },
   addonTabs: { flexDirection: 'row', marginBottom: 16, maxHeight: 36, minHeight: 36 },
-  addonTab: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, borderWidth: 1, marginRight: 10, justifyContent: 'center' },
-  addonTabText: { fontWeight: '700', fontSize: 13 },
+  addonTab: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, marginRight: 8, justifyContent: 'center' },
+  addonTabText: { fontWeight: '600', fontSize: 13 },
   streamsList: { flex: 1 },
-  streamCard: { padding: 16, borderRadius: 22, marginBottom: 14, borderWidth: 1, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 10 },
+  streamCard: { padding: 16, borderRadius: 18, borderCurve: 'continuous', marginBottom: 12, borderWidth: 1, elevation: 3, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.16, shadowRadius: 8 },
   streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 10, gap: 8 },
   playIconContainer: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  streamName: { fontSize: 16, fontWeight: '800', flex: 1, letterSpacing: 0.2 },
-  qualityBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 10, borderWidth: 1 },
-  qualityText: { fontSize: 12, fontWeight: '800' },
-  torrentPill: { backgroundColor: 'rgba(142,174,198,0.15)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  torrentPillText: { color: '#8EAEC6', fontSize: 10, fontWeight: '700' },
-  streamPill: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999 },
-  streamPillText: { fontSize: 10, fontWeight: '700' },
+  streamName: { fontSize: 16, fontWeight: '700', flex: 1, letterSpacing: -0.2 },
+  qualityBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1 },
+  qualityText: { fontSize: 11, fontWeight: '600' },
+  torrentPill: { backgroundColor: 'rgba(142,174,198,0.15)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderCurve: 'continuous' },
+  torrentPillText: { color: '#8EAEC6', fontSize: 10, fontWeight: '600' },
+  streamPill: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderCurve: 'continuous' },
+  streamPillText: { fontSize: 10, fontWeight: '600' },
   streamTitle: { fontSize: 14, marginBottom: 10, lineHeight: 20 },
   streamFooter: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
-  metaPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, marginRight: 8, gap: 4 },
-  metaPillText: { fontSize: 12, fontWeight: '600' },
+  metaPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, borderCurve: 'continuous', paddingHorizontal: 9, paddingVertical: 3.5, marginRight: 8, gap: 4 },
+  metaPillText: { fontSize: 11, fontWeight: '600' },
   noStreamsWrap: { alignItems: 'center', marginTop: 40, paddingHorizontal: 32 },
   noStreams: { fontSize: 15, fontStyle: 'italic', marginTop: 16, lineHeight: 22, textAlign: 'center' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
-  modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '80%' },
+  modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderCurve: 'continuous', padding: 20, maxHeight: '80%' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
-  modalTitle: { fontSize: 22, fontWeight: '800' },
+  modalTitle: { fontSize: 20, fontWeight: '700' },
   modalBody: { marginBottom: 20 },
   modalLabel: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', marginBottom: 4, marginTop: 12 },
   modalValue: { fontSize: 15, fontWeight: '500', lineHeight: 22 },
   modalActions: { flexDirection: 'row', gap: 12, paddingBottom: 10 },
-  modalButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 14, gap: 6 },
+  modalButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 999, borderCurve: 'continuous', gap: 6 },
   modalButtonText: { fontSize: 16, fontWeight: '700' },
   loadingWrapper: { alignItems: 'center', justifyContent: 'center', padding: 20 },
   loadingStatusText: { fontSize: 13, textAlign: 'center' },

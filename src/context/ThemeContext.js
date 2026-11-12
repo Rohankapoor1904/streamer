@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useMemo, useCall
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getTheme, ACCENT_PALETTES, darkTheme } from '../styles/theme';
 
-const THEME_STORAGE_KEY = '@adm_theme_config_v4';
+const THEME_STORAGE_KEY = '@adm_theme_config_v7';
 
 const ThemeContext = createContext({
   theme: darkTheme,

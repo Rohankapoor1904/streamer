@@ -18,7 +18,7 @@ const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
 
 const LANGUAGES = [
-  { code: 'None', name: 'None / Original', flag: '🎬' },
+  { code: 'None', name: 'None / Original', flag: '🌐' },
   { code: 'English', name: 'English', flag: '🇬🇧' },
   { code: 'Hindi', name: 'Hindi', flag: '🇮🇳' },
   { code: 'Spanish', name: 'Spanish', flag: '🇪🇸' },
@@ -333,8 +333,9 @@ export default function SettingsScreen() {
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      paddingVertical: 10,
-                      borderRadius: 12,
+                      paddingVertical: 9,
+                      borderRadius: 999,
+                      borderCurve: 'continuous',
                       borderWidth: 1,
                       borderColor: isActive ? theme.colors.primary : theme.colors.border,
                       backgroundColor: isActive ? theme.colors.primaryLight : theme.colors.inputBackground,
@@ -403,8 +404,8 @@ export default function SettingsScreen() {
               <Switch
                 value={safeSettings.autoRetry ?? true}
                 onValueChange={(val) => updateSettings?.({ autoRetry: val })}
-                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }}
-                thumbColor={(safeSettings.autoRetry ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.16)' }}
+                thumbColor={(safeSettings.autoRetry ?? true) ? (theme?.colors?.primary || '#F59E0B') : '#F4F4F5'}
               />
             </View>
 
@@ -419,8 +420,8 @@ export default function SettingsScreen() {
               <Switch
                 value={safeSettings.wifiOnly ?? false}
                 onValueChange={(val) => updateSettings?.({ wifiOnly: val })}
-                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }}
-                thumbColor={(safeSettings.wifiOnly ?? false) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.16)' }}
+                thumbColor={(safeSettings.wifiOnly ?? false) ? (theme?.colors?.primary || '#F59E0B') : '#F4F4F5'}
               />
             </View>
 
@@ -435,8 +436,8 @@ export default function SettingsScreen() {
               <Switch
                 value={safeSettings.lowStorageWarning ?? true}
                 onValueChange={(val) => updateSettings?.({ lowStorageWarning: val })}
-                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }}
-                thumbColor={(safeSettings.lowStorageWarning ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.16)' }}
+                thumbColor={(safeSettings.lowStorageWarning ?? true) ? (theme?.colors?.primary || '#F59E0B') : '#F4F4F5'}
               />
             </View>
 
@@ -475,7 +476,7 @@ export default function SettingsScreen() {
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Text style={{ fontSize: 18 }}>
-                  {LANGUAGES.find(l => l.code === (safeSettings.audioLanguage || 'None'))?.flag || '🎬'}
+                  {LANGUAGES.find(l => l.code === (safeSettings.audioLanguage || 'None'))?.flag || '🌐'}
                 </Text>
                 <Text style={[styles.selectValue, { color: theme?.colors?.text || '#FFFFFF' }]}>
                   {LANGUAGES.find(l => l.code === (safeSettings.audioLanguage || 'None'))?.name || 'None / Original'}
@@ -495,15 +496,14 @@ export default function SettingsScreen() {
                   styles.statusDot,
                   {
                     backgroundColor: gatewayInfo.status === 'online' ? theme.colors.success : gatewayInfo.status === 'checking' ? theme.colors.warning : theme.colors.error,
-                    shadowColor: gatewayInfo.status === 'online' ? theme.colors.success : gatewayInfo.status === 'checking' ? theme.colors.warning : theme.colors.error,
                   },
                 ]} />
                 <Text style={[styles.label, { color: theme.colors.text }]}>
                   {gatewayInfo.status === 'online' ? 'Online' : gatewayInfo.status === 'checking' ? 'Checking...' : 'Offline'}
                 </Text>
                 {gatewayInfo.status === 'online' && (
-                  <View style={[styles.gatewayBadge, { backgroundColor: theme.colors.successLight }]}>
-                    <Text style={[styles.gatewayBadgeText, { color: theme.colors.success }]}>LIVE</Text>
+                  <View style={[styles.gatewayBadge, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.border, borderWidth: 1 }]}>
+                    <Text style={[styles.gatewayBadgeText, { color: theme.colors.success }]}>Live</Text>
                   </View>
                 )}
               </View>
@@ -654,8 +654,8 @@ export default function SettingsScreen() {
           </View>
 
           <View style={[styles.footerWrap, { borderColor: theme?.colors?.border || '#1F2432' }]}>
-            <View style={[styles.footerLogo, { backgroundColor: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)', borderColor: theme?.colors?.glassBorderGlow || 'rgba(139, 92, 246, 0.55)' }]}>
-              <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#8B5CF6'} />
+            <View style={[styles.footerLogo, { backgroundColor: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.14)', borderColor: theme?.colors?.border || 'rgba(255, 255, 255, 0.08)' }]}>
+              <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#F59E0B'} />
             </View>
             <Text style={[styles.footer, { color: theme?.colors?.textSecondary || '#A1A8BA' }]}>
               ADM Stream Downloader v{Constants?.expoConfig?.version ?? Constants?.manifest?.version ?? Constants?.nativeAppVersion ?? '1.2.41'}
@@ -722,26 +722,26 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { padding: 20, paddingBottom: 100 },
-  pageTitle: { fontFamily: 'Inter-ExtraBold', fontSize: 32, fontWeight: '800', letterSpacing: -0.8, marginBottom: 16 },
+  pageTitle: { fontFamily: 'Inter-Bold', fontSize: 28, fontWeight: '700', letterSpacing: -0.5, marginBottom: 16 },
   sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, marginTop: 14 },
   sectionIcon: {
     width: 26, height: 26, borderRadius: 8,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1,
   },
-  sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 15, fontWeight: '800', letterSpacing: 0.2 },
-  card: { borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 14, overflow: 'hidden' },
+  sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 15, fontWeight: '700', letterSpacing: 0.1 },
+  card: { borderWidth: 1, borderRadius: 18, borderCurve: 'continuous', padding: 16, marginBottom: 14, overflow: 'hidden' },
   statusDot: {
     width: 10, height: 10, borderRadius: 5,
-    shadowOpacity: 0.6,
-    shadowRadius: 6,
+    shadowOpacity: 0.3,
+    shadowRadius: 3,
     shadowOffset: { width: 0, height: 0 },
-    elevation: 3,
+    elevation: 2,
   },
   gatewayBadge: {
-    paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6,
+    paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous',
   },
-  gatewayBadgeText: { fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
+  gatewayBadgeText: { fontSize: 9, fontWeight: '700', letterSpacing: 0.4 },
   accentSwatchOuter: {
     width: 44, height: 44, borderRadius: 22,
     borderWidth: 2,
@@ -765,19 +765,19 @@ const styles = StyleSheet.create({
   label: { fontSize: 15, fontWeight: '700' },
   hint: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   counter: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  countBtn: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  countBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   countValue: { minWidth: 26, textAlign: 'center', fontSize: 16, fontWeight: '700' },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, fontSize: 15 },
   btnRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
   smallBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 5,
-    paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12,
+    paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999, borderCurve: 'continuous',
   },
   smallBtnText: { fontSize: 14, fontWeight: '700', color: '#fff' },
   providerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
   providerPill: {
     flexDirection: 'row', alignItems: 'center', gap: 5,
-    paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12,
+    paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999, borderCurve: 'continuous',
   },
   providerText: { fontSize: 13, fontWeight: '700' },
   linkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
@@ -827,7 +827,7 @@ const styles = StyleSheet.create({
   },
   modalTitle: {
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   modalOptionRow: {
     flexDirection: 'row',

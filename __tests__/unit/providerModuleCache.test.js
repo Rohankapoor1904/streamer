@@ -7,9 +7,9 @@ jest.mock('axios', () => ({
   }),
 }));
 
-import { extensionManager } from '../../src/utils/ExtensionManager';
+import { extensionManager, PROVIDER_MODULES_PREFIX } from '../../src/utils/ExtensionManager';
 
-const MODULES_KEY = (provider) => `@adm_provider_modules_v3_${provider}`;
+const MODULES_KEY = (provider) => `${PROVIDER_MODULES_PREFIX}${provider}`;
 
 const seedBundle = async (provider, { version, withVersion = true } = {}) => {
   const bundle = {

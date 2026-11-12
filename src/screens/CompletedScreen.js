@@ -63,7 +63,7 @@ export default function CompletedScreen() {
           text: 'Copy Path',
           onPress: async () => {
             try {
-              await Clipboard.setStringAsync(item.fileUri);
+              await Clipboard.setStringAsync(item.publicPath || item.fileUri);
               Alert.alert('Copied', 'File path copied to clipboard.');
             } catch (_) {
               Alert.alert('Error', 'Failed to copy path.');
@@ -90,17 +90,47 @@ export default function CompletedScreen() {
     }
   };
 
-  const handleShare = async (fileUri) => {
+  const handleShare = async (itemOrUri) => {
+    const fileUri = typeof itemOrUri === 'string' ? itemOrUri : (itemOrUri?.contentUri || itemOrUri?.fileUri);
+    if (!fileUri) {
+      Alert.alert('Unavailable', 'Could not locate the file to share.');
+      return;
+    }
     if (!(await Sharing.isAvailableAsync())) {
       Alert.alert('Unavailable', 'Sharing is not available on this platform.');
       return;
     }
-    await Sharing.shareAsync(fileUri);
+    try {
+      await Sharing.shareAsync(fileUri, {
+        dialogTitle: typeof itemOrUri === 'object' && itemOrUri?.filename ? `Share ${itemOrUri.filename}` : 'Share Video',
+        mimeType: typeof itemOrUri === 'object' && itemOrUri?.filename && isVideo(itemOrUri.filename) ? 'video/*' : undefined,
+      });
+    } catch (e) {
+      const altUri = typeof itemOrUri === 'object' ? (fileUri === itemOrUri.contentUri ? itemOrUri.fileUri : itemOrUri.contentUri) : null;
+      if (altUri) {
+        try {
+          await Sharing.shareAsync(altUri, {
+            dialogTitle: itemOrUri?.filename ? `Share ${itemOrUri.filename}` : 'Share Video',
+            mimeType: itemOrUri?.filename && isVideo(itemOrUri.filename) ? 'video/*' : undefined,
+          });
+          return;
+        } catch (_) {}
+      }
+      Alert.alert('Share Failed', e?.message || 'Could not share this file.');
+    }
   };
 
   const handlePlay = (item) => {
-    if (item.fileUri) {
-      navigation.navigate('Player', { url: item.fileUri, title: item.filename });
+    const playUri = item.contentUri || item.fileUri;
+    if (playUri) {
+      navigation.navigate('Player', {
+        url: playUri,
+        contentUri: item.contentUri || null,
+        fileUri: item.fileUri || null,
+        title: item.filename,
+        mediaTitle: item.filename,
+        isLocalFile: true,
+      });
     } else {
       Alert.alert('No file', 'Could not locate the downloaded file.');
     }
@@ -179,7 +209,7 @@ export default function CompletedScreen() {
 
         <TouchableOpacity
           style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
-          onPress={() => handleShare(item.fileUri)}
+          onPress={() => handleShare(item)}
         >
           <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
           <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>Share</Text>
@@ -281,7 +311,7 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   subtitle: {
     fontSize: 13,
@@ -291,9 +321,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   clearBtnText: {
     fontSize: 13,
@@ -306,9 +337,10 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   filterChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 16,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(255,255,255,0.06)',
   },
   filterChipText: {
@@ -322,7 +354,8 @@ const styles = StyleSheet.create({
   },
   card: {
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 16,
+    borderCurve: 'continuous',
     padding: 14,
   },
   cardHeader: {
@@ -333,7 +366,8 @@ const styles = StyleSheet.create({
   iconWrap: {
     width: 32,
     height: 32,
-    borderRadius: 8,
+    borderRadius: 16,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 10,
@@ -357,15 +391,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 3,
     backgroundColor: 'rgba(229,9,20,0.12)',
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     marginRight: 4,
   },
   clipBadgeText: {
     color: '#E50914',
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '600',
   },
   metaText: {
     fontSize: 11,
@@ -377,9 +412,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   doneChipText: {
     fontSize: 10,
@@ -394,12 +430,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   playBtn: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   playBtnText: {
     color: '#fff',

@@ -87,6 +87,127 @@ if (fs.existsSync(viewPath)) {
                 }
             }`;
 
+    const targetField = `    private MediaPlayer mMediaPlayer = null;`;
+    const replacementField = `    private MediaPlayer mMediaPlayer = null;\n    private android.os.ParcelFileDescriptor mCurrentPfd = null;`;
+
+    const target3 = `            Media m = null;
+            if (isNetwork) {
+                Uri uri = Uri.parse(uriString);
+                m = new Media(libvlc, uri);
+            } else {
+                m = new Media(libvlc, uriString);
+            }`;
+
+    const target3_prev = `            Media m = null;
+            if (isNetwork || (uriString != null && (uriString.startsWith("content://") || uriString.startsWith("file://") || uriString.startsWith("http://") || uriString.startsWith("https://")))) {
+                Uri uri = Uri.parse(uriString);
+                m = new Media(libvlc, uri);
+            } else {
+                m = new Media(libvlc, uriString);
+            }`;
+
+    const replacement3 = `            if (mCurrentPfd != null) {
+                try { mCurrentPfd.close(); } catch (Throwable ignored) {}
+                mCurrentPfd = null;
+            }
+            Media m = null;
+            if (uriString != null && uriString.startsWith("content://")) {
+                try {
+                    Uri contentUri = Uri.parse(uriString);
+                    mCurrentPfd = getContext().getContentResolver().openFileDescriptor(contentUri, "r");
+                    if (mCurrentPfd != null) {
+                        m = new Media(libvlc, mCurrentPfd.getFileDescriptor());
+                    } else {
+                        m = new Media(libvlc, contentUri);
+                    }
+                } catch (Throwable t) {
+                    Log.e("ReactVlcPlayerView", "Error opening content URI fd: " + uriString, t);
+                    m = new Media(libvlc, Uri.parse(uriString));
+                }
+            } else if (uriString != null && (uriString.startsWith("file://") || uriString.startsWith("/"))) {
+                String cleanPath = uriString.startsWith("file://") ? Uri.parse(uriString).getPath() : uriString;
+                m = new Media(libvlc, cleanPath);
+            } else if (isNetwork || (uriString != null && (uriString.startsWith("http://") || uriString.startsWith("https://")))) {
+                Uri uri = Uri.parse(uriString);
+                m = new Media(libvlc, uri);
+            } else {
+                m = new Media(libvlc, uriString);
+            }`;
+
+    const targetRelease = `        mMediaPlayer.release();
+        libvlc.release();
+        libvlc = null;`;
+
+    const replacementRelease = `        if (mCurrentPfd != null) {
+            try { mCurrentPfd.close(); } catch (Throwable ignored) {}
+            mCurrentPfd = null;
+        }
+        mMediaPlayer.release();
+        libvlc.release();
+        libvlc = null;`;
+
+    const target4 = `    @Override
+    public void onHostPause() {
+        if (!isPaused && mMediaPlayer != null) {
+            isPaused = true;
+            isHostPaused = true;
+            mMediaPlayer.pause();
+            // this.getHolder().setKeepScreenOn(false);
+            WritableMap map = Arguments.createMap();
+            map.putString("type", "Paused");
+            eventEmitter.onVideoStateChange(map);
+        }
+        Log.i("onHostPause", "---------onHostPause------------>");
+    }`;
+
+    const replacement4 = `    @Override
+    public void onHostPause() {
+        if (!isPaused && mMediaPlayer != null) {
+            isPaused = true;
+            isHostPaused = true;
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    mMediaPlayer.pause();
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error in onHostPause pause", t);
+            }
+            // this.getHolder().setKeepScreenOn(false);
+            WritableMap map = Arguments.createMap();
+            map.putString("type", "Paused");
+            eventEmitter.onVideoStateChange(map);
+        }
+        Log.i("onHostPause", "---------onHostPause------------>");
+    }`;
+
+    const target5 = `        if (mMediaPlayer != null) {
+            if (paused) {
+                isPaused = true;
+                mMediaPlayer.pause();
+            } else {
+                isPaused = false;
+                mMediaPlayer.play();
+                Log.i("do play:", true + "");
+            }
+        }`;
+
+    const replacement5 = `        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    if (paused) {
+                        isPaused = true;
+                        mMediaPlayer.pause();
+                    } else {
+                        isPaused = false;
+                        mMediaPlayer.play();
+                        Log.i("do play:", true + "");
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error in setPausedModifier", t);
+            }
+        }`;
+
     let updated = false;
     if (content.includes(target1)) {
         content = content.replace(target1, replacement1);
@@ -94,6 +215,29 @@ if (fs.existsSync(viewPath)) {
     }
     if (content.includes(target2)) {
         content = content.replace(target2, replacement2);
+        updated = true;
+    }
+    if (content.includes(targetField) && !content.includes('mCurrentPfd')) {
+        content = content.replace(targetField, replacementField);
+        updated = true;
+    }
+    if (content.includes(target3)) {
+        content = content.replace(target3, replacement3);
+        updated = true;
+    } else if (content.includes(target3_prev)) {
+        content = content.replace(target3_prev, replacement3);
+        updated = true;
+    }
+    if (content.includes(targetRelease) && !content.includes('mCurrentPfd.close()')) {
+        content = content.replace(targetRelease, replacementRelease);
+        updated = true;
+    }
+    if (content.includes(target4)) {
+        content = content.replace(target4, replacement4);
+        updated = true;
+    }
+    if (content.includes(target5)) {
+        content = content.replace(target5, replacement5);
         updated = true;
     }
 

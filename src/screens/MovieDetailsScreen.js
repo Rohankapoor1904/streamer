@@ -25,6 +25,7 @@ import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
+import { detectLanguagesFromFields } from '../utils/languages';
 
 const HERO_HEIGHT = 380;
 const EPISODE_PAGE_SIZE = 12;
@@ -292,7 +293,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
           providerName: addon.name || 'Addon',
           postTitle: addon.description || `Search streams via ${addon.name || 'Addon'}`,
           quality: 'Multi',
-          languages: [],
+          languages: detectLanguagesFromFields(addon.name, addon.description),
           size: null,
           isTorrent: true,
           isAddon: true,
@@ -777,14 +778,33 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 {meta.imdbRating ? (
                   <View style={[styles.metaBadge, styles.imdbBadge]}>
                     <Ionicons name="star" size={11} color={theme.colors.gold} style={{ marginRight: 3 }} />
-                    <Text style={[styles.metaBadgeText, { color: theme.colors.gold, fontWeight: '800' }]}>{meta.imdbRating}</Text>
+                    <Text style={[styles.metaBadgeText, { color: theme.colors.gold, fontWeight: '700' }]}>{meta.imdbRating}</Text>
                     <Text style={styles.imdbLabel}>IMDb</Text>
                   </View>
                 ) : null}
 
-                <View style={[styles.metaBadge, { backgroundColor: 'rgba(255,255,255,0.06)', borderColor: 'rgba(255,255,255,0.1)' }]}>
-                  <Text style={[styles.metaBadgeText, { color: '#CBD5E1', fontSize: 10, letterSpacing: 0.5 }]}>4K ULTRA HD</Text>
-                </View>
+                {(() => {
+                  let detectedQuality = null;
+                  if (Array.isArray(sources) && sources.length > 0) {
+                    if (sources.some(s => s.quality === '4K' || s.quality === '2160p')) detectedQuality = '4K UHD';
+                    else if (sources.some(s => s.quality === '1080p')) detectedQuality = '1080p FHD';
+                    else if (sources.some(s => s.quality === '720p')) detectedQuality = '720p HD';
+                  }
+                  if (!detectedQuality && (meta.quality || route.params?.quality)) {
+                    const qStr = String(meta.quality || route.params?.quality);
+                    if (/\b(4k|2160p|uhd)\b/i.test(qStr)) detectedQuality = '4K UHD';
+                    else if (/\b(1080p|fhd)\b/i.test(qStr)) detectedQuality = '1080p FHD';
+                    else if (/\b(720p|hd)\b/i.test(qStr)) detectedQuality = '720p HD';
+                    else detectedQuality = qStr.toUpperCase();
+                  }
+                  const badgeText = detectedQuality || (Array.isArray(meta.genres) && meta.genres[0]) || (Array.isArray(meta.genre) && meta.genre[0]) || meta.rated || null;
+                  if (!badgeText) return null;
+                  return (
+                    <View style={[styles.metaBadge, { backgroundColor: 'rgba(255,255,255,0.06)', borderColor: 'rgba(255,255,255,0.1)' }]}>
+                      <Text style={[styles.metaBadgeText, { color: '#CBD5E1', fontSize: 10, letterSpacing: 0.5 }]}>{badgeText}</Text>
+                    </View>
+                  );
+                })()}
               </View>
 
               {/* Quick Actions Row */}
@@ -915,7 +935,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               {/* Cast Chips */}
               {meta.cast && meta.cast.length > 0 && (
                 <View style={styles.crewSection}>
-                  <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>CAST</Text>
+                  <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>Cast</Text>
                   <View style={styles.crewRow}>
                     {meta.cast.slice(0, 5).map((person, i) => (
                       <View
@@ -938,7 +958,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               {/* Director / Writer */}
               {((meta.writer && meta.writer.length > 0) || (meta.director && meta.director.length > 0)) && (
                 <View style={styles.crewSection}>
-                  <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>{meta.writer ? 'WRITER' : 'DIRECTOR'}</Text>
+                  <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>{meta.writer ? 'Writer' : 'Director'}</Text>
                   <View style={styles.crewRow}>
                     {(meta.writer || meta.director).slice(0, 3).map((person, i) => (
                       <View
@@ -1188,16 +1208,17 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   titleLogo: {
-    width: 260,
-    height: 90,
+    maxWidth: '85%',
+    width: 240,
+    height: 80,
     resizeMode: 'contain',
   },
   title: {
-    fontFamily: 'Inter-ExtraBold',
-    fontSize: 28,
-    fontWeight: '800',
-    marginBottom: 12,
-    letterSpacing: -0.5,
+    fontFamily: 'Inter-Bold',
+    fontSize: 24,
+    fontWeight: '700',
+    marginBottom: 10,
+    letterSpacing: -0.2,
   },
   metaRow: {
     flexDirection: 'row',
@@ -1210,22 +1231,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 9,
-    paddingVertical: 4.5,
-    borderRadius: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   metaBadgeText: {
     fontSize: 11.5,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   imdbBadge: {
-    backgroundColor: 'rgba(251, 191, 36, 0.15)',
-    borderColor: 'rgba(251, 191, 36, 0.4)',
+    backgroundColor: 'rgba(251, 191, 36, 0.12)',
+    borderColor: 'rgba(251, 191, 36, 0.35)',
   },
   imdbLabel: {
     marginLeft: 4,
     fontSize: 9.5,
-    fontWeight: '800',
+    fontWeight: '600',
     color: '#000',
     backgroundColor: '#F59E0B',
     paddingHorizontal: 4,
@@ -1239,26 +1261,26 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
   trailerActionBtn: {
-    borderRadius: 14,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     overflow: 'hidden',
-    elevation: 3,
   },
   trailerActionGradient: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 9.5,
+    paddingVertical: 9,
     gap: 6,
   },
   trailerActionText: {
     color: '#fff',
-    fontWeight: '800',
+    fontWeight: '600',
     fontSize: 13,
   },
   actionIcon: {
     width: 38,
     height: 38,
-    borderRadius: 13,
+    borderRadius: 999,
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 1,
@@ -1277,7 +1299,7 @@ const styles = StyleSheet.create({
   },
   readMoreText: {
     fontSize: 12.5,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   genreRow: {
     flexDirection: 'row',
@@ -1287,21 +1309,22 @@ const styles = StyleSheet.create({
   },
   genrePill: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 5.5,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   genrePillText: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   crewSection: {
     marginBottom: 14,
   },
   crewTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.8,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.1,
     marginBottom: 6,
   },
   crewRow: {
@@ -1311,8 +1334,9 @@ const styles = StyleSheet.create({
   },
   crewPill: {
     paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingVertical: 5.5,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   crewPillText: {
@@ -1336,6 +1360,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 16,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   seasonActiveDot: {
@@ -1377,6 +1402,7 @@ const styles = StyleSheet.create({
   },
   epImageContainer: {
     width: 125,
+    maxWidth: '35%',
     height: 76,
     borderRadius: 12,
     overflow: 'hidden',
@@ -1481,14 +1507,16 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   comingSoonBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   comingSoonText: {
     fontSize: 9.5,
-    fontWeight: '800',
+    fontWeight: '600',
+    letterSpacing: 0.3,
     textTransform: 'uppercase',
   },
 });

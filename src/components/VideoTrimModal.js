@@ -278,7 +278,7 @@ const VideoTrimModal = ({
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   {audioTrackName ? (
                     <View style={styles.audioBadge}>
-                      <Ionicons name="musical-notes" size={11} color="#A78BFA" />
+                      <Ionicons name="musical-notes" size={11} color={theme?.colors?.primary || '#F59E0B'} />
                       <Text style={styles.audioBadgeText} numberOfLines={1}>{audioTrackName}</Text>
                     </View>
                   ) : null}
@@ -372,12 +372,12 @@ const VideoTrimModal = ({
               <View style={[styles.durationPill, isLandscape && styles.compactDurationPill]}>
                 <Ionicons name="timer-outline" size={15} color="#E50914" />
                 <Text style={styles.durationText}>
-                  Clip Length: <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>{formatTimeSec(clipDuration)}</Text>
+                  Clip Length: <Text style={{ color: '#FFFFFF', fontWeight: '600' }}>{formatTimeSec(clipDuration)}</Text>
                 </Text>
               </View>
 
               {/* Quick Preset Buttons with 10s Options */}
-              <Text style={[styles.presetHeading, isLandscape && styles.compactHeading]}>QUICK PRESETS</Text>
+              <Text style={[styles.presetHeading, isLandscape && styles.compactHeading]}>Quick Presets</Text>
               <View style={[styles.presetRow, isLandscape && styles.compactPresetRow]}>
                 <TouchableOpacity
                   disabled={isDownloading}
@@ -496,7 +496,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 17,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.3,
   },
   closeBtn: {
@@ -518,24 +518,25 @@ const styles = StyleSheet.create({
   },
   currentPosBadge: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   audioBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(167,139,250,0.15)',
-    borderColor: 'rgba(167,139,250,0.4)',
+    backgroundColor: 'rgba(59, 130, 246, 0.15)',
+    borderColor: 'rgba(59, 130, 246, 0.35)',
     borderWidth: 1,
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
     gap: 4,
     maxWidth: 120,
   },
   audioBadgeText: {
-    color: '#A78BFA',
+    color: '#38BDF8',
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   timeRangeContainer: {
     flexDirection: 'row',
@@ -562,14 +563,14 @@ const styles = StyleSheet.create({
   timeBoxLabel: {
     color: '#9CA3AF',
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '600',
     letterSpacing: 0.5,
     marginBottom: 4,
   },
   timeBoxValue: {
     color: '#FFFFFF',
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 8,
   },
   compactTimeBoxValue: {
@@ -584,9 +585,10 @@ const styles = StyleSheet.create({
   },
   adjustBtn: {
     backgroundColor: 'rgba(255,255,255,0.08)',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     minWidth: 38,
     alignItems: 'center',
   },
@@ -610,7 +612,8 @@ const styles = StyleSheet.create({
     gap: 6,
     backgroundColor: 'rgba(229,9,20,0.12)',
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     borderColor: 'rgba(229,9,20,0.25)',
     marginBottom: 14,
@@ -627,7 +630,7 @@ const styles = StyleSheet.create({
   presetHeading: {
     color: '#9CA3AF',
     fontSize: 11,
-    fontWeight: '800',
+    fontWeight: '600',
     letterSpacing: 0.5,
     marginBottom: 8,
   },
@@ -647,9 +650,10 @@ const styles = StyleSheet.create({
   },
   presetBtn: {
     backgroundColor: 'rgba(255,255,255,0.08)',
-    paddingHorizontal: 11,
+    paddingHorizontal: 13,
     paddingVertical: 7,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     borderColor: '#2D2D38',
   },
@@ -694,7 +698,7 @@ const styles = StyleSheet.create({
   downloadBtnText: {
     color: '#FFFFFF',
     fontSize: 15,
-    fontWeight: '800',
+    fontWeight: '600',
   },
   progressContainer: {
     paddingVertical: 8,
@@ -731,7 +735,7 @@ const styles = StyleSheet.create({
   },
   successTitle: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 6,
     textAlign: 'center',
   },
@@ -746,9 +750,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     backgroundColor: 'rgba(16,185,129,0.15)',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     borderColor: 'rgba(16,185,129,0.3)',
     marginBottom: 20,
@@ -762,17 +767,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(245,158,11,0.12)',
-    paddingHorizontal: 12,
+    backgroundColor: 'rgba(59,130,246,0.12)',
+    paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.3)',
+    borderColor: 'rgba(59,130,246,0.3)',
     marginBottom: 14,
     alignSelf: 'center',
   },
   noticeText: {
-    color: '#F59E0B',
+    color: '#38BDF8',
     fontSize: 11,
     fontWeight: '600',
     maxWidth: 380,
@@ -790,7 +796,8 @@ const styles = StyleSheet.create({
   },
   actionBtn: {
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     alignItems: 'center',
   },
   actionBtnText: {

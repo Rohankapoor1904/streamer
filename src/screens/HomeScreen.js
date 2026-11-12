@@ -179,7 +179,12 @@ export default function HomeScreen() {
 
   const handlePlay = useCallback((item) => {
     if (item.fileUri) {
-      navigation.navigate('Player', { url: item.fileUri, title: item.filename });
+      navigation.navigate('Player', {
+        url: item.fileUri,
+        title: item.filename,
+        mediaTitle: item.filename,
+        isLocalFile: true,
+      });
     } else {
       Alert.alert('File Missing', 'Could not locate the downloaded file.');
     }
@@ -255,7 +260,7 @@ export default function HomeScreen() {
               {item.filename}
             </Text>
             {item.status === 'Error' && Boolean(item.failureReason) && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, backgroundColor: 'rgba(239, 68, 68, 0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, backgroundColor: 'rgba(239, 68, 68, 0.12)', paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous' }}>
                 <Ionicons name="alert-circle" size={11} color={theme.colors.error} />
                 <Text style={{ fontSize: 10, color: theme.colors.error, flex: 1 }} numberOfLines={1}>
                   {item.failureReason}
@@ -488,7 +493,7 @@ export default function HomeScreen() {
                 end={{ x: 1, y: 0 }}
                 style={styles.playBtn}
               >
-                <Ionicons name="play" size={14} color="#fff" />
+                <Ionicons name="play" size={14} color="#0B0D14" />
                 <Text style={styles.playBtnText}>Play</Text>
               </LinearGradient>
             </TouchableOpacity>
@@ -752,32 +757,35 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   headerTitleWrap: { flex: 1 },
-  heroTitle: { fontFamily: 'Inter-ExtraBold', fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  heroTitle: { fontFamily: 'Inter-Bold', fontSize: 28, fontWeight: '700', letterSpacing: -0.5 },
   subtitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 },
   heroSubtitle: { fontSize: 13, fontWeight: '500' },
   speedHeaderBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
   },
   speedHeaderBadgeText: { fontSize: 11, fontWeight: '700' },
   clearBtn: {
-    borderRadius: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     overflow: 'hidden',
   },
   clearBtnGradient: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 7,
     borderWidth: 1,
     borderColor: 'rgba(239, 68, 68, 0.35)',
-    borderRadius: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   clearBtnText: { fontSize: 12, fontWeight: '700' },
   segmentWrap: { marginHorizontal: 16, marginVertical: 12 },
@@ -786,6 +794,7 @@ const styles = StyleSheet.create({
   composer: {
     borderWidth: 1,
     borderRadius: 20,
+    borderCurve: 'continuous',
     marginBottom: 16,
     overflow: 'hidden',
     elevation: 4,
@@ -809,6 +818,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderRadius: 14,
+    borderCurve: 'continuous',
     paddingHorizontal: 12,
     height: 48,
   },
@@ -818,7 +828,8 @@ const styles = StyleSheet.create({
   ghostBtn: {
     flex: 1,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
@@ -828,7 +839,8 @@ const styles = StyleSheet.create({
   ghostBtnText: { fontSize: 13, fontWeight: '600' },
   primaryBtn: {
     flex: 1.35,
-    borderRadius: 12,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     overflow: 'hidden',
   },
   primaryBtnGradient: {
@@ -838,12 +850,13 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 10,
   },
-  primaryBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
 
   // Download Cards
   card: {
     borderWidth: 1,
-    borderRadius: 20,
+    borderRadius: 18,
+    borderCurve: 'continuous',
     padding: 16,
     marginBottom: 14,
     ...Platform.select({
@@ -863,6 +876,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 14,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -873,18 +887,20 @@ const styles = StyleSheet.create({
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
     gap: 4,
   },
-  statusText: { fontSize: 11, fontWeight: '700' },
+  statusText: { fontSize: 11, fontWeight: '600' },
   sourceBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     gap: 3,
   },
@@ -892,7 +908,7 @@ const styles = StyleSheet.create({
   quickHeaderBtn: {
     width: 32,
     height: 32,
-    borderRadius: 10,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -920,12 +936,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
-  telemetryText: { fontSize: 11, fontWeight: '700' },
-  percentText: { fontSize: 15, fontWeight: '800', letterSpacing: -0.3, marginLeft: 8 },
+  telemetryText: { fontSize: 11, fontWeight: '600' },
+  percentText: { fontSize: 14, fontWeight: '600', letterSpacing: -0.2, marginLeft: 8 },
 
   // Action Buttons
   actionRow: {
@@ -939,24 +956,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 7,
-    borderRadius: 10,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   actionBtnText: { fontSize: 12, fontWeight: '700' },
-  playBtnWrap: { borderRadius: 10, overflow: 'hidden' },
+  playBtnWrap: { borderRadius: 999, borderCurve: 'continuous', overflow: 'hidden' },
   playBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 8,
   },
-  playBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  playBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
   iconActionBtn: {
     width: 34,
     height: 34,
-    borderRadius: 10,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -964,21 +982,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingVertical: 3.5,
     borderRadius: 999,
+    borderCurve: 'continuous',
     borderWidth: 1,
     gap: 4,
   },
-  doneChipText: { fontSize: 11, fontWeight: '700' },
+  doneChipText: { fontSize: 11, fontWeight: '600' },
   metaInline: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
   clipBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
     backgroundColor: 'rgba(229, 9, 20, 0.12)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     marginRight: 4,
   },
   clipBadgeText: { fontSize: 10, color: '#E50914', fontWeight: '700' },

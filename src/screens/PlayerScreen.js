@@ -143,27 +143,31 @@ const DEFAULT_VLC_USER_AGENT =
 // exhausting TV RAM. Default clock-jitter (5000ms) is preserved.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
-    '--network-caching=6000',
-    '--live-caching=5000',
-    '--file-caching=3000',
+    '--network-caching=3000',
+    '--live-caching=3000',
+    '--file-caching=2000',
     '--http-reconnect',
+    '--drop-late-frames',
+    '--skip-frames',
 ];
 
-// Mobile: High-speed connections (e.g. 200 Mbps) can easily pre-buffer a deep
-// cushion. Using 12000ms network caching prevents starvation during high-bitrate
-// scene spikes. Default clock-jitter (5000ms) avoids audio/video desync freezes.
+// Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
+// 3000ms network caching ensures smooth jitter-free streaming without causing buffer underruns,
+// while drop-late-frames and skip-frames maintain audio/video sync on high-bitrate scene spikes.
 const MOBILE_VLC_OPTIONS = [
-    '--codec=mediacodec_ndk,mediacodec_jni,all',
-    '--network-caching=12000',
-    '--live-caching=8000',
-    '--file-caching=5000',
+    '--codec=mediacodec_jni,mediacodec_ndk,all',
+    '--network-caching=3000',
+    '--live-caching=3000',
+    '--file-caching=2000',
     '--http-reconnect',
+    '--drop-late-frames',
+    '--skip-frames',
 ];
 
 // react-native-vlc-media-player has no `headers` passthrough, so per-stream HTTP
 // headers must be injected as libVLC init options. Scraper providers commonly
 // gate their CDNs on Referer/User-Agent and return 403 without them.
-const buildVlcInitOptions = (headers) => {
+const buildVlcInitOptions = (headers, isNetwork = true) => {
     const h = headers && typeof headers === 'object' ? headers : {};
     const pick = (...names) => {
         for (const name of names) {
@@ -175,18 +179,65 @@ const buildVlcInitOptions = (headers) => {
 
     const referer = pick('referer', 'referrer');
     const userAgent = pick('user-agent', 'useragent') || DEFAULT_VLC_USER_AGENT;
+    const cookie = pick('cookie');
 
     const options = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
-    if (referer) {
-        options.push('--http-referrer=' + referer);
+    if (isNetwork) {
+        if (referer) {
+            options.push('--http-referrer=' + referer);
+        }
+        options.push('--http-user-agent=' + userAgent);
+        if (cookie) {
+            options.push('--http-cookies=' + cookie);
+            options.push('--http-forward-cookies');
+        }
     }
-    options.push('--http-user-agent=' + userAgent);
 
     // The VLC library has an off-by-one bug (it loops size-1 times) so the real
     // last option is always dropped. This sacrificial entry keeps every option
     // above effective without patching the library source.
     options.push('--verbose=-1');
     return options;
+};
+
+// --- Duration & String Helpers --------------------------------------------------
+const parseDurationSeconds = (val) => {
+    if (!val) return 0;
+    if (typeof val === 'number') {
+        if (val > 100000) return Math.round(val / 1000); // ms -> s
+        if (val >= 10 && val <= 360) return Math.round(val * 60); // minutes -> s
+        return Math.round(val);
+    }
+    const str = String(val).trim();
+    // Match "1h 45m", "1 hr 45 min", "2h", "1h30m", "45m"
+    const matchHAndM = str.match(/^(?:(\d+)\s*(?:h|hr|hrs|hours?))?\s*(?:(\d+)\s*(?:m|min|mins|minutes?))?$/i);
+    if (matchHAndM && (matchHAndM[1] || matchHAndM[2])) {
+        const hours = matchHAndM[1] ? Number(matchHAndM[1]) : 0;
+        const mins = matchHAndM[2] ? Number(matchHAndM[2]) : 0;
+        const total = (hours * 3600) + (mins * 60);
+        if (total > 0) return total;
+    }
+    // Match "HH:MM:SS" or "MM:SS"
+    if (str.includes(':')) {
+        const parts = str.split(':').map(Number);
+        if (parts.every(p => !isNaN(p))) {
+            if (parts.length === 3) return (parts[0] * 3600) + (parts[1] * 60) + parts[2];
+            if (parts.length === 2) return (parts[0] * 60) + parts[1];
+        }
+    }
+    const matchMin = str.match(/^(\d+)\s*(?:min|mins|m)?$/i);
+    if (matchMin) {
+        const num = Number(matchMin[1]);
+        if (num >= 10 && num <= 360) return num * 60;
+        return num;
+    }
+    const num = Number(str);
+    if (!isNaN(num) && num > 0) {
+        if (num > 100000) return Math.round(num / 1000);
+        if (num >= 10 && num <= 360) return Math.round(num * 60);
+        return Math.round(num);
+    }
+    return 0;
 };
 
 // --- Helpers -------------------------------------------------------------------
@@ -560,7 +611,7 @@ const BottomMenuRow = React.memo(({
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
     onCycleContentFit, _onExternalPlay, _onTrimOpen,
     audioLabel, activeQualityLabel, activeVideoHeight = 0,
-    accentColor = '#8B5CF6',
+    accentColor = '#3B82F6',
     sleepTimerMinutes = null,
     _sleepRemainingSec = null,
     _onSleepOpen,
@@ -838,7 +889,7 @@ const PlayerEpisodeItem = React.memo(({
                 ) : null}
             </View>
             {isActive && (
-                <Ionicons name="play-circle" size={22} color="#A78BFA" />
+                <Ionicons name="play-circle" size={22} color={playerTheme?.colors?.primary || '#3B82F6'} />
             )}
         </TouchableOpacity>
     );
@@ -853,7 +904,7 @@ export default function PlayerScreen() {
     // Accent-aware player skin: the loading intro, spinners and highlights
     // follow the accent chosen in Settings instead of a hardcoded violet.
     const { theme: playerTheme } = useTheme();
-    const accentColor = playerTheme?.colors?.primary || '#8B5CF6';
+    const accentColor = playerTheme?.colors?.primary || '#3B82F6';
     const rawUrl = route.params?.url || '';
     const url = rawUrl && typeof rawUrl === 'string' && rawUrl.includes(':8888') ? rawUrl.replace(':8888', ':3045') : rawUrl;
     const {
@@ -1243,6 +1294,54 @@ export default function PlayerScreen() {
     const [, setSavedDuration] = useState(0);
     const savedPositionRef = useRef(startTime && Number(startTime) > 0 ? Number(startTime) : 0);
     const savedDurationRef = useRef(0);
+    const vlcDurationRef = useRef(0);
+
+    // Resolves accurate duration across VLC native reports, React state, continue watching,
+    // and route metadata (vital for progressive / download-only streams whose VLC duration
+    // header may be delayed or omitted by servers).
+    const getEffectiveDuration = useCallback(() => {
+        const currentEp = currentEpIndex >= 0 && sortedEpisodes[currentEpIndex] ? sortedEpisodes[currentEpIndex] : null;
+        const rawEpDur = currentEp?.runtime || currentEp?.duration;
+        const metaDur = parseDurationSeconds(
+            rawEpDur ||
+            route.params?.meta?.runtime ||
+            route.params?.meta?.duration ||
+            route.params?.duration ||
+            route.params?.stream?.duration
+        );
+
+        // If VLC duration is known and is valid (>= 300s, or metaDur is unavailable), trust VLC's exact stream length
+        if (vlcDurationRef.current >= 300 || (metaDur <= 0 && vlcDurationRef.current > 0)) {
+            return vlcDurationRef.current;
+        }
+        // If metadata runtime is available (e.g. 45 min episode), prioritize it over an incomplete/partial VLC duration (< 300s)
+        if (metaDur > 0) {
+            return metaDur;
+        }
+        if (vlcDurationRef.current > 0) return vlcDurationRef.current;
+        if (duration > 0) return duration;
+        if (savedDurationRef.current > 0) return savedDurationRef.current;
+        return 0;
+    }, [duration, route.params, currentEpIndex, sortedEpisodes]);
+
+    // Seed duration from metadata / runtime for download-only or progressive streams
+    // so seeking, remaining time, and scrubber display are available immediately.
+    useEffect(() => {
+        const currentEp = currentEpIndex >= 0 && sortedEpisodes[currentEpIndex] ? sortedEpisodes[currentEpIndex] : null;
+        const rawEpDur = currentEp?.runtime || currentEp?.duration;
+        const fallbackDur = parseDurationSeconds(
+            rawEpDur ||
+            route.params?.meta?.runtime ||
+            route.params?.meta?.duration ||
+            route.params?.duration ||
+            route.params?.stream?.duration
+        );
+        if (fallbackDur > 0 && vlcDurationRef.current <= 0) {
+            vlcDurationRef.current = fallbackDur;
+            setDuration(fallbackDur);
+        }
+    }, [route.params, currentEpIndex, sortedEpisodes]);
+
     const initialSeekDoneRef = useRef(false);
     const backgroundGraceTimerRef = useRef(null);
     const wasPlayingBeforeBackgroundRef = useRef(true);
@@ -1272,11 +1371,12 @@ export default function PlayerScreen() {
     // below reads them during render, so declaring them later would be a TDZ crash.
     const AUTO_NEXT_SECONDS = 8;
     const [autoNextCountdown, setAutoNextCountdown] = useState(null);
+    const effectiveDuration = getEffectiveDuration();
     const showNextEpOverlay = Boolean(
         nextEpisodeObj &&
-        duration > 120 &&
-        currentTime > 0 &&
-        (((duration > 0 ? duration - currentTime : 0) <= 75 && (currentTime / duration >= 0.88)) || (currentTime / duration >= 0.95)) &&
+        effectiveDuration >= 300 &&
+        currentTime >= 240 &&
+        (((effectiveDuration - currentTime) <= 75 && (currentTime / effectiveDuration >= 0.88)) || (currentTime / effectiveDuration >= 0.95)) &&
         !isLocked
     );
     const [dismissedNextEpKey, setDismissedNextEpKey] = useState(null);
@@ -1565,7 +1665,7 @@ export default function PlayerScreen() {
     const isMountedRef = useRef(true);   // FIX[1]: guard setState after unmount
     const appStateRef = useRef(AppState.currentState);
     const lastSavedRef = useRef(0);
-    const vlcDurationRef = useRef(0);
+
     // Tracks live playback position synchronously so seekBy() always compounds
     // correctly even when React state hasn't re-rendered yet (stale closure fix).
     const seekPositionRef = useRef(0);
@@ -1858,11 +1958,14 @@ export default function PlayerScreen() {
                 }
             }
 
+            const isLocalTarget = Boolean(safeUrl && (safeUrl.startsWith('file://') || safeUrl.startsWith('/') || safeUrl.startsWith('content://')));
             const errMessage = actualGatewayOffline
                 ? 'The local torrent gateway is not running.\n\nTorrent streams are played through the built-in gateway. If it is not starting, try force-quitting and reopening the app.'
                 : isGatewayUrl
                     ? 'VLC could not play this torrent stream. The torrent may have no seeders or the connection timed out. Try retrying or opening in an external player.'
-                    : 'VLC could not play this stream. Try opening in an external player.';
+                    : isLocalTarget
+                        ? 'Could not play downloaded file. The file may be incomplete, moved, or missing.'
+                        : 'VLC could not play this stream. Try opening in an external player.';
 
             if (!isMountedRef.current) return;
             setIsGatewayError(actualGatewayOffline);
@@ -1945,7 +2048,7 @@ export default function PlayerScreen() {
                         initialSeekDoneRef.current = false;
                         console.log(`[PlayerScreen] Loaded saved progress for ${routeId}: ${pos}s / ${dur}s`);
 
-                        // Only seek IMMEDIATELY when VLC has already reported a
+                        // Only seek IMMEDIATELY when VLC has ALREADY reported a
                         // duration (media loaded). Seeking via the seek prop
                         // before the media is open is silently dropped by the
                         // native player — and initialSeekDoneRef=true then blocks
@@ -1991,11 +2094,13 @@ export default function PlayerScreen() {
         return () => {
             isCancelled = true;
         };
-    }, [routeId, currentSeason, currentEpisode, safeUrl, title, mediaTitle]);
+    }, [routeId, currentSeason, currentEpisode, safeUrl, title, mediaTitle, getEffectiveDuration]);
 
     const saveCurrentProgress = useCallback((pos, dur, silent = false) => {
-        if (!routeId || !safeUrl || pos <= 5 || (dur > 0 && pos >= dur * 0.95)) return;
-        void ContinueWatching.saveContinuePosition({
+        if (!routeId || !safeUrl) return Promise.resolve();
+        // Lower threshold from 5s to 2s so quick saves / pauses are never lost on exit
+        if (pos <= 2 || (dur > 0 && pos >= dur * 0.95)) return Promise.resolve();
+        return ContinueWatching.saveContinuePosition({
             id: routeId,
             url: safeUrl,
             title: mediaTitle || cleanTitle(title) || title || 'Video',
@@ -2095,10 +2200,10 @@ export default function PlayerScreen() {
                 setIsPlaying(false);
 
                 // Save exact position immediately when app backgrounds / screen locks
-                const pos = seekPositionRef.current;
-                const dur = vlcDurationRef.current;
-                if (routeId && safeUrl && pos > 5 && (dur <= 0 || pos < dur - 8)) {
-                    saveCurrentProgress(pos, dur);
+                const pos = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : savedPositionRef.current);
+                const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+                if (routeId && safeUrl && pos > 2 && (dur <= 0 || pos < dur * 0.95)) {
+                    void saveCurrentProgress(pos, dur);
                 }
 
                 // Pause torrent piece downloads to guarantee ZERO background internet data & ZERO disk storage usage
@@ -2189,13 +2294,26 @@ export default function PlayerScreen() {
             // Safety-net save on unmount: catches hardware-back / swipe-dismiss
             // cases where handleClose was never called. Uses refs so there is
             // no stale-closure issue with currentTime / duration.
-            const pos = seekPositionRef.current;
-            const dur = vlcDurationRef.current;
-            if (routeId && safeUrl && pos > 5 && (dur <= 0 || pos < dur - 8)) {
-                saveCurrentProgress(pos, dur);
+            const pos = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : savedPositionRef.current);
+            const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+            if (routeId && safeUrl && pos > 2 && (dur <= 0 || pos < dur * 0.95)) {
+                void saveCurrentProgress(pos, dur);
             }
         };
     }, [safeUrl, routeId, currentSeason, currentEpisode, isSeries, mediaTitle, title, poster, finalBackground]);
+
+    // Intercept screen removal (back navigation, gesture swipe dismiss) to flush continue-watching progress
+    useEffect(() => {
+        if (!navigation) return undefined;
+        const unsubscribe = navigation.addListener('beforeRemove', () => {
+            const pos = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : savedPositionRef.current);
+            const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+            if (routeId && safeUrl && pos > 2 && (dur <= 0 || pos < dur * 0.95)) {
+                void saveCurrentProgress(pos, dur);
+            }
+        });
+        return unsubscribe;
+    }, [navigation, routeId, safeUrl, currentTime, duration, saveCurrentProgress]);
 
     // Inactivity gateway cleanup (10 minutes when paused)
     useEffect(() => {
@@ -2745,8 +2863,22 @@ export default function PlayerScreen() {
         }
         const durMs = meta?.duration || 0;
         const dur = durMs / 1000; // VLC always reports duration in milliseconds
-        setDuration(dur);
-        vlcDurationRef.current = dur;
+        const currentEp = currentEpIndex >= 0 && sortedEpisodes[currentEpIndex] ? sortedEpisodes[currentEpIndex] : null;
+        const rawEpDur = currentEp?.runtime || currentEp?.duration;
+        const metaDur = parseDurationSeconds(
+            rawEpDur ||
+            route.params?.meta?.runtime ||
+            route.params?.meta?.duration ||
+            route.params?.duration ||
+            route.params?.stream?.duration
+        );
+        if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
+            setDuration(dur);
+            vlcDurationRef.current = dur;
+        } else if (metaDur > 0 && vlcDurationRef.current <= 0) {
+            setDuration(metaDur);
+            vlcDurationRef.current = metaDur;
+        }
         const h = meta?.videoHeight || meta?.videoSize?.height || 0;
         const w = meta?.videoWidth || meta?.videoSize?.width || 0;
         if (h > 0 || w > 0) {
@@ -2781,10 +2913,11 @@ export default function PlayerScreen() {
             ? effectiveStartTime
             : (savedPositionRef.current || savedPosition || 0);
 
-        if (!initialSeekDoneRef.current && targetPos > 2 && dur > 0) {
-            if (dur <= 0 || targetPos < dur - 15) {
+        const effectiveDur = dur > 0 ? dur : getEffectiveDuration();
+        if (!initialSeekDoneRef.current && targetPos > 2 && effectiveDur > 0) {
+            if (effectiveDur <= 0 || targetPos < effectiveDur - 15) {
                 initialSeekDoneRef.current = true;
-                setVlcSeek(clamp(targetPos / dur, 0, 1));
+                setVlcSeek(clamp(targetPos / effectiveDur, 0, 1));
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcLoad: Seeked to saved progress ${targetPos}s`);
@@ -2829,7 +2962,7 @@ export default function PlayerScreen() {
                 return -1;
             });
         }
-    }, [startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay, settings]);
+    }, [startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay, settings, getEffectiveDuration, currentEpIndex, sortedEpisodes]);
 
 
     const onVlcProgress = useCallback((data) => {
@@ -2861,14 +2994,15 @@ export default function PlayerScreen() {
             }
         }
 
-        if (!initialSeekDoneRef.current && dur > 0) {
+        const effectiveDur = dur > 0 ? dur : getEffectiveDuration();
+        if (!initialSeekDoneRef.current && effectiveDur > 0) {
             const effectiveStartTime = route.params?.startTime !== undefined ? Number(route.params.startTime) : Number(startTime);
             const targetPos = Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
                 ? effectiveStartTime
                 : (savedPositionRef.current || savedPosition || 0);
-            if (targetPos > 10 && (dur <= 0 || targetPos < dur - 15)) {
+            if (targetPos > 10 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 initialSeekDoneRef.current = true;
-                const ratio = clamp(targetPos / dur, 0, 1);
+                const ratio = clamp(targetPos / effectiveDur, 0, 1);
                 setVlcSeek(ratio);
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
@@ -2921,8 +3055,19 @@ export default function PlayerScreen() {
         // This must happen every tick regardless of the throttle below.
         lastProgressTimeRef.current = ct;
         seekPositionRef.current = ct;
-        if (dur > 0) {
+        const currentEp = currentEpIndex >= 0 && sortedEpisodes[currentEpIndex] ? sortedEpisodes[currentEpIndex] : null;
+        const rawEpDur = currentEp?.runtime || currentEp?.duration;
+        const metaDur = parseDurationSeconds(
+            rawEpDur ||
+            route.params?.meta?.runtime ||
+            route.params?.meta?.duration ||
+            route.params?.duration ||
+            route.params?.stream?.duration
+        );
+        if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
             vlcDurationRef.current = dur;
+        } else if (metaDur > 0 && vlcDurationRef.current <= 0) {
+            vlcDurationRef.current = metaDur;
         }
 
         // FIX[8]: if a previous error card was shown but the stream self-recovered
@@ -2954,7 +3099,11 @@ export default function PlayerScreen() {
             if (shouldUpdate) {
                 lastProgressUpdateMsRef.current = nowMs;
                 setCurrentTime(ct);
-                if (dur > 0) { setDuration(dur); }
+                if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
+                    setDuration(dur);
+                } else if (metaDur > 0 && duration <= 0) {
+                    setDuration(metaDur);
+                }
             }
         }
 
@@ -2967,7 +3116,7 @@ export default function PlayerScreen() {
                 saveCurrentProgress(ct, dur, true);
             }, 0);
         }
-    }, [routeId, safeUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay, hasLandedAtResumeTarget]);
+    }, [routeId, safeUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, savedPosition, cancelErrorDebounce, dismissInitialOverlay, hasLandedAtResumeTarget, getEffectiveDuration, currentEpIndex, sortedEpisodes, duration]);
 
     const onVlcBuffer = useCallback((data) => {
         // VLC sends { bufferRate: float(0-100) } — NOT an isBuffering bool.
@@ -3292,9 +3441,10 @@ export default function PlayerScreen() {
             return;
         }
 
+        const isLocalTarget = Boolean(safeUrl && (safeUrl.startsWith('file://') || safeUrl.startsWith('/') || safeUrl.startsWith('content://')));
         // If the stream never started playing (e.g. expired direct link from Continue Watching),
         // automatically attempt to refresh the stream link from provider/addons!
-        if (!hasStartedPlayback && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
+        if (!isLocalTarget && !hasStartedPlayback && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
             cancelErrorDebounce();
             console.log('[PlayerScreen] Initial stream failed/expired, attempting automatic stream refresh');
             refreshCurrentStream().then((refreshed) => {
@@ -3328,7 +3478,8 @@ export default function PlayerScreen() {
         } catch (_) {}
 
         // If provider/addon is available, attempt to refresh stream link fresh on retry
-        if (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0) {
+        const isLocalTargetRetry = Boolean(safeUrl && (safeUrl.startsWith('file://') || safeUrl.startsWith('/') || safeUrl.startsWith('content://')));
+        if (!isLocalTargetRetry && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
             refreshCurrentStream().then((refreshed) => {
                 if (refreshed) return;
                 resetInitialLoadState();
@@ -3513,11 +3664,17 @@ export default function PlayerScreen() {
 
     const seekBy = useCallback((deltaSec, showControls = false) => {
         const base = seekPositionRef.current;
-        const dur = vlcDurationRef.current;
-        // Only clamp to duration when it is known; otherwise allow uncapped seeking.
-        const target = dur > 0
-            ? clamp(base + deltaSec, 0, Math.max(0, dur - 0.25))
-            : Math.max(0, base + deltaSec);
+        const dur = getEffectiveDuration();
+        // Critical guard for download-only / progressive streams:
+        // react-native-vlc-media-player requires a relative position ratio (0.0 - 1.0).
+        // If duration is unknown, calculating ratio yields 0, which would call vlc.seek(0)
+        // and reset playback to the beginning! If dur is unknown, do NOT dispatch seek(0).
+        if (dur <= 0) {
+            console.warn('[PlayerScreen] seekBy ignored: stream duration is unknown, preventing reset to 0');
+            return;
+        }
+
+        const target = clamp(base + deltaSec, 0, Math.max(0, dur - 0.25));
         seekPositionRef.current = target;
         isSeekingRef.current = true;
         seekTargetRef.current = target;
@@ -3528,7 +3685,7 @@ export default function PlayerScreen() {
         seekSeqRef.current += 1;
 
         // Directly dispatch native seek on the VLC view for instant reaction!
-        const ratio = dur > 0 ? clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1) : 0;
+        const ratio = clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
         if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
             try {
                 vlcPlayerRef.current.seek(ratio);
@@ -3541,7 +3698,7 @@ export default function PlayerScreen() {
         if (showControls) {
             setIsControlsVisible(true);
         }
-    }, []);
+    }, [getEffectiveDuration]);
 
     // Enhanced 10s seek button press triggers with tactile spring physics, dynamic burst accumulator, and haptics
     const triggerRewindBtnPress = useCallback(() => {
@@ -3721,7 +3878,7 @@ export default function PlayerScreen() {
     }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim]);
 
     const seekTo = useCallback((seconds) => {
-        const dur = vlcDurationRef.current;
+        const dur = getEffectiveDuration();
         if (dur <= 0) return;
         const target = clamp(seconds, 0, Math.max(0, dur - 0.25));
         seekPositionRef.current = target;
@@ -3734,15 +3891,16 @@ export default function PlayerScreen() {
         seekSeqRef.current += 1;
 
         // Directly dispatch native seek on the VLC view for instant reaction!
-        const ratio = dur > 0 ? clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1) : 0;
+        const ratio = clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
         if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
             try {
                 vlcPlayerRef.current.seek(ratio);
             } catch (_) {}
         }
+        setVlcSeek(ratio);
 
         setCurrentTime(target);
-    }, []);
+    }, [getEffectiveDuration]);
 
     const cycleContentFit = useCallback(() => {
         const next = (CONTENT_FIT_MODES.indexOf(contentFit) + 1) % CONTENT_FIT_MODES.length;
@@ -3751,6 +3909,20 @@ export default function PlayerScreen() {
         const label = CONTENT_FIT_LABELS[nextMode] || nextMode;
         showQuickToast(`Aspect: ${label}`, 'expand');
     }, [contentFit, showQuickToast]);
+
+    const handleToggleOrientation = useCallback(async () => {
+        try {
+            const current = await ScreenOrientation.getOrientationAsync();
+            const isLandscape = current === ScreenOrientation.Orientation.LANDSCAPE_LEFT || current === ScreenOrientation.Orientation.LANDSCAPE_RIGHT;
+            if (isLandscape) {
+                await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+                showQuickToast('Portrait', 'phone-portrait-outline');
+            } else {
+                await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+                showQuickToast('Landscape', 'phone-landscape-outline');
+            }
+        } catch (_) {}
+    }, [showQuickToast]);
 
     // Double-tap seek
     // When the user double presses, seek/forward/rewind 10s WITHOUT showing player buttons/controls.
@@ -3882,7 +4054,7 @@ export default function PlayerScreen() {
             try {
                 if (exitDuration > 0 && exitPosition >= exitDuration * 0.95) {
                     await ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
-                } else if (exitPosition > 5) {
+                } else if (exitPosition > 2) {
                     saveCurrentProgress(exitPosition, exitDuration);
                 }
             } catch (_) { }
@@ -4026,7 +4198,7 @@ export default function PlayerScreen() {
 
             if (activeControlRef.current === 'seek') {
                 isDraggingRef.current = true;
-                const dur = vlcDurationRef.current > 0 ? vlcDurationRef.current : (savedDurationRef.current || 0);
+                const dur = getEffectiveDuration();
                 const scale = dur > 3600 ? 0.35 : 0.25;
                 const deltaSec = g.dx * scale;
                 scrubDeltaRef.current = deltaSec;
@@ -4129,7 +4301,7 @@ export default function PlayerScreen() {
             isDraggingRef.current = false;
             activeControlRef.current = null;
         },
-    }), [clearIndicatorLater, showIndicator, onEpisodesOpenCb, seekBy]);
+    }), [clearIndicatorLater, showIndicator, onEpisodesOpenCb, seekBy, getEffectiveDuration]);
 
     // --- Timeline touch handlers (raw responder, no PanResponder) ---------------
     // Using the raw responder system (not PanResponder) avoids the nested-
@@ -4161,9 +4333,10 @@ export default function PlayerScreen() {
         // never auto-advance while they're dragging the timeline.
         autoNextCancelRef.current?.();
 
-        if (vlcDurationRef.current > 0 && progressWidthRef.current > 0) {
+        const dur = getEffectiveDuration();
+        if (dur > 0 && progressWidthRef.current > 0) {
             const ratio = startX / progressWidthRef.current;
-            const targetSec = vlcDurationRef.current * ratio;
+            const targetSec = dur * ratio;
 
             // Immediately enter drag mode: blocks onVlcProgress from overwriting
             // currentTime and shows the drag preview tooltip.
@@ -4179,16 +4352,17 @@ export default function PlayerScreen() {
             seekPositionRef.current = targetSec;
             setCurrentTime(targetSec);
         }
-    }, [isPlaying]);
+    }, [isPlaying, getEffectiveDuration]);
 
     const lastTimelineMoveMsRef = useRef(0);
     const onTimelineResponderMove = useCallback((evt) => {
         // Compute current bar position from pageX delta
         const dx = evt.nativeEvent.pageX - touchStartPageXRef.current;
         const x = clamp(touchStartBarXRef.current + dx, 0, progressWidthRef.current);
-        if (vlcDurationRef.current > 0 && progressWidthRef.current > 0) {
+        const dur = getEffectiveDuration();
+        if (dur > 0 && progressWidthRef.current > 0) {
             const ratio = x / progressWidthRef.current;
-            const targetSec = vlcDurationRef.current * ratio;
+            const targetSec = dur * ratio;
             seekPositionRef.current = targetSec;
             dragPreviewPositionRef.current = targetSec;
 
@@ -4202,13 +4376,13 @@ export default function PlayerScreen() {
                 setDragPreviewTime(targetSec);
             }
         }
-    }, []);
+    }, [getEffectiveDuration]);
 
     const onTimelineResponderRelease = useCallback((evt) => {
         const dx = evt.nativeEvent.pageX - touchStartPageXRef.current;
         const x = clamp(touchStartBarXRef.current + dx, 0, progressWidthRef.current);
         const w = progressWidthRef.current;
-        const dur = vlcDurationRef.current;
+        const dur = getEffectiveDuration();
 
         // Exit drag mode FIRST so the next onVlcProgress tick cannot snap
         // the scrubber back before seekTo's optimistic setCurrentTime takes effect.
@@ -4232,7 +4406,7 @@ export default function PlayerScreen() {
             isSeekingRef.current = false;
         }
         setIsControlsVisible(true);
-    }, [seekTo]);
+    }, [seekTo, getEffectiveDuration]);
 
 
     const currentAudioLabel = availableAudioTracks.length > 0
@@ -4540,7 +4714,7 @@ export default function PlayerScreen() {
             try {
                 if (exitDuration > 0 && exitPosition >= exitDuration * 0.90) {
                     await ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
-                } else if (exitPosition > 5) {
+                } else if (exitPosition > 2) {
                     saveCurrentProgress(exitPosition, exitDuration);
                 }
             } catch (_) {}
@@ -4875,9 +5049,10 @@ export default function PlayerScreen() {
 
     useEffect(() => {
         if (!isSeries || !nextEpisodeObj || hasPrefetchedNextEpRef.current || isResolvingNextEp) return;
-        if (duration <= 60 || currentTime <= 0) return;
+        const dur = getEffectiveDuration();
+        if (dur < 300 || currentTime <= 0) return;
 
-        const isNearEnd = (duration - currentTime <= 180 && currentTime / duration >= 0.70) || (currentTime / duration >= 0.85);
+        const isNearEnd = (dur - currentTime <= 180 && currentTime / dur >= 0.70) || (currentTime / dur >= 0.85);
         if (!isNearEnd) return;
 
         hasPrefetchedNextEpRef.current = true;
@@ -4919,7 +5094,7 @@ export default function PlayerScreen() {
                 ).catch(() => {});
             }
         }
-    }, [currentTime, duration, isSeries, nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, route.params, meta, id, addons]);
+    }, [currentTime, duration, isSeries, nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, route.params, meta, id, addons, getEffectiveDuration]);
 
     // ── Auto-next on episode end (Vega AutoNextOverlay parity) ─────────────
     // When an episode finishes, show a short countdown; the next episode
@@ -4979,6 +5154,23 @@ export default function PlayerScreen() {
             showQuickToast('Sleep timer: End of video reached', 'bed-outline');
             return;
         }
+
+        const dur = getEffectiveDuration();
+        const ct = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : lastProgressTimeRef.current);
+        // A video is truly finished only if duration is valid and playback is near the end (within 30s or past 90%)
+        const isLegitimateEnd = dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90);
+
+        if (!isLegitimateEnd) {
+            console.warn(`[PlayerScreen] onVlcEnd ignored: Stream stopped prematurely at ${ct}s of ${dur}s. Treating as stall/disconnect.`);
+            if (routeId && ct > 2) {
+                saveCurrentProgress(ct, dur);
+            }
+            if (hasReceivedProgressRef.current || progressTicksRef.current >= 4) {
+                startErrorDebounce();
+            }
+            return;
+        }
+
         setIsPlaying(false);
         setIsControlsVisible(true);
         try {
@@ -4989,7 +5181,7 @@ export default function PlayerScreen() {
         if (isSeries && nextEpisodeObj) {
             beginAutoNext();
         }
-    }, [isRepeat, sleepTimerMinutes, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast]);
+    }, [isRepeat, sleepTimerMinutes, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast, getEffectiveDuration, currentTime, saveCurrentProgress, startErrorDebounce]);
 
     // No URL guard
     if (!url) {
@@ -5038,7 +5230,8 @@ export default function PlayerScreen() {
 
     // Compose libVLC options for the active stream, injecting its Referer/User-Agent.
     const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
-    const vlcInitOptions = isNetworkStream ? buildVlcInitOptions(activeHeaders) : [];
+    const isLocalUri = Boolean(audioUrl && (audioUrl.startsWith('file://') || audioUrl.startsWith('content://')));
+    const vlcInitOptions = buildVlcInitOptions(activeHeaders, isNetworkStream);
 
     return (
         <View style={styles.container}>
@@ -5064,7 +5257,7 @@ export default function PlayerScreen() {
                         key={audioUrl + '::' + retryKey}
                         source={{
                             uri: audioUrl,
-                            isNetwork: isNetworkStream,
+                            isNetwork: isNetworkStream || isLocalUri,
                             initType: 2,
                             initOptions: vlcInitOptions,
                         }}
@@ -5311,7 +5504,7 @@ export default function PlayerScreen() {
                         pointerEvents="none"
                         style={[styles.boostToast, { opacity: boostToastAnim, transform: [{ scale: boostToastAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) }] }]}
                     >
-                        <Ionicons name="play-forward" size={18} color="#A78BFA" />
+                        <Ionicons name="play-forward" size={18} color={accentColor} />
                         <Text style={styles.boostToastText}>2× speed</Text>
                     </Animated.View>
                 )}
@@ -5359,9 +5552,9 @@ export default function PlayerScreen() {
                                             </View>
                                         )}
                                         {activeQualityLabel && activeQualityLabel !== 'Auto' && (
-                                            <View style={[styles.metaChip, { borderColor: `${accentColor}55`, backgroundColor: `${accentColor}20` }]}>
-                                                <Ionicons name="sparkles" size={10} color={accentColor} />
-                                                <Text style={[styles.metaChipText, { color: accentColor }]}>{activeQualityLabel}</Text>
+                                            <View style={[styles.metaChip, { borderColor: `${accentColor}55`, backgroundColor: `${accentColor}25` }]}>
+                                                <Ionicons name="film-outline" size={10} color={accentColor} />
+                                                <Text style={[styles.metaChipText, { color: accentColor, fontWeight: '700' }]}>{activeQualityLabel}</Text>
                                             </View>
                                         )}
                                         {selectedTextTrack !== -1 && (
@@ -5423,7 +5616,7 @@ export default function PlayerScreen() {
                                 {!Platform.isTV && (
                                     <TouchableOpacity
                                         style={styles.headerCircleBtn}
-                                        onPress={() => ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE)}
+                                        onPress={handleToggleOrientation}
                                         hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
                                         activeOpacity={0.7}
                                         accessibilityLabel="Orientation"
@@ -5975,7 +6168,7 @@ export default function PlayerScreen() {
                         style={[styles.resolvingNextEpBanner, { opacity: resolvingBannerAnim }]}
                         pointerEvents="none"
                     >
-                        <ActivityIndicator size="small" color="#A78BFA" style={{ marginRight: 10 }} />
+                        <ActivityIndicator size="small" color={accentColor} style={{ marginRight: 10 }} />
                         <Text style={styles.resolvingNextEpBannerText}>
                             Loading next episode…
                         </Text>
@@ -6003,7 +6196,7 @@ export default function PlayerScreen() {
                             {isGatewayError ? (
                                 // Gateway error - retry is the primary action, external player is useless here
                                 <TouchableOpacity
-                                    style={[styles.retryButton, { backgroundColor: '#A78BFA', marginTop: 12 }]}
+                                    style={[styles.retryButton, { backgroundColor: accentColor, marginTop: 12 }]}
                                     onPress={retryPlayback}
                                 >
                                     <Ionicons name="refresh-outline" size={16} color="#001019" />
@@ -6011,7 +6204,7 @@ export default function PlayerScreen() {
                                 </TouchableOpacity>
                             ) : (
                                 <TouchableOpacity
-                                    style={[styles.retryButton, { backgroundColor: '#A78BFA', marginTop: 12 }]}
+                                    style={[styles.retryButton, { backgroundColor: accentColor, marginTop: 12 }]}
                                     onPress={handleExternalPlay}
                                     disabled={isExternalLoading}
                                 >
@@ -6023,10 +6216,10 @@ export default function PlayerScreen() {
                             )}
                             {!isGatewayError && (
                                 <TouchableOpacity
-                                    style={[styles.retryButton, { backgroundColor: '#38BDF8', marginTop: 10 }]}
+                                    style={[styles.retryButton, { backgroundColor: accentColor, marginTop: 10 }]}
                                     onPress={handleNavigateToStreamList}
                                 >
-                                    <Ionicons name="list" size={16} color="#001019" />
+                                    <Ionicons name="list" size={16} color="#FFFFFF" />
                                     <Text style={styles.retryLabel}>Choose Another Stream</Text>
                                 </TouchableOpacity>
                             )}
@@ -6072,7 +6265,7 @@ export default function PlayerScreen() {
                                 onPress={unlockPlayer}
                                 activeOpacity={0.7}
                             >
-                                <Ionicons name="lock-closed" size={20} color="#A78BFA" />
+                                <Ionicons name="lock-closed" size={20} color={accentColor} />
                                 <Text style={styles.unlockBtnText}>Tap to unlock</Text>
                             </TouchableOpacity>
                         </Animated.View>
@@ -6122,8 +6315,8 @@ export default function PlayerScreen() {
                                     onPress={() => { setMoreMenuOpen(false); setQualityMenuOpen(true); }}
                                     activeOpacity={0.7}
                                 >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.15)' }]}>
-                                        <Ionicons name={qualityIconName} size={20} color="#38BDF8" />
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
+                                        <Ionicons name={qualityIconName} size={20} color={accentColor} />
                                     </View>
                                     <View style={{ flex: 1 }}>
                                         <Text style={styles.moreOptionLabel}>Quality</Text>
@@ -6174,8 +6367,8 @@ export default function PlayerScreen() {
                                         onPress={() => { setMoreMenuOpen(false); handlePlayFromBeginning(); }}
                                         activeOpacity={0.7}
                                     >
-                                        <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.15)' }]}>
-                                            <Ionicons name="refresh" size={20} color="#38BDF8" />
+                                        <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
+                                            <Ionicons name="refresh" size={20} color={accentColor} />
                                         </View>
                                         <View style={{ flex: 1 }}>
                                             <Text style={styles.moreOptionLabel}>Play from Beginning</Text>
@@ -6274,8 +6467,8 @@ export default function PlayerScreen() {
                                     onPress={() => { setMoreMenuOpen(false); handleTakeSnapshot(); }}
                                     activeOpacity={0.7}
                                 >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.15)' }]}>
-                                        <Ionicons name="camera-outline" size={20} color="#38bdf8" />
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
+                                        <Ionicons name="camera-outline" size={20} color={accentColor} />
                                     </View>
                                     <View style={{ flex: 1 }}>
                                         <Text style={styles.moreOptionLabel}>Frame Snapshot</Text>
@@ -6342,17 +6535,17 @@ export default function PlayerScreen() {
                                             onPress={() => handleSelectQualityOption(opt)}
                                         >
                                             <Ionicons
-                                                name={isActive ? 'sparkles' : 'stats-chart-outline'}
+                                                name={isActive ? 'checkmark-circle' : 'stats-chart-outline'}
                                                 size={20}
-                                                color={isActive ? '#A78BFA' : '#fff'}
+                                                color={isActive ? accentColor : '#fff'}
                                             />
                                             <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                                     <Text style={[styles.trackButtonText, { marginLeft: 0 }, isActive && styles.trackButtonTextActive]}>
                                                         {opt.label}
                                                     </Text>
-                                                    <View style={{ backgroundColor: isActive ? 'rgba(167,139,250,0.3)' : 'rgba(255,255,255,0.1)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                                        <Text style={{ color: isActive ? '#A78BFA' : '#fff', fontSize: 10, fontWeight: '800' }}>
+                                                    <View style={{ backgroundColor: isActive ? `${accentColor}25` : 'rgba(255,255,255,0.1)', paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous' }}>
+                                                        <Text style={{ color: isActive ? accentColor : '#fff', fontSize: 10, fontWeight: '600' }}>
                                                             {opt.quality}
                                                         </Text>
                                                     </View>
@@ -6364,7 +6557,7 @@ export default function PlayerScreen() {
                                                 )}
                                             </View>
                                             {isActive && (
-                                                <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                                <Ionicons name="checkmark-circle" size={20} color={accentColor} />
                                             )}
                                         </TouchableOpacity>
                                     );
@@ -6389,7 +6582,7 @@ export default function PlayerScreen() {
                                             <Ionicons
                                                 name={isActive ? 'play-circle' : 'server-outline'}
                                                 size={20}
-                                                color={isActive ? '#A78BFA' : '#fff'}
+                                                color={isActive ? accentColor : '#fff'}
                                             />
                                             <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -6397,8 +6590,8 @@ export default function PlayerScreen() {
                                                         {`${prov} • ${serverTitle}`}
                                                     </Text>
                                                     {q && (
-                                                        <View style={{ backgroundColor: 'rgba(167,139,250,0.2)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                                            <Text style={{ color: '#A78BFA', fontSize: 10, fontWeight: '800' }}>{q}</Text>
+                                                        <View style={{ backgroundColor: `${accentColor}25`, paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous' }}>
+                                                            <Text style={{ color: accentColor, fontSize: 10, fontWeight: '600' }}>{q}</Text>
                                                         </View>
                                                     )}
                                                     {Array.isArray(st.languages) && st.languages.length > 0 && (
@@ -6412,7 +6605,7 @@ export default function PlayerScreen() {
                                                 </Text>
                                             </View>
                                             {isActive && (
-                                                <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                                <Ionicons name="checkmark-circle" size={20} color={accentColor} />
                                             )}
                                         </TouchableOpacity>
                                     );
@@ -6474,13 +6667,13 @@ export default function PlayerScreen() {
                                         <Ionicons
                                             name={selectedVlcAudioTrack === -1 ? 'musical-notes' : 'volume-medium-outline'}
                                             size={20}
-                                            color={selectedVlcAudioTrack === -1 ? '#A78BFA' : '#fff'}
+                                            color={selectedVlcAudioTrack === -1 ? accentColor : '#fff'}
                                         />
                                         <Text style={[styles.trackButtonText, selectedVlcAudioTrack === -1 && styles.trackButtonTextActive]}>
                                             Default / Original Audio
                                         </Text>
                                         {selectedVlcAudioTrack === -1 && (
-                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                            <Ionicons name="checkmark-circle" size={20} color={accentColor} style={{ flex: 1, textAlign: 'right' }} />
                                         )}
                                     </TouchableOpacity>
                                     {availableAudioTracks.map((track) => {
@@ -6498,13 +6691,13 @@ export default function PlayerScreen() {
                                                 <Ionicons
                                                     name={isActive ? 'musical-notes' : 'volume-medium-outline'}
                                                     size={20}
-                                                    color={isActive ? '#A78BFA' : '#fff'}
+                                                    color={isActive ? accentColor : '#fff'}
                                                 />
                                                 <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]}>
                                                     {track.name || `Audio Track ${track.id}`}
                                                 </Text>
                                                 {isActive && (
-                                                    <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                                    <Ionicons name="checkmark-circle" size={20} color={accentColor} style={{ flex: 1, textAlign: 'right' }} />
                                                 )}
                                             </TouchableOpacity>
                                         );
@@ -6520,13 +6713,13 @@ export default function PlayerScreen() {
                                         <Ionicons
                                             name={idx === selectedAudioIndex ? 'musical-notes' : 'volume-medium-outline'}
                                             size={20}
-                                            color={idx === selectedAudioIndex ? '#A78BFA' : '#fff'}
+                                            color={idx === selectedAudioIndex ? accentColor : '#fff'}
                                         />
                                         <Text style={[styles.trackButtonText, idx === selectedAudioIndex && styles.trackButtonTextActive]}>
                                             {lang}
                                         </Text>
                                         {idx === selectedAudioIndex && (
-                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                            <Ionicons name="checkmark-circle" size={20} color={accentColor} style={{ flex: 1, textAlign: 'right' }} />
                                         )}
                                     </TouchableOpacity>
                                 ))
@@ -6558,7 +6751,7 @@ export default function PlayerScreen() {
                                         <Ionicons
                                             name={isActive ? 'play-circle' : 'document-outline'}
                                             size={20}
-                                            color={isActive ? '#A78BFA' : '#fff'}
+                                            color={isActive ? accentColor : '#fff'}
                                         />
                                         <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
                                             <Text style={[styles.trackButtonText, isActive && styles.trackButtonTextActive]} numberOfLines={2}>
@@ -6569,7 +6762,7 @@ export default function PlayerScreen() {
                                             </Text>
                                         </View>
                                         {isActive && (
-                                            <Ionicons name="checkmark-circle" size={20} color="#A78BFA" />
+                                            <Ionicons name="checkmark-circle" size={20} color={accentColor} />
                                         )}
                                     </TouchableOpacity>
                                 );
@@ -6596,7 +6789,7 @@ export default function PlayerScreen() {
                                 style={styles.externalSubBtn}
                                 onPress={pickExternalSubtitle}
                             >
-                                <Ionicons name="document-attach-outline" size={18} color="#A78BFA" />
+                                <Ionicons name="document-attach-outline" size={18} color={accentColor} />
                                 <Text style={styles.externalSubBtnText}>
                                     {externalSubtitleUri ? 'Replace file' : 'Load .srt / .vtt file'}
                                 </Text>
@@ -6622,13 +6815,13 @@ export default function PlayerScreen() {
                                 <Ionicons
                                     name={selectedTextTrack === -1 ? 'chatbubble' : 'chatbubble-outline'}
                                     size={20}
-                                    color={selectedTextTrack === -1 ? '#A78BFA' : '#fff'}
+                                    color={selectedTextTrack === -1 ? accentColor : '#fff'}
                                 />
                                 <Text style={[styles.trackButtonText, selectedTextTrack === -1 && styles.trackButtonTextActive]}>
                                     Disable Subtitles
                                 </Text>
                                 {selectedTextTrack === -1 && (
-                                    <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                    <Ionicons name="checkmark-circle" size={20} color={accentColor} style={{ flex: 1, textAlign: 'right' }} />
                                 )}
                             </TouchableOpacity>
 
@@ -6647,13 +6840,13 @@ export default function PlayerScreen() {
                                             <Ionicons
                                                 name={selectedTextTrack === trackId ? 'chatbox' : 'chatbox-outline'}
                                                 size={20}
-                                                color={selectedTextTrack === trackId ? '#A78BFA' : '#fff'}
+                                                color={selectedTextTrack === trackId ? accentColor : '#fff'}
                                             />
                                             <Text style={[styles.trackButtonText, selectedTextTrack === trackId && styles.trackButtonTextActive]}>
                                                 {track.name || `Subtitle Track ${trackId}`}
                                             </Text>
                                             {selectedTextTrack === trackId && (
-                                                <Ionicons name="checkmark-circle" size={20} color="#A78BFA" style={{ flex: 1, textAlign: 'right' }} />
+                                                <Ionicons name="checkmark-circle" size={20} color={accentColor} style={{ flex: 1, textAlign: 'right' }} />
                                             )}
                                         </TouchableOpacity>
                                     );
@@ -6694,10 +6887,10 @@ export default function PlayerScreen() {
                         >
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(255, 255, 255, 0.08)' }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                    <Ionicons name="list" size={20} color="#A78BFA" />
+                                    <Ionicons name="list" size={20} color={accentColor} />
                                     <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700' }}>Episodes</Text>
-                                    <View style={{ backgroundColor: 'rgba(167, 139, 250, 0.2)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
-                                        <Text style={{ color: '#A78BFA', fontSize: 11, fontWeight: '700' }}>
+                                    <View style={{ backgroundColor: `${accentColor}25`, paddingHorizontal: 10, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous' }}>
+                                        <Text style={{ color: accentColor, fontSize: 11, fontWeight: '600' }}>
                                             {sortedEpisodes.length}
                                         </Text>
                                     </View>
@@ -6709,7 +6902,7 @@ export default function PlayerScreen() {
                             <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
                                 {sortedEpisodes.length === 0 ? (
                                     <View style={{ padding: 32, alignItems: 'center', justifyContent: 'center' }}>
-                                        <ActivityIndicator size="small" color="#A78BFA" />
+                                        <ActivityIndicator size="small" color={accentColor} />
                                         <Text style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: 13, marginTop: 10 }}>
                                             Loading episodes...
                                         </Text>
@@ -6863,8 +7056,8 @@ const styles = StyleSheet.create({
     videoWrapCinema: { transform: [{ scaleX: 1.32 }, { scaleY: 0.88 }] },
     video: { width: '100%', height: '100%' },
     lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },
-    lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 12, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(167,139,250,0.4)' },
-    lockBadgeText: { color: '#A78BFA', fontSize: 13, fontWeight: '700' },
+    lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+    lockBadgeText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
     classicRippleContainer: {
         position: 'absolute',
         top: 0,
@@ -6931,7 +7124,7 @@ const styles = StyleSheet.create({
     classicSeekBurstText: {
         color: '#FFFFFF',
         fontSize: 12,
-        fontWeight: '800',
+        fontWeight: '700',
         fontVariant: ['tabular-nums'],
     },
     boostToast: {
@@ -6945,8 +7138,9 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         backgroundColor: 'rgba(12, 12, 18, 0.9)',
         borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.4)',
+        borderColor: 'rgba(255, 255, 255, 0.14)',
     },
     boostToastText: { color: '#fff', fontSize: 13, fontWeight: '700' },
     unlockHint: {
@@ -6963,8 +7157,9 @@ const styles = StyleSheet.create({
         paddingVertical: 12,
         backgroundColor: 'rgba(12, 12, 18, 0.9)',
         borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.4)',
+        borderColor: 'rgba(255, 255, 255, 0.14)',
     },
     unlockBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
     lockedScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: '#000' },
@@ -6975,7 +7170,7 @@ const styles = StyleSheet.create({
         width: 28,
         height: 28,
         borderRadius: 14,
-        backgroundColor: 'rgba(167, 139, 250, 0.6)',
+        backgroundColor: 'rgba(139, 92, 246, 0.85)',
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -6997,8 +7192,9 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 8,
         paddingVertical: 8,
-        paddingHorizontal: 12,
+        paddingHorizontal: 14,
         borderRadius: 999,
+        borderCurve: 'continuous',
         backgroundColor: 'rgba(10, 12, 20, 0.5)',
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.12)',
@@ -7018,11 +7214,12 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 5,
         paddingVertical: 5,
-        paddingHorizontal: 10,
+        paddingHorizontal: 12,
         borderRadius: 999,
+        borderCurve: 'continuous',
         backgroundColor: 'rgba(255, 255, 255, 0.08)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.12)',
+        borderColor: 'rgba(255, 255, 255, 0.14)',
     },
     clockPillText: {
         color: 'rgba(255, 255, 255, 0.85)',
@@ -7038,14 +7235,15 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 4,
-        paddingHorizontal: 8,
-        paddingVertical: 2.5,
+        paddingHorizontal: 10,
+        paddingVertical: 3.5,
         borderRadius: 999,
+        borderCurve: 'continuous',
         backgroundColor: 'rgba(255, 255, 255, 0.08)',
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.14)',
     },
-    metaChipText: { color: 'rgba(255, 255, 255, 0.85)', fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
+    metaChipText: { color: 'rgba(255, 255, 255, 0.85)', fontSize: 11, fontWeight: '600', letterSpacing: 0.2 },
     metaChipClean: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -7088,9 +7286,10 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        paddingHorizontal: 10,
+        paddingHorizontal: 12,
         paddingVertical: 5,
-        borderRadius: 8,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1.2,
         borderColor: 'rgba(255, 255, 255, 0.20)',
         shadowColor: '#000',
@@ -7102,13 +7301,13 @@ const styles = StyleSheet.create({
     floatingScrubTime: {
         color: '#FFFFFF',
         fontSize: 13,
-        fontWeight: '800',
+        fontWeight: '700',
         fontVariant: ['tabular-nums'],
         letterSpacing: 0.3,
     },
     floatingScrubDelta: {
         fontSize: 11,
-        fontWeight: '700',
+        fontWeight: '600',
         fontVariant: ['tabular-nums'],
     },
     floatingScrubCaret: {
@@ -7135,8 +7334,8 @@ const styles = StyleSheet.create({
     moreSectionTitle: {
         color: 'rgba(255, 255, 255, 0.45)',
         fontSize: 11,
-        fontWeight: '800',
-        letterSpacing: 1.2,
+        fontWeight: '600',
+        letterSpacing: 0.5,
         textTransform: 'uppercase',
         marginTop: 8,
         marginBottom: 4,
@@ -7164,7 +7363,7 @@ const styles = StyleSheet.create({
     // Track becomes brighter and taller during scrub for visual affordance
     progressTrackDragging: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255, 255, 255, 0.28)' },
     progressBuffer: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.38)', borderRadius: 999 },
-    progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#8B5CF6' },
+    progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#3B82F6' },
     progressDot: {
         position: 'absolute',
         top: 15,
@@ -7177,8 +7376,8 @@ const styles = StyleSheet.create({
         elevation: 4,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.4,
-        shadowRadius: 3,
+        shadowOpacity: 0.3,
+        shadowRadius: 2,
     },
     progressDotFocused: {
         top: 14,
@@ -7188,13 +7387,13 @@ const styles = StyleSheet.create({
         backgroundColor: '#FFFFFF',
         borderWidth: 2,
         borderColor: '#fff',
-        shadowColor: '#8B5CF6',
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.8,
-        shadowRadius: 6,
-        elevation: 6,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.4,
+        shadowRadius: 3,
+        elevation: 4,
     },
-    // Dot grows and glows during scrub
+    // Dot grows cleanly during scrub
     progressDotDragging: {
         top: 13,
         width: 18,
@@ -7202,12 +7401,12 @@ const styles = StyleSheet.create({
         borderRadius: 9,
         backgroundColor: '#FFFFFF',
         borderWidth: 2.5,
-        borderColor: '#8B5CF6',
-        shadowColor: '#8B5CF6',
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.9,
-        shadowRadius: 8,
-        elevation: 8,
+        borderColor: '#3B82F6',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.4,
+        shadowRadius: 4,
+        elevation: 4,
     },
     bottomMenuRow: {
         flexDirection: 'row',
@@ -7332,26 +7531,22 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         paddingVertical: 9,
-        paddingHorizontal: 10,
-        borderRadius: 10,
+        paddingHorizontal: 14,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         gap: 6,
     },
     sourceMenuTabActive: {
-        backgroundColor: '#8B5CF6',
-        shadowColor: '#8B5CF6',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.4,
-        shadowRadius: 6,
-        elevation: 3,
+        backgroundColor: '#3B82F6',
     },
     sourceMenuTabText: {
         fontSize: 13,
-        fontWeight: '700',
+        fontWeight: '600',
         color: 'rgba(255, 255, 255, 0.65)',
     },
     sourceMenuTabTextActive: {
         color: '#FFFFFF',
-        fontWeight: '800',
+        fontWeight: '600',
     },
     moreOptionValue: {
         color: 'rgba(255, 255, 255, 0.6)',
@@ -7392,10 +7587,9 @@ const styles = StyleSheet.create({
     },
     stremioLoadTitleBase: {
         color: 'rgba(255, 255, 255, 0.25)', // Muted base text
-        fontSize: 34,
-        fontWeight: '900',
-        textTransform: 'uppercase',
-        letterSpacing: 2,
+        fontSize: 26,
+        fontWeight: '700',
+        letterSpacing: -0.3,
         textAlign: 'center',
     },
     stremioLoadTitleFillContainer: {
@@ -7408,21 +7602,17 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
     },
     stremioLoadTitleFill: {
-        color: '#FFFFFF', // High-contrast crisp white fill
-        fontSize: 34,
-        fontWeight: '900',
-        textTransform: 'uppercase',
-        letterSpacing: 2,
+        color: '#FFFFFF',
+        fontSize: 26,
+        fontWeight: '700',
+        letterSpacing: -0.3,
         textAlign: 'center',
-        textShadowColor: 'rgba(167, 139, 250, 0.9)', // Glowing violet aura
-        textShadowOffset: { width: 0, height: 0 },
-        textShadowRadius: 18,
     },
-    errorCard: { width: '88%', borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 16, paddingVertical: 18, alignItems: 'center' },
-    errorTitle: { color: '#fff', fontSize: 18, fontWeight: '800', marginTop: 8 },
+    errorCard: { width: '88%', borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 16, paddingVertical: 18, alignItems: 'center' },
+    errorTitle: { color: '#fff', fontSize: 18, fontWeight: '700', marginTop: 8 },
     errorText: { color: '#FFD6D6', textAlign: 'center', marginTop: 10, fontSize: 12, lineHeight: 18 },
-    retryButton: { marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, backgroundColor: '#A78BFA', paddingHorizontal: 14, paddingVertical: 8 },
-    retryLabel: { color: '#001019', fontSize: 12, fontWeight: '800' },
+    retryButton: { marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, borderCurve: 'continuous', backgroundColor: '#3B82F6', paddingHorizontal: 20, paddingVertical: 10 },
+    retryLabel: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
     indicatorContainer: {
         position: 'absolute',
         top: 26,
@@ -7600,7 +7790,7 @@ const styles = StyleSheet.create({
         fontVariant: ['tabular-nums'],
     },
     seekHudDelta: {
-        color: '#A78BFA',
+        color: '#38BDF8',
         fontSize: 12,
         fontWeight: '600',
         marginTop: 1,
@@ -7611,20 +7801,21 @@ const styles = StyleSheet.create({
         maxWidth: 580,
         maxHeight: '85%',
         flexShrink: 1,
-        borderRadius: 22,
+        borderRadius: 20,
+        borderCurve: 'continuous',
         backgroundColor: 'rgba(14, 15, 22, 0.96)',
         paddingHorizontal: 20,
         paddingVertical: 18,
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.18)',
+        borderColor: 'rgba(255, 255, 255, 0.08)',
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 12 },
         shadowOpacity: 0.6,
         shadowRadius: 24,
         elevation: 10,
     },
-    modalTitle: { color: '#fff', fontSize: 19, fontWeight: '800', marginBottom: 4, letterSpacing: 0.2 },
-    modalHeaderBar: { width: 44, height: 3, borderRadius: 2, backgroundColor: '#A78BFA', marginBottom: 12 },
+    modalTitle: { color: '#fff', fontSize: 18, fontWeight: '700', marginBottom: 4, letterSpacing: 0.2 },
+    modalHeaderBar: { width: 44, height: 3, borderRadius: 999, backgroundColor: '#3B82F6', marginBottom: 12 },
     chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, marginBottom: 6 },
     externalSubRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
     externalSubBtn: {
@@ -7633,15 +7824,16 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 8,
         paddingVertical: 10,
-        paddingHorizontal: 12,
-        backgroundColor: 'rgba(167, 139, 250, 0.12)',
-        borderRadius: 10,
+        paddingHorizontal: 14,
+        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+        borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.3)',
+        borderColor: 'rgba(59, 130, 246, 0.30)',
     },
     externalSubBtnText: { color: '#fff', fontSize: 13, fontWeight: '600' },
     externalSubName: { color: '#9DB6CC', fontSize: 11, marginTop: 6, fontStyle: 'italic' },
-    modalSectionHeader: { color: '#9DB6CC', fontSize: 12, fontWeight: '700', marginTop: 14, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 1 },
+    modalSectionHeader: { color: '#9DB6CC', fontSize: 11, fontWeight: '600', marginTop: 14, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5 },
     optionRow: { marginBottom: 14, paddingBottom: 12 },
     optionHeader: { marginBottom: 8 },
     optionTitle: { color: '#fff', fontSize: 14, fontWeight: '700' },
@@ -7652,37 +7844,39 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 6,
         borderRadius: 999,
-        paddingHorizontal: 13,
-        paddingVertical: 9,
+        borderCurve: 'continuous',
+        paddingHorizontal: 14,
+        paddingVertical: 8,
         backgroundColor: 'rgba(255, 255, 255, 0.06)',
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.12)',
     },
-    chipButtonAccent: { backgroundColor: '#A78BFA', borderColor: '#A78BFA' },
-    chipLabel: { color: '#fff', fontSize: 12, fontWeight: '700' },
-    chipLabelAccent: { color: '#001019' },
-    closeSettingsBtn: { alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, backgroundColor: '#A78BFA' },
-    closeSettingsText: { color: '#001019', fontSize: 14, fontWeight: '800' },
+    chipButtonAccent: { backgroundColor: '#3B82F6', borderColor: '#3B82F6' },
+    chipLabel: { color: '#fff', fontSize: 12, fontWeight: '600' },
+    chipLabelAccent: { color: '#FFFFFF' },
+    closeSettingsBtn: { alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, borderCurve: 'continuous', backgroundColor: '#3B82F6' },
+    closeSettingsText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
     trackButton: {
         flexDirection: 'row',
         alignItems: 'center',
         paddingVertical: 12,
         paddingHorizontal: 16,
-        borderRadius: 16,
+        borderRadius: 14,
+        borderCurve: 'continuous',
         marginBottom: 8,
         backgroundColor: 'rgba(255, 255, 255, 0.04)',
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.04)',
     },
     trackButtonActive: {
-        backgroundColor: 'rgba(167, 139, 250, 0.14)',
+        backgroundColor: 'rgba(139, 92, 246, 0.16)',
         borderWidth: 1,
-        borderColor: '#A78BFA',
+        borderColor: '#8B5CF6',
     },
     trackButtonText: { color: '#fff', fontSize: 15, fontWeight: '600', marginLeft: 12 },
-    trackButtonTextActive: { color: '#A78BFA', fontWeight: '800' },
+    trackButtonTextActive: { color: '#C4B5FD', fontWeight: '700' },
     fileSizeText: { color: '#9DB6CC', fontSize: 12, marginTop: 2 },
-    fileSizeTextActive: { color: '#A78BFA' },
+    fileSizeTextActive: { color: '#38BDF8' },
     modalDescription: { color: '#9DB6CC', fontSize: 13, lineHeight: 18, marginBottom: 12 },
     noTracksText: { color: '#9DB6CC', fontSize: 13, textAlign: 'center', marginVertical: 24, fontWeight: '500' },
     nextEpisodeCard: {
@@ -7715,8 +7909,8 @@ const styles = StyleSheet.create({
     },
     nextEpisodeTagText: {
         fontSize: 11,
-        fontWeight: '800',
-        letterSpacing: 0.8,
+        fontWeight: '600',
+        letterSpacing: 0.4,
         textTransform: 'uppercase',
     },
     nextEpisodeCloseBtn: {
@@ -7764,8 +7958,9 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         gap: 6,
         paddingVertical: 7.5,
-        paddingHorizontal: 12,
-        borderRadius: 8,
+        paddingHorizontal: 14,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         elevation: 4,
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.4,
@@ -7795,12 +7990,13 @@ const styles = StyleSheet.create({
         alignSelf: 'center',
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: 'rgba(10, 10, 20, 0.82)',
+        backgroundColor: 'rgba(10, 10, 20, 0.88)',
         paddingHorizontal: 20,
         paddingVertical: 10,
         borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.45)',
+        borderColor: 'rgba(59, 130, 246, 0.40)',
         elevation: 12,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 4 },
@@ -7809,10 +8005,10 @@ const styles = StyleSheet.create({
         zIndex: 200,
     },
     resolvingNextEpBannerText: {
-        color: '#E2D9F3',
+        color: '#FFFFFF',
         fontSize: 14,
         fontWeight: '600',
-        letterSpacing: 0.3,
+        letterSpacing: 0.2,
     },
     autoNextBanner: {
         position: 'absolute',
@@ -7820,12 +8016,13 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
-        backgroundColor: 'rgba(10, 10, 20, 0.85)',
+        backgroundColor: 'rgba(10, 10, 20, 0.88)',
         paddingHorizontal: 16,
         paddingVertical: 9,
         borderRadius: 999,
+        borderCurve: 'continuous',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.45)',
+        borderColor: 'rgba(59, 130, 246, 0.40)',
         elevation: 12,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 4 },
@@ -7834,38 +8031,40 @@ const styles = StyleSheet.create({
         zIndex: 200,
     },
     autoNextBannerText: {
-        color: '#E2D9F3',
+        color: '#FFFFFF',
         fontSize: 13.5,
-        fontWeight: '700',
+        fontWeight: '600',
         letterSpacing: 0.2,
     },
     autoNextCancelBtn: {
-        backgroundColor: 'rgba(167, 139, 250, 0.25)',
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.5)',
+        borderColor: 'rgba(255, 255, 255, 0.18)',
         borderRadius: 999,
+        borderCurve: 'continuous',
         paddingHorizontal: 12,
         paddingVertical: 4,
     },
     autoNextCancelText: {
-        color: '#C4B5FD',
+        color: 'rgba(255, 255, 255, 0.85)',
         fontSize: 12,
-        fontWeight: '800',
+        fontWeight: '600',
     },
     loadingEpBadge: {
-        backgroundColor: 'rgba(167, 139, 250, 0.15)',
+        backgroundColor: 'rgba(139, 92, 246, 0.18)',
         borderWidth: 1,
-        borderColor: 'rgba(167, 139, 250, 0.4)',
+        borderColor: 'rgba(139, 92, 246, 0.38)',
         paddingHorizontal: 12,
-        paddingVertical: 5,
+        paddingVertical: 4,
         borderRadius: 999,
+        borderCurve: 'continuous',
         marginBottom: 14,
     },
     loadingEpBadgeText: {
-        color: '#A78BFA',
-        fontSize: 12,
-        fontWeight: '800',
-        letterSpacing: 1.2,
+        color: '#C4B5FD',
+        fontSize: 11,
+        fontWeight: '600',
+        letterSpacing: 0.5,
     },
     loadingFeedbackBox: {
         alignItems: 'center',
@@ -7875,18 +8074,14 @@ const styles = StyleSheet.create({
     loadingProgressBarTrack: {
         width: 220,
         height: 4,
-        borderRadius: 2,
+        borderRadius: 999,
         backgroundColor: 'rgba(255, 255, 255, 0.12)',
         overflow: 'hidden',
     },
     loadingProgressBarFill: {
         height: 4,
-        borderRadius: 2,
-        backgroundColor: '#A78BFA',
-        shadowColor: '#A78BFA',
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.8,
-        shadowRadius: 6,
+        borderRadius: 999,
+        backgroundColor: '#3B82F6',
     },
     loadingStatusText: {
         color: 'rgba(255, 255, 255, 0.75)',
@@ -7901,24 +8096,21 @@ const styles = StyleSheet.create({
         left: 24,
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: 'rgba(10, 12, 20, 0.72)',
-        borderColor: 'rgba(167, 139, 250, 0.55)',
+        backgroundColor: 'rgba(10, 12, 20, 0.75)',
+        borderColor: 'rgba(255, 255, 255, 0.18)',
         borderWidth: 1,
         borderRadius: 999,
+        borderCurve: 'continuous',
         paddingVertical: 9,
         paddingHorizontal: 18,
         gap: 8,
         zIndex: 55,
         elevation: 8,
-        shadowColor: '#A78BFA',
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.35,
-        shadowRadius: 12,
     },
     skipIntroText: {
         color: '#FFFFFF',
         fontSize: 13,
-        fontWeight: '700',
+        fontWeight: '600',
         letterSpacing: 0.3,
     },
     episodeSidebarHandle: {
@@ -7927,7 +8119,7 @@ const styles = StyleSheet.create({
         top: '48%',
         transform: [{ translateY: -24 }],
         backgroundColor: 'rgba(14, 14, 18, 0.88)',
-        borderColor: 'rgba(167, 139, 250, 0.4)',
+        borderColor: 'rgba(255, 255, 255, 0.12)',
         borderWidth: 1,
         borderRightWidth: 0,
         borderTopLeftRadius: 14,
@@ -7953,19 +8145,21 @@ const styles = StyleSheet.create({
     episodeThumb: {
         width: '100%',
         height: '100%',
-        borderRadius: 6,
+        borderRadius: 10,
+        borderCurve: 'continuous',
         backgroundColor: 'rgba(255, 255, 255, 0.08)',
         justifyContent: 'center',
         alignItems: 'center',
     },
     episodeThumbPill: {
         position: 'absolute',
-        bottom: 2,
-        right: 2,
-        backgroundColor: 'rgba(0, 0, 0, 0.72)',
-        paddingHorizontal: 4,
-        paddingVertical: 1,
-        borderRadius: 3,
+        bottom: 3,
+        right: 3,
+        backgroundColor: 'rgba(0, 0, 0, 0.75)',
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderCurve: 'continuous',
     },
     episodeThumbPillText: {
         color: '#FFFFFF',

@@ -22,57 +22,57 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const ONBOARDING_STEPS = [
   {
     id: 'welcome',
-    title: 'Welcome to ADM',
-    subtitle: 'Your ultimate streaming and download manager',
-    icon: 'rocket-outline',
-    gradient: ['#3B82F6', '#2563EB'],
-    description: 'Stream movies, TV shows, and download content from multiple sources with ease.',
+    title: 'ADM Streamer',
+    subtitle: 'BitTorrent Gateway & Debrid Media Client',
+    icon: 'film-outline',
+    gradient: ['#A78BFA', '#8B5CF6', '#7C3AED'],
+    description: 'Direct on-device torrent streaming, Stremio addon scraping, and multi-provider Debrid resolution.',
   },
   {
     id: 'permissions',
-    title: 'Grant Permissions',
-    subtitle: 'Enable full app functionality',
-    icon: 'shield-checkmark-outline',
-    gradient: ['#10B981', '#059669'],
-    description: 'ADM needs a few permissions to deliver the best experience.',
+    title: 'Device Permissions',
+    subtitle: 'Local Storage & Video Controls',
+    icon: 'shield-outline',
+    gradient: ['#A78BFA', '#8B5CF6', '#7C3AED'],
+    description: 'Storage permission saves your downloads to local disk. Brightness permission enables swipe adjustments in the video player.',
   },
   {
     id: 'features',
-    title: 'Powerful Features',
-    subtitle: 'Everything you need in one place',
-    icon: 'sparkles-outline',
-    gradient: ['#8B5CF6', '#7C3AED'],
-    description: 'Cinemeta catalog integration, Stremio addons, direct downloads, and built-in VLC player.',
+    title: 'Media Architecture',
+    subtitle: 'Core Streaming Engines',
+    icon: 'hardware-chip-outline',
+    gradient: ['#A78BFA', '#8B5CF6', '#7C3AED'],
+    description: 'High-performance components designed for low-latency playback and background transfers.',
     features: [
       {
-        icon: 'film-outline',
+        icon: 'library-outline',
         title: 'Cinemeta Catalog',
-        desc: 'Explore thousands of movies and TV series',
+        desc: 'Metadata and discovery for movies and series',
       },
       {
         icon: 'extension-puzzle-outline',
-        title: 'Multi-Provider Aggregator',
-        desc: 'Stream from community addons and provider scrapers',
+        title: 'Stremio Protocol',
+        desc: 'Parallel scraping across community addons',
       },
       {
-        icon: 'download-outline',
-        title: 'Background Downloader',
-        desc: 'Download videos with real-time torrent gateway',
+        icon: 'cloud-download-outline',
+        title: 'Embedded BitTorrent',
+        desc: 'Local Node.js gateway streaming directly to HTTP',
       },
       {
         icon: 'play-circle-outline',
-        title: 'VLC Playback Engine',
-        desc: 'High quality video player with track controls',
+        title: 'VLC Playback',
+        desc: 'Hardware decoding, dual audio, and subtitles',
       },
     ],
   },
   {
     id: 'ready',
-    title: 'Ready to Stream',
-    subtitle: 'You are all set!',
+    title: 'Ready',
+    subtitle: 'System Ready to Stream',
     icon: 'checkmark-circle-outline',
-    gradient: ['#EC4899', '#DB2777'],
-    description: 'Start discovering content and building your media collection now.',
+    gradient: ['#38BDF8', '#3B82F6', '#2563EB'],
+    description: 'Browse trending titles, configure debrid credentials in settings, or paste a magnet link.',
   },
 ];
 
@@ -81,15 +81,15 @@ const PERMISSIONS_LIST = [
     id: 'storage',
     name: 'Storage Access',
     desc: 'Save downloads to your device',
-    icon: 'folder-open-outline',
-    gradient: ['#3B82F6', '#2563EB'],
+    icon: 'folder-outline',
+    gradient: ['#38BDF8', '#3B82F6', '#2563EB'],
   },
   ...(Platform.isTV ? [] : [{
     id: 'brightness',
     name: 'Brightness Control',
     desc: 'Adjust screen brightness in the player',
     icon: 'sunny-outline',
-    gradient: ['#F59E0B', '#D97706'],
+    gradient: ['#38BDF8', '#3B82F6', '#2563EB'],
   }]),
 ];
 
@@ -226,9 +226,9 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
               style={[styles.permissionCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: 1 }]}
             >
               <View style={styles.permissionHeader}>
-                <LinearGradient colors={perm.gradient} style={styles.permissionIcon}>
-                  <Ionicons name={perm.icon} size={24} color="#fff" />
-                </LinearGradient>
+                <View style={[styles.permissionIcon, { backgroundColor: theme.colors.primaryLight }]}>
+                  <Ionicons name={perm.icon} size={22} color={theme.colors.primary} />
+                </View>
                 <View style={styles.permissionInfo}>
                   <Text style={[styles.permissionName, { color: theme.colors.text }]}>{perm.name}</Text>
                   <Text style={[styles.permissionDesc, { color: theme.colors.textSecondary }]}>{perm.desc}</Text>
@@ -242,12 +242,10 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
                   </View>
                 ) : (
                   <TouchableOpacity
-                    style={styles.grantButton}
+                    style={[styles.grantButton, { backgroundColor: theme.colors.primary }]}
                     onPress={() => requestPermission(perm.id)}
                   >
-                    <LinearGradient colors={perm.gradient} style={styles.grantButton}>
-                      <Text style={styles.grantButtonText}>Grant</Text>
-                    </LinearGradient>
+                    <Text style={[styles.grantButtonText, { color: '#0B0D14' }]}>Grant</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -256,7 +254,7 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
         })}
       </View>
       <Text style={[styles.permissionNote, { color: theme.colors.textSecondary }]}>
-        You can grant these later in Settings.
+        You can configure permissions later in Settings.
       </Text>
     </View>
   );
@@ -294,7 +292,7 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
                 styles.progressDot,
                 {
                   backgroundColor: index === currentStep ? theme.colors.primary : theme.colors.border,
-                  width: index === currentStep ? 24 : 8,
+                  width: index === currentStep ? 20 : 6,
                 },
               ]}
             />
@@ -319,18 +317,16 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
           <TouchableOpacity
             style={styles.nextButton}
             onPress={handleNext}
+            activeOpacity={0.85}
           >
-            <LinearGradient
-              colors={step.gradient}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.nextButtonGradient}
+            <View
+              style={[styles.nextButtonGradient, { backgroundColor: theme.colors.primary }]}
             >
-              <Text style={styles.nextButtonText}>
+              <Text style={[styles.nextButtonText, { color: '#FFFFFF' }]}>
                 {isLastStep ? 'Get Started' : 'Continue'}
               </Text>
-              <Ionicons name={isLastStep ? 'checkmark-circle' : 'arrow-forward'} size={20} color="#fff" />
-            </LinearGradient>
+              <Ionicons name={isLastStep ? 'checkmark-circle' : 'arrow-forward'} size={18} color="#FFFFFF" />
+            </View>
           </TouchableOpacity>
         </View>
       </SafeAreaView>
@@ -354,20 +350,20 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   skipText: {
-    fontSize: 15,
-    fontWeight: '600',
+    fontSize: 14,
+    fontWeight: '500',
   },
   progressContainer: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 60,
+    gap: 6,
+    marginTop: 56,
     marginBottom: 20,
   },
   progressDot: {
-    height: 8,
-    borderRadius: 4,
+    height: 6,
+    borderRadius: 3,
   },
   content: {
     flex: 1,
@@ -379,40 +375,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   iconCircle: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 32,
+    marginBottom: 28,
   },
   title: {
-    fontSize: 28,
-    fontWeight: '800',
+    fontSize: 24,
+    fontWeight: '700',
     textAlign: 'center',
-    marginBottom: 8,
-    letterSpacing: -0.5,
+    marginBottom: 6,
+    letterSpacing: -0.2,
   },
   subtitle: {
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '500',
     textAlign: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   description: {
-    fontSize: 15,
+    fontSize: 14,
     textAlign: 'center',
-    lineHeight: 22,
+    lineHeight: 20,
     paddingHorizontal: 16,
   },
   permissionsList: {
     width: '100%',
-    marginTop: 24,
+    marginTop: 20,
     gap: 12,
   },
   permissionCard: {
-    borderRadius: 16,
-    padding: 16,
+    borderRadius: 18,
+    borderCurve: 'continuous',
+    padding: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -424,9 +421,10 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   permissionIcon: {
-    width: 48,
-    height: 48,
+    width: 40,
+    height: 40,
     borderRadius: 12,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -434,8 +432,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   permissionName: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     marginBottom: 2,
   },
   permissionDesc: {
@@ -447,49 +445,51 @@ const styles = StyleSheet.create({
   },
   grantButton: {
     paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   grantButtonText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   grantedBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   grantedText: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   permissionNote: {
-    fontSize: 13,
+    fontSize: 12,
     textAlign: 'center',
     marginTop: 16,
-    fontStyle: 'italic',
   },
   featuresList: {
     width: '100%',
-    marginTop: 24,
-    gap: 12,
+    marginTop: 20,
+    gap: 10,
   },
   featureCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 16,
-    borderRadius: 16,
+    padding: 14,
+    borderRadius: 18,
+    borderCurve: 'continuous',
     borderWidth: 1,
     gap: 12,
   },
   featureIcon: {
-    width: 48,
-    height: 48,
+    width: 40,
+    height: 40,
     borderRadius: 12,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -497,26 +497,22 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   featureTitle: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     marginBottom: 2,
   },
   featureDesc: {
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12,
+    lineHeight: 16,
   },
   navigation: {
     paddingHorizontal: 24,
     paddingBottom: 24,
   },
   nextButton: {
-    borderRadius: 16,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 6,
   },
   nextButtonDisabled: {
     opacity: 0.5,
@@ -525,14 +521,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 16,
+    paddingVertical: 14,
     gap: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   nextButtonText: {
-    color: '#fff',
-    fontSize: 17,
-    fontWeight: '700',
-    letterSpacing: 0.3,
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: 0.1,
   },
 });
 

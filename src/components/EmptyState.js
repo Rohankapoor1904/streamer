@@ -23,22 +23,15 @@ const withAlpha = (color, alpha) => {
  *   colors   – { text, textSecondary, primary, chipNeutral } from theme
  */
 const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {} }) => {
-  const text = colors.text || '#fff';
-  const muted = colors.textSecondary || 'rgba(127,127,127,0.9)';
-  const primary = colors.primary || '#8B5CF6';
-  const chipBg = colors.chipNeutral || 'rgba(127,127,127,0.14)';
+  const text = colors.text || '#F8FAFC';
+  const muted = colors.textSecondary || '#94A3B8';
+  const primary = colors.primary || '#3B82F6';
+  const chipBg = colors.surfaceElevated || 'rgba(255, 255, 255, 0.05)';
 
   return (
     <View style={styles.wrap}>
-      <View style={[styles.iconWrap, { backgroundColor: chipBg, borderColor: withAlpha(primary, 0.28) }]}>
-        <LinearGradient
-          colors={[withAlpha(primary, 0.34), withAlpha(primary, 0.04)]}
-          start={{ x: 0.15, y: 0 }}
-          end={{ x: 0.85, y: 1 }}
-          style={StyleSheet.absoluteFill}
-          pointerEvents="none"
-        />
-        <Ionicons name={icon} size={34} color={primary} />
+      <View style={[styles.iconWrap, { backgroundColor: chipBg, borderColor: 'rgba(255, 255, 255, 0.08)' }]}>
+        <Ionicons name={icon} size={30} color={primary} />
       </View>
       {title ? <Text style={[styles.title, { color: text }]}>{title}</Text> : null}
       {subtitle ? (
@@ -48,7 +41,7 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
         <Text
           style={[
             styles.actionBtn,
-            { color: primary, borderColor: `${primary}55`, backgroundColor: withAlpha(primary, 0.12) },
+            { color: '#FFFFFF', backgroundColor: primary },
           ]}
           onPress={action.onPress}
         >
@@ -68,9 +61,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
   },
   iconWrap: {
-    width: 84,
-    height: 84,
-    borderRadius: 26,
+    width: 68,
+    height: 68,
+    borderRadius: 22,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 16,
@@ -79,25 +73,25 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: 'Inter-Bold',
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: -0.2,
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.1,
     textAlign: 'center',
   },
   subtitle: {
     marginTop: 6,
     fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 18,
     textAlign: 'center',
   },
   actionBtn: {
     marginTop: 18,
-    borderWidth: 1,
     borderRadius: 999,
-    paddingHorizontal: 22,
+    borderCurve: 'continuous',
+    paddingHorizontal: 20,
     paddingVertical: 10,
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
     overflow: 'hidden',
   },
 });
