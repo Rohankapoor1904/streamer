@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, DarkTheme as NavDarkTheme, DefaultTheme as NavDefaultTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { DownloadProvider, useDownloadApp, useDownloadData } from '../context/DownloadContext';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
@@ -22,6 +22,9 @@ import { DeviceEventEmitter, View, ActivityIndicator, StyleSheet } from 'react-n
 import { LinearGradient } from 'expo-linear-gradient';
 import ErrorBoundary from '../components/ErrorBoundary';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { navigationRef } from './navigationRef';
+import AppUpdateModal from '../components/AppUpdateModal';
+import { checkForAppUpdates } from '../utils/AppUpdateService';
 
 const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
 
@@ -77,7 +80,9 @@ const MainTabs = React.memo(function MainTabs() {
         <>
             <ActiveDownloadsSync onChange={setActiveCount} />
             <Tab.Navigator
+            sceneContainerStyle={{ backgroundColor: theme.colors.background }}
             screenOptions={({ route }) => ({
+                animation: 'none',
                 tabBarIcon: ({ focused, color }) => {
                     let iconName;
 
@@ -244,17 +249,19 @@ function AppContent() {
     }
 
     return (
-        <RootStack.Navigator screenOptions={{ headerShown: false, presentation: 'card', animationDuration: 280 }}>
+        <RootStack.Navigator screenOptions={{ headerShown: false, presentation: 'card', animationDuration: 260, contentStyle: { backgroundColor: theme.colors.background } }}>
             <RootStack.Screen name="MainTabs" component={MainTabs} />
             <RootStack.Screen
                 name="Player"
                 component={PlayerScreen}
                 options={{
                     gestureEnabled: false,
-                    animation: 'none',
+                    animation: 'fade',
+                    animationDuration: 220,
+                    contentStyle: { backgroundColor: '#000' },
                 }}
             />
-            <RootStack.Screen name="DevTorrent" component={DevTorrentScreen} options={{ animation: 'slide_from_right' }} />
+            <RootStack.Screen name="DevTorrent" component={DevTorrentScreen} options={{ animation: 'slide_from_right', animationDuration: 240, contentStyle: { backgroundColor: theme.colors.background } }} />
         </RootStack.Navigator>
     );
 }
@@ -276,14 +283,66 @@ const linking = {
     },
 };
 
+const ThemedAppContainer = React.memo(function ThemedAppContainer() {
+    const { theme, isDark } = useTheme();
+    const [pendingUpdate, setPendingUpdate] = useState(null);
+    const [showUpdateModal, setShowUpdateModal] = useState(false);
+
+    useEffect(() => {
+        // Delayed background check 4s after app startup to avoid any cold-start contention
+        const timer = setTimeout(async () => {
+            try {
+                const info = await checkForAppUpdates({ force: false });
+                if (info && info.hasUpdate) {
+                    setPendingUpdate(info);
+                    setShowUpdateModal(true);
+                }
+            } catch (_) {}
+        }, 4000);
+        return () => clearTimeout(timer);
+    }, []);
+
+    const baseTheme = isDark ? NavDarkTheme : NavDefaultTheme;
+    const navTheme = useMemo(() => ({
+        ...baseTheme,
+        dark: Boolean(isDark),
+        colors: {
+            ...baseTheme.colors,
+            primary: theme?.colors?.primary || baseTheme.colors.primary,
+            background: theme?.colors?.background || baseTheme.colors.background,
+            card: theme?.colors?.surface || baseTheme.colors.card,
+            text: theme?.colors?.text || baseTheme.colors.text,
+            border: theme?.colors?.border || baseTheme.colors.border,
+            notification: theme?.colors?.primary || baseTheme.colors.notification,
+        },
+        fonts: baseTheme?.fonts || {
+            regular: { fontFamily: 'sans-serif', fontWeight: 'normal' },
+            medium: { fontFamily: 'sans-serif-medium', fontWeight: '500' },
+            bold: { fontFamily: 'sans-serif', fontWeight: 'bold' },
+            heavy: { fontFamily: 'sans-serif', fontWeight: '700' },
+        },
+    }), [baseTheme, isDark, theme]);
+
+    return (
+        <>
+            <NavigationContainer ref={navigationRef} linking={linking} theme={navTheme}>
+                <AppContent />
+            </NavigationContainer>
+            <AppUpdateModal
+                visible={showUpdateModal}
+                updateInfo={pendingUpdate}
+                onClose={() => setShowUpdateModal(false)}
+            />
+        </>
+    );
+});
+
 export default function AppNavigator() {
     return (
         <ErrorBoundary>
             <DownloadProvider>
                 <ThemeProvider>
-                    <NavigationContainer linking={linking}>
-                        <AppContent />
-                    </NavigationContainer>
+                    <ThemedAppContainer />
                 </ThemeProvider>
             </DownloadProvider>
         </ErrorBoundary>

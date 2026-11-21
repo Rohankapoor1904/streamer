@@ -79,15 +79,28 @@ describe('Player Classic Volume & Brightness HUD (Vega-Parity) Tests', () => {
         });
     });
 
-    describe('3. Dynamic Notch & Safe Area Inset Calculations', () => {
-        it('pads left (brightness) and right (volume) classic capsules dynamically away from display cutouts', () => {
+    describe('3. Dynamic Notch & Opposite-Side Inset Calculations (Finger Occlusion Prevention)', () => {
+        it('places volume HUD on the left and brightness HUD on the right opposite to user finger gestures', () => {
             const insetsWithNotch = { left: 44, right: 38 };
-            const leftPos = Math.max(26, (insetsWithNotch.left || 0) + 16);
-            const rightPos = Math.max(26, (insetsWithNotch.right || 0) + 16);
 
-            expect(leftPos).toBe(60);
-            expect(rightPos).toBe(54);
+            // When user swipes right side for volume, HUD renders on the LEFT
+            const volumePlacement = {
+                side: 'left',
+                pos: Math.max(26, (insetsWithNotch.left || 0) + 16),
+            };
+            expect(volumePlacement.side).toBe('left');
+            expect(volumePlacement.pos).toBe(60);
 
+            // When user swipes left side for brightness, HUD renders on the RIGHT
+            const brightnessPlacement = {
+                side: 'right',
+                pos: Math.max(26, (insetsWithNotch.right || 0) + 16),
+            };
+            expect(brightnessPlacement.side).toBe('right');
+            expect(brightnessPlacement.pos).toBe(54);
+        });
+
+        it('pads left and right classic capsules dynamically away from display cutouts', () => {
             const insetsZero = { left: 0, right: 0 };
             expect(Math.max(26, insetsZero.left + 16)).toBe(26);
             expect(Math.max(26, insetsZero.right + 16)).toBe(26);

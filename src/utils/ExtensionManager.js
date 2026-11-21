@@ -833,10 +833,13 @@ export class ExtensionManager {
 
       if (storedProviders) {
         const parsed = JSON.parse(storedProviders);
-        const existingKeys = new Set(parsed.map(p => (p?.value || '').toLowerCase()));
+        const existingKeys = new Set((parsed || []).map(p => (p?.value || '').toLowerCase()));
         const missing = DEFAULT_MANIFEST.filter(p => !existingKeys.has((p?.value || '').toLowerCase()))
           .map(p => ({ ...p, installed: true, source: this.activeSource }));
-        this.installedProviders = [...parsed, ...missing];
+        const combined = [...(Array.isArray(parsed) ? parsed : []), ...missing];
+        this.installedProviders = combined.length > 0
+          ? combined
+          : DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: this.activeSource }));
       } else {
         this.installedProviders = DEFAULT_MANIFEST.map(p => ({
           ...p,
@@ -1113,18 +1116,21 @@ export class ExtensionManager {
         }));
         const installedByValue = new Map(
           (this.installedProviders || [])
-            .filter(provider => provider?.installed !== false)
-            .map(provider => [String(provider.value || '').toLowerCase(), provider])
+            .map(provider => [String(provider?.value || '').toLowerCase(), provider])
         );
-        const providers = manifestProviders
-          .filter(provider => installedByValue.has(String(provider.value || '').toLowerCase()))
-          .map(provider => ({
-            ...installedByValue.get(String(provider.value || '').toLowerCase()),
+        const providers = manifestProviders.map(provider => {
+          const key = String(provider.value || '').toLowerCase();
+          const existing = installedByValue.get(key);
+          return {
+            ...(existing || {}),
             ...provider,
-            installed: true,
-          }));
-        this.installedProviders = providers;
-        await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
+            installed: existing ? existing.installed !== false : true,
+          };
+        });
+        this.installedProviders = providers.length > 0
+          ? providers
+          : DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: this.activeSource }));
+        await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
         // Sync disabled state from upstream: re-enable providers marked active upstream
         // and disable any marked disabled upstream, ensuring parity with Vega.
         for (const p of manifestProviders) {

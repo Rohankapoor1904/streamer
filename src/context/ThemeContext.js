@@ -8,7 +8,7 @@ const ThemeContext = createContext({
   theme: darkTheme,
   isDark: true,
   themeMode: 'dark', // 'dark' | 'light' | 'pureBlack'
-  accentColor: 'violet',
+  accentColor: 'amber',
   setThemeMode: () => {},
   setAccentColor: () => {},
   accents: ACCENT_PALETTES,
@@ -21,7 +21,7 @@ export const useTheme = () => {
       theme: darkTheme,
       isDark: true,
       themeMode: 'dark',
-      accentColor: 'violet',
+      accentColor: 'amber',
       setThemeMode: () => {},
       setAccentColor: () => {},
       accents: ACCENT_PALETTES,
@@ -32,7 +32,7 @@ export const useTheme = () => {
 
 export const ThemeProvider = ({ children }) => {
   const [themeMode, setThemeModeState] = useState('dark');
-  const [accentColor, setAccentColorState] = useState('violet');
+  const [accentColor, setAccentColorState] = useState('amber');
   const [, setIsLoaded] = useState(false);
 
   useEffect(() => {

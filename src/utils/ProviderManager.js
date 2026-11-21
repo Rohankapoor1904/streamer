@@ -100,14 +100,281 @@ export class ProviderManager {
     author,
   ) {
     const resolvedAuthor = author || extensionManager.activeSource?.author || 'vega-org';
-    return sandboxBridge.invoke({
-      moduleCode,
-      providerValue,
-      author: resolvedAuthor,
-      exportName,
-      args: { ...args, commonHeaders: COMMON_HEADERS },
-      state: this.getProviderState(providerValue),
+    try {
+      return await sandboxBridge.invoke({
+        moduleCode,
+        providerValue,
+        author: resolvedAuthor,
+        exportName,
+        args: { ...args, commonHeaders: COMMON_HEADERS },
+        state: this.getProviderState(providerValue),
+        signal,
+      });
+    } catch (sandboxErr) {
+      if (signal?.aborted) throw sandboxErr;
+      const msg = String(sandboxErr?.message || sandboxErr || '');
+      const isSandboxFailure =
+        /failed to start|unavailable|torn down|timed out|not ready/i.test(msg) ||
+        !sandboxBridge.ready;
+      if (isSandboxFailure) {
+        console.warn(`[ProviderManager] Sandbox unavailable (${msg}), executing in-process fallback for ${providerValue}`);
+        return await this.executeModuleInProcess(
+          moduleCode,
+          providerValue,
+          exportName,
+          args,
+          signal,
+          resolvedAuthor,
+        );
+      }
+      throw sandboxErr;
+    }
+  }
+
+  async executeModuleInProcess(
+    moduleCode,
+    providerValue,
+    exportName,
+    args = {},
+    signal,
+    author,
+  ) {
+    const cheerio = require('cheerio');
+    const Crypto = require('expo-crypto');
+    const { providerFetch } = require('../lib/sandbox/providerFetch');
+    const { base64ToBytes, bytesToBase64 } = require('../lib/sandbox/base64');
+
+    const customFetch = async (input, init = {}) => {
+      const url = typeof input === 'string' ? input : (input?.url || String(input));
+      const method = (init?.method || input?.method || 'GET').toUpperCase();
+      const rawHeaders = init?.headers || input?.headers || {};
+      const body = init?.body || input?.body;
+
+      let bodyArg = { kind: 'none' };
+      if (typeof body === 'string') {
+        bodyArg = { kind: 'text', value: body };
+      } else if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
+        const u8 = body instanceof Uint8Array ? body : new Uint8Array(body);
+        bodyArg = { kind: 'base64', value: bytesToBase64(u8) };
+      }
+
+      let headerPairs = [];
+      if (Array.isArray(rawHeaders)) {
+        headerPairs = rawHeaders.map(h => [String(h[0]), String(h[1])]);
+      } else if (rawHeaders && typeof rawHeaders === 'object') {
+        if (typeof rawHeaders.forEach === 'function') {
+          rawHeaders.forEach((v, k) => headerPairs.push([String(k), String(v)]));
+        } else {
+          headerPairs = Object.entries(rawHeaders).map(([k, v]) => [String(k), String(v)]);
+        }
+      }
+
+      const fetchResult = await providerFetch(
+        url,
+        {
+          method,
+          headers: headerPairs,
+          body: bodyArg,
+          redirect: init?.redirect || 'follow',
+        },
+        signal,
+        providerValue,
+        author,
+      );
+
+      const responseBytes = base64ToBytes(fetchResult.bodyBase64 || '');
+      const isNoBody = fetchResult.status === 204 || fetchResult.status === 304;
+
+      const headerMap = new Map();
+      if (Array.isArray(fetchResult.headers)) {
+        fetchResult.headers.forEach(([k, v]) => headerMap.set(String(k).toLowerCase(), String(v)));
+      } else if (fetchResult.headers && typeof fetchResult.headers === 'object') {
+        Object.entries(fetchResult.headers).forEach(([k, v]) => headerMap.set(String(k).toLowerCase(), String(v)));
+      }
+
+      return {
+        ok: fetchResult.status >= 200 && fetchResult.status < 300,
+        status: fetchResult.status,
+        statusText: fetchResult.statusText || '',
+        url: fetchResult.url || url,
+        headers: {
+          get: (name) => headerMap.get(String(name || '').toLowerCase()) || null,
+          forEach: (cb) => headerMap.forEach((v, k) => cb(v, k)),
+          entries: () => headerMap.entries(),
+          keys: () => headerMap.keys(),
+          values: () => headerMap.values(),
+        },
+        text: async () => {
+          if (isNoBody) return '';
+          if (typeof TextDecoder !== 'undefined') {
+            return new TextDecoder('utf-8').decode(responseBytes);
+          }
+          let s = '';
+          for (let i = 0; i < responseBytes.length; i++) {
+            s += String.fromCharCode(responseBytes[i]);
+          }
+          return decodeURIComponent(escape(s));
+        },
+        json: async function () {
+          const t = await this.text();
+          return t ? JSON.parse(t) : null;
+        },
+        arrayBuffer: async () => responseBytes.buffer,
+      };
+    };
+
+    const customAxios = async (configOrUrl, maybeConfig = {}) => {
+      const config = typeof configOrUrl === 'string' ? { url: configOrUrl, ...maybeConfig } : (configOrUrl || {});
+      let targetUrl = config.url || '';
+      if (config.baseURL && !/^https?:/i.test(targetUrl)) {
+        targetUrl = `${config.baseURL.replace(/\/+$/, '')}/${targetUrl.replace(/^\/+/, '')}`;
+      }
+      if (config.params) {
+        const q = new URLSearchParams(config.params).toString();
+        if (q) targetUrl += `${targetUrl.includes('?') ? '&' : '?'}${q}`;
+      }
+      const response = await customFetch(targetUrl, {
+        method: (config.method || 'GET').toUpperCase(),
+        headers: config.headers,
+        body: config.data,
+      });
+
+      let data;
+      if (config.responseType === 'arraybuffer') {
+        data = await response.arrayBuffer();
+      } else if (config.responseType === 'text') {
+        data = await response.text();
+      } else {
+        const raw = await response.text();
+        try {
+          data = raw ? JSON.parse(raw) : '';
+        } catch {
+          data = raw;
+        }
+      }
+
+      const axiosResponse = {
+        data,
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+        config,
+        request: { url: targetUrl, responseURL: response.url },
+      };
+
+      if (config.validateStatus && !config.validateStatus(response.status)) {
+        const err = new Error(`Request failed with status code ${response.status}`);
+        err.response = axiosResponse;
+        err.isAxiosError = true;
+        throw err;
+      }
+      return axiosResponse;
+    };
+
+    customAxios.get = (url, conf = {}) => customAxios({ ...conf, url, method: 'GET' });
+    customAxios.post = (url, data, conf = {}) => customAxios({ ...conf, url, method: 'POST', data });
+    customAxios.put = (url, data, conf = {}) => customAxios({ ...conf, url, method: 'PUT', data });
+    customAxios.delete = (url, conf = {}) => customAxios({ ...conf, url, method: 'DELETE' });
+
+    const providerContext = Object.freeze({
+      axios: customAxios,
+      cheerio,
+      Crypto: Object.freeze({
+        CryptoDigestAlgorithm: {
+          SHA1: 'SHA-1',
+          SHA256: 'SHA-256',
+          SHA384: 'SHA-384',
+          SHA512: 'SHA-512',
+          MD5: 'MD5',
+        },
+        CryptoEncoding: { HEX: 'hex', BASE64: 'base64' },
+        digestStringAsync: (algorithm, data, options) => Crypto.digestStringAsync(algorithm, data, options),
+        getRandomBytesAsync: (byteCount) => Crypto.getRandomBytesAsync(byteCount),
+        randomUUID: () => (typeof Crypto.randomUUID === 'function' ? Crypto.randomUUID() : Math.random().toString(36).slice(2)),
+      }),
+      commonHeaders: COMMON_HEADERS,
+      getBaseUrl: async (pv) => extensionManager.resolveBaseUrl(pv),
+      openWebView: async () => '',
+      getCookies: async () => '',
+      kvStore: {
+        get: async () => null,
+        set: async () => {},
+        delete: async () => {},
+        keys: async () => [],
+        clear: async () => {},
+      },
+    });
+
+    const moduleExports = {};
+    const moduleObj = { exports: moduleExports };
+    const providerGlobal = {};
+
+    const factory = new Function(
+      'exports',
+      'module',
+      'require',
+      'console',
+      'Promise',
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'fetch',
+      '__awaiter',
+      'providerGlobal',
+      'globalThis',
+      'self',
+      'postMessage',
+      'XMLHttpRequest',
+      'WebSocket',
+      'EventSource',
+      'Worker',
+      'SharedWorker',
+      'BroadcastChannel',
+      'indexedDB',
+      'caches',
+      'importScripts',
+      `"use strict";\n${moduleCode}`
+    );
+
+    factory(
+      moduleExports,
+      moduleObj,
+      () => ({}),
+      console,
+      Promise,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      customFetch,
+      undefined,
+      providerGlobal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined
+    );
+
+    const exported = moduleObj.exports;
+    const targetFn = exported?.[exportName];
+    if (typeof targetFn !== 'function') {
+      throw new Error(`Provider module ${providerValue} does not export ${exportName}`);
+    }
+
+    return await targetFn({
+      ...args,
+      commonHeaders: COMMON_HEADERS,
       signal,
+      providerContext,
     });
   }
 

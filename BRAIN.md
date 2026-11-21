@@ -2,6 +2,167 @@
 
 ---
 
+## 🚀 Release: v1.2.91 (Build 1291) — 2026-11-21
+
+**Type:** Production Feature & OTA Architecture — Discover Tab Transition Smoothness, Player More Menu Deduplication, Dismissible Update Modal & Glacierhosting OTA Endpoints
+**Focus:** 
+1. Discover Tab Smoothness: 0ms in-memory cache flipping (`tabCacheRef`) with background alternative tab prefetching (`prefetchAlternativeTab`), delivering buttery-smooth 60fps switching matching Downloads page.
+2. Player More Menu Deduplication: Strictly eliminated duplicated controls between the single-line bottom dock and the More options sheet. Permanently kept Audio, Subtitles, and Quality on the bottom bar and gated Speed, Fit, Pip, Snapshot, and Files to only appear in More when screen width constraints prevent bottom bar placement.
+3. Gesture HUD Flip: Inverted Volume and Brightness HUD placement (Volume on right swipe renders on screen left; Brightness on left swipe renders on screen right) to eliminate user finger occlusion.
+4. Instant Continue Watching Playback: Replaced blocking 6-8s metadata/stream discovery waterfall on card taps with instant handoff to PlayerScreen with prewarming.
+5. Dedicated Streamer OTA Auto-Updater: Created dedicated `/api/streamer/update/*` endpoints on Glacierhosting bot server (`D:\bot`), decoupling from Cherrygram.
+6. Dismissible Update Modal: Fixed modal lockdown in `AppUpdateModal.js` by unlocking Android hardware back button, header close `X`, backdrop press, and secondary "Remind Me Later" button.
+**Test Suites:** 62 passed, 62 total (598 passed, 598 total)
+**Type Check:** 0 errors (`tsc --noEmit` passed)
+**APK Artifacts:**
+- `app-arm64-v8a-release.apk` (72.81 MB)
+- `app-armeabi-v7a-release.apk` (78.02 MB)
+- `app-universal-release.apk` (229.17 MB)
+
+---
+
+## 🚀 Release: v1.2.90 (Build 1290) — 2026-11-21
+
+**Type:** Production Feature & UX Enhancement — Discover Segmented Tab Switching, Single-Line Player Controls, and Opposite-Side HUDs
+**Focus:** 
+1. Discover Tab Animation: Integrated `SegmentedControl` sliding pill animation (matching Downloads page) with `LayoutAnimation` for Movies vs. TV Series switching in Discover and its filter modal.
+2. Player Control Dock Optimization: Removed redundant "Next Ep" and "Episodes" buttons from lower control dock, relocating them into the "More" options bottom sheet.
+3. Responsive Single-Line Dock: Enforced strict `flexWrap: 'nowrap'` and adaptive button visibility so bottom controls never wrap to a second line across small or large display sizes.
+4. Opposite-Side Gesture HUD: Inverted Volume and Brightness HUD placement (Volume on right swipe renders on screen left; Brightness on left swipe renders on screen right) to eliminate user finger occlusion.
+**Test Suites:** 61 passed, 61 total (582 passed, 582 total)
+**Type Check:** 0 errors (`tsc --noEmit` passed)
+
+---
+
+## 🚀 Release: v1.2.89 (Build 1289) — 2026-11-21
+
+**Type:** Production Hotfix — Movie Banner Tap Crash & Systemic React Crashpoint Hardening
+**Focus:** Fix fatal crash on tapping movie banner on DiscoverScreen into ErrorBoundary (`ReferenceError: DeviceEventEmitter is not defined` & `TypeError: genres.map is not a function`), fix rules-of-hooks violations, guard numeric ID `.split(':')`, Hermes date parsing, and wire `ErrorBoundary` with "Return to Home" & release-mode error inspection.
+**Documentation:** `docs/features/OBSIDIAN_THEME_TAB_TRANSITION_AND_BANNER_CRASH_FIXES_V1287.md`
+**Test Suites:** 60 passed, 60 total (571 passed, 571 total)
+**Type Check:** 0 errors (`tsc --noEmit` passed)
+
+### Highlights & Architecture Fixes:
+1. **Primary Banner Crash Root Cause (`MovieDetailsScreen.js`)**:
+   - `DeviceEventEmitter.addListener(WATCHED_CHANGED_EVENT, ...)` was called during the mount `useEffect`, but `DeviceEventEmitter` was missing from `react-native` imports.
+   - Immediate runtime fatal: `ReferenceError: DeviceEventEmitter is not defined`, crashing into `ErrorBoundary` upon tapping the hero banner or any poster on `DiscoverScreen`.
+   - Fixed by importing `DeviceEventEmitter` from `react-native`.
+2. **Metadata Genre Mapping Crash (`MovieDetailsScreen.js`)**:
+   - When Cinemeta/provider returns `genres` or `genre` as a string (e.g. `"Action, Adventure"` or `"Thriller"`), `(meta.genres || meta.genre || []).slice(0, 4)` produced a string, causing `.map()` to throw `TypeError: genres.map is not a function`.
+   - Fixed via `useMemo` that always normalizes strings or arrays into a clean array of strings.
+3. **React Rules-of-Hooks Violations**:
+   - `InlineStreamList.js`: `StreamCardItem` had an early return `if (!stream) return null;` before `useMemo` and `useCallback`, causing hook-count mismatch crashes.
+   - `PlayerScreen.js`: `PlayerEpisodeItem` had an early return before `useState(false)`.
+   - Fixed by placing all hooks unconditionally at top before guards.
+4. **Defensive Guards on ID Splitting & Episode Dates**:
+   - In `MovieDetailsScreen.js`, `DiscoverScreen.js`, and `SeeAllScreen.js`, calls to `.split(':')` on raw IDs were guarded with `String(id || '').split(':')` to handle numeric TMDB IDs and null values without throwing.
+   - Hermes date formatting wrapped in safe `formatEpisodeDate` with try/catch and `!isNaN(d.getTime())`.
+5. **ErrorBoundary Resilience & Return-to-Home**:
+   - Wired `navigationRef` to `<NavigationContainer>` in `AppNavigator.js`.
+   - Added `Return to Home` button (`handleGoHome` -> `resetToHome()`) so users are never trapped on a crashed screen or forced to wipe their entire data via "Reset App Data".
+   - Added collapsible `Show Error Details` toggle in release builds for quick diagnostics.
+
+---
+
+## 🚀 Release: v1.2.88 (Build 1288) — 2026-11-21
+
+**Type:** Production Hotfix — React Navigation 7 Theme Fonts Startup Crash Fix
+**Focus:** Fix instant crash on app open caused by missing `fonts` object in custom `navTheme` supplied to `<NavigationContainer>`.
+**Documentation:** `docs/features/OBSIDIAN_THEME_TAB_TRANSITION_AND_BANNER_CRASH_FIXES_V1287.md`
+**Build time:** 2m 45s — BUILD SUCCESSFUL ✅
+**Bundle:** 4193.79 KB (1250 modules)
+**Test Suites:** 58 passed, 58 total (561 passed, 561 total)
+**Type Check:** 0 errors (`tsc --noEmit` passed)
+
+### APK Artifacts
+| APK | Size | Target Architecture |
+|-----|------|---------------------|
+| `app-arm64-v8a-release.apk` | 71.60 MB | Modern 64-bit Android Mobile (arm64-v8a) ⭐ |
+| `app-armeabi-v7a-release.apk` | 76.81 MB | 32-bit Android Devices & TV Boxes (armeabi-v7a) 📺 |
+| `app-universal-release.apk` | 227.96 MB | Universal Multi-ABI APK |
+| `app-x86_64-release.apk` | 74.93 MB | 64-bit Android Emulators / x86_64 |
+| `app-x86-release.apk` | 68.16 MB | 32-bit Android Emulators / x86 |
+
+### Highlights & Architecture Fixes:
+1. **Startup Crash Fix (`AppNavigator.js`)**:
+   - In React Navigation v7 (`@react-navigation/native` ^7.0.0), `BottomTabItem` calls `useTheme()` and directly evaluates `fonts.medium` / `fonts.regular`.
+   - Passing a custom `navTheme` without spreading `DarkTheme`/`DefaultTheme` left `fonts` as `undefined`, causing `TypeError: Cannot read properties of undefined (reading 'medium')` as soon as `MainTabs` mounted on app launch.
+   - Fixed by spreading `baseTheme` (`NavDarkTheme` / `NavDefaultTheme`) and explicitly providing fallback font structures (`regular`, `medium`, `bold`, `heavy`).
+2. **Card Defensive Guarding (`DiscoverScreen.js`)**:
+   - Added optional chaining guards across `HorizontalPoster`, `GridItem`, and `CWCard` (`item?.poster`, `item?.background`, `item?.name`) to prevent any malformed or null item from triggering render errors.
+
+---
+
+## 🚀 Release: v1.2.87 (Build 1287) — 2026-11-21
+
+**Type:** Production Polish — Obsidian Theme, Tab Transition & Banner Crash Fixes
+**Focus:** Fix tab switch white screen flicker, refactor theme to neutral obsidian cinema aesthetic, and fix crash on movie/series banner tap.
+**Documentation:** `docs/features/OBSIDIAN_THEME_TAB_TRANSITION_AND_BANNER_CRASH_FIXES_V1287.md`
+**Build time:** 3m 23s — BUILD SUCCESSFUL ✅
+**Bundle:** 4193.14 KB (1250 modules)
+**Test Suites:** 58 passed, 58 total (561 passed, 561 total)
+**Type Check:** 0 errors (`tsc --noEmit` passed)
+
+### APK Artifacts
+| APK | Size | Target Architecture |
+|-----|------|---------------------|
+| `app-arm64-v8a-release.apk` | 71.60 MB | Modern 64-bit Android Mobile (arm64-v8a) ⭐ |
+| `app-armeabi-v7a-release.apk` | 76.81 MB | 32-bit Android Devices & TV Boxes (armeabi-v7a) 📺 |
+| `app-universal-release.apk` | 227.96 MB | Universal Multi-ABI APK |
+| `app-x86_64-release.apk` | 74.93 MB | 64-bit Android Emulators / x86_64 |
+| `app-x86-release.apk` | 68.16 MB | 32-bit Android Emulators / x86 |
+
+### Highlights & Architecture Fixes:
+1. **Flicker-Free Tab Switching**:
+   - Set `animation: 'none'` on `Tab.Navigator` in `AppNavigator.js` (eliminates cross-fade flicker).
+   - Added `sceneContainerStyle={{ backgroundColor: theme.colors.background }}` to `Tab.Navigator`.
+   - Supplied dark `navTheme` with `background: theme.colors.background` to `<NavigationContainer>`, ensuring the native window canvas is never white (`#07090E`).
+2. **Obsidian Cinema Theme Refactoring**:
+   - Refactored `src/styles/theme.js` from purple-tinted surfaces to neutral obsidian carbon `#07090E` (Apple TV+ / HBO Max aesthetic).
+   - High-contrast slate typography: `#F8FAFC` (white), `#94A3B8` (slate 400 silver secondary), `#64748B` (slate 500 tertiary) replacing the previous lavender `#C4B5FD` cast.
+   - Refined 6 studio accent palettes with Cinema Amber (`#F59E0B`, `#D97706`) as default.
+3. **Banner Tap Crash Protections**:
+   - In `MovieDetailsScreen.js`: guarded `releaseStatus.label` with `String(releaseStatus?.label || 'UPCOMING').toUpperCase()`, eliminating `TypeError` crash.
+   - Scoped trailer play button target to `bannerPlayContainer` with `pointerEvents="box-none"`, wrapping only the central 62px circle in `TouchableOpacity`.
+   - Added full error handlers (`onError`, `onHttpError`, `renderError`) on trailer `<WebView>`.
+   - Guarded `Array.isArray(meta.cast)` and `Array.isArray(meta.writer)` / `Array.isArray(meta.director)` from scraping anomalies.
+   - In `DiscoverScreen.js`: added dedicated tap target for Hero Banner image & backdrop with null item guards.
+
+---
+
+## 🚀 Release: v1.2.85 (Build 1285) — 2026-11-15
+
+**Type:** Architecture Resilience & Android TV / ARMv7a Scraper Sandbox Fix
+**Focus:** Fix "no providers found" on Android TV boxes & 32-bit `armeabi-v7a` devices.
+**Documentation:** `docs/features/ANDROID_TV_ARMV7A_PROVIDER_SANDBOX_RESILIENCE_V1285.md`
+**Build time:** 5m 52s — BUILD SUCCESSFUL ✅
+**Bundle:** 4184.36 KB (1249 modules)
+**Test Suites:** 56 passed, 56 total (540 passed, 540 total)
+
+### APK Artifacts
+| APK | Size | Target Architecture |
+|-----|------|---------------------|
+| `app-arm64-v8a-release.apk` | 68.28 MB | Modern 64-bit Android Mobile & TV (arm64-v8a) ⭐ |
+| `app-armeabi-v7a-release.apk` | 73.25 MB | 32-bit Android TV Boxes & older phones (armeabi-v7a) 📺 |
+| `app-universal-release.apk` | 217.39 MB | Universal All-in-One Multi-ABI APK |
+| `app-x86_64-release.apk` | 71.45 MB | 64-bit Android Emulators / Intel PCs |
+| `app-x86-release.apk` | 65.00 MB | 32-bit Android Emulators |
+
+### Highlights & Architecture Fixes:
+1. **Offscreen WebView Layout**: Changed from `width: 0, height: 0, opacity: 0` to offscreen positioning (`top: -9999, left: -9999, width: 1, height: 1, opacity: 0.01`). Prevents Android TV SurfaceFlinger compositor from freezing background JavaScript execution.
+2. **Software Rendering (`androidLayerType="software"`)**: Avoids Mali/PowerVR GPU driver crashes on low-RAM TV SoCs.
+3. **CSP & Chromium < 59 Compatibility**: Added `child-src blob: data: self *` alongside `worker-src` so legacy Android TV WebViews do not block Web Workers.
+4. **Transparent Inline Worker Fallback**: In `sandboxDocument.ts`, emulates Web Workers in an inline execution channel if `new Worker(blob)` throws `SecurityError`.
+5. **Hermes In-Process Runner Fallback**: In `ProviderManager.js`, scrapers automatically fallback to direct in-process execution (`executeModuleInProcess`) if WebView sandbox fails or times out.
+6. **ExtensionManager Self-Healing**: Resilient initialization recovering from empty AsyncStorage states with `DEFAULT_MANIFEST`.
+
+### Version Trio Updated
+- `package.json`: `1.2.84` → `1.2.85`
+- `app.json`: `1.2.84` / `1284` → `1.2.85` / `1285`
+- `android/app/build.gradle`: `1284` / `1.2.84` → `1285` / `1.2.85`
+
+---
+
 ## 🚀 Release: v1.2.84 (Build 1284) — 2026-11-09
 
 **Type:** Version bump build — no code changes from v1.2.83

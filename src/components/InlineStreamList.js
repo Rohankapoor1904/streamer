@@ -9,6 +9,7 @@ import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import { settingsLanguageToCode, languageLabels } from '../utils/languages';
 import LanguagePill from './LanguagePill';
+import { getReleaseStatusInfo } from '../utils/releaseStatus';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
@@ -109,20 +110,20 @@ const extractStreamSpecs = (title) => {
 };
 
 const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongPress }) => {
-  const qColor = getQualityColor(stream.quality);
-  const isDirectHttp = stream.isDirectHttp;
-  const isLoopback = stream.isLoopback;
-  const isCachedDebrid = !!(stream.isCached && isDirectHttp);
-  const specs = extractStreamSpecs(stream.title || stream.name || '');
+  const streamName = stream?.name;
+  const streamAddonName = stream?.addonName;
+  const streamProviderName = stream?.providerName;
+  const streamAddonId = stream?.addonId;
 
   // Strip redundant provider name prefix when scoped inside that provider's tab
   const cleanDisplayName = useMemo(() => {
-    const raw = stream.name || stream.addonName || 'Stream';
-    const providerName = stream.addonName || stream.providerName || '';
+    if (!stream) return '';
+    const raw = streamName || streamAddonName || 'Stream';
+    const providerName = streamAddonName || streamProviderName || '';
     if (selectedTab && selectedTab !== 'All' && selectedTab !== 'all' && providerName) {
       const isMatchingTab =
         providerName.toLowerCase() === selectedTab.toLowerCase() ||
-        (stream.addonId && stream.addonId.toLowerCase().includes(selectedTab.toLowerCase()));
+        (streamAddonId && streamAddonId.toLowerCase().includes(selectedTab.toLowerCase()));
       if (isMatchingTab) {
         const prefixRegex = new RegExp(`^${providerName}\\s*[•·\\-|]\\s*`, 'i');
         if (prefixRegex.test(raw)) {
@@ -132,7 +133,26 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
       }
     }
     return raw;
-  }, [stream.name, stream.addonName, stream.providerName, stream.addonId, selectedTab]);
+  }, [stream, streamName, streamAddonName, streamProviderName, streamAddonId, selectedTab]);
+
+  const handlePress = useCallback(() => {
+    if (!stream) return;
+    try { Vibration.vibrate(12); } catch (_) {}
+    onPlay?.(stream);
+  }, [onPlay, stream]);
+
+  const handleLongPress = useCallback(() => {
+    if (!stream) return;
+    onLongPress?.(stream);
+  }, [onLongPress, stream]);
+
+  if (!stream) return null;
+
+  const qColor = getQualityColor(stream.quality);
+  const isDirectHttp = stream.isDirectHttp;
+  const isLoopback = stream.isLoopback;
+  const isCachedDebrid = !!(stream.isCached && isDirectHttp);
+  const specs = extractStreamSpecs(stream.title || stream.name || '');
 
   const cardBorder = isCachedDebrid
     ? 'rgba(163, 196, 168, 0.45)'   // sage border for cached debrid
@@ -159,15 +179,6 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
   const numSeeds = Number(stream.seeders || 0);
   const isHighSeeds = numSeeds >= 50;
   const isMediumSeeds = numSeeds >= 10 && numSeeds < 50;
-
-  const handlePress = useCallback(() => {
-    try { Vibration.vibrate(12); } catch (_) {}
-    onPlay(stream);
-  }, [onPlay, stream]);
-
-  const handleLongPress = useCallback(() => {
-    onLongPress(stream);
-  }, [onLongPress, stream]);
 
   return (
     <AnimatedCard
@@ -318,6 +329,7 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
 // Phase 1 Source Card — shown when user searches (fast, no streams yet)
 // Tap triggers Phase 2 (getMeta + getStream) for this specific provider
 const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
+  if (!source) return null;
   const qColor = getQualityColor(source.quality);
   const specs = extractStreamSpecs(source.postTitle);
   const isAddon = !!source.isAddon;
@@ -430,19 +442,6 @@ const InlineStreamList = ({
   }, [onSourceTap, loadingSourceIds]);
 
   const handlePlay = useCallback(async (stream) => {
-    // Auto-mark movie as watched
-    const id = meta?.id || meta?.imdb_id;
-    if (id) {
-      const watchedKey = `@adm_watched_${id}`;
-      try {
-        const watchedStr = await AsyncStorage.getItem(watchedKey);
-        const watched = watchedStr ? JSON.parse(watchedStr) : {};
-        watched['movie'] = true;
-        await AsyncStorage.setItem(watchedKey, JSON.stringify(watched));
-      } catch (e) {
-        console.error('Failed to auto-mark movie as watched:', e);
-      }
-    }
     try {
       if (stream.isTorrent) {
         if (!stream.infoHash) { Alert.alert('Stream Not Playable', 'This torrent stream has no info hash.'); return; }
@@ -575,8 +574,9 @@ const InlineStreamList = ({
   const sortedStreams = React.useMemo(() => {
     const rankMap = (typeof QUALITY_RANK !== 'undefined' && QUALITY_RANK) || { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
     const LOOPBACK_RE = /^(127\.0\.0\.1|localhost|::1)/i;
+    const rawStreams = Array.isArray(streams) ? streams : [];
 
-    const mapped = [...streams].map(s => {
+    const mapped = rawStreams.filter(Boolean).map(s => {
       let hostname = '';
       if (s.url) {
         const match = s.url.match(/^https?:\/\/([^/?#:]+)/i);
@@ -639,13 +639,14 @@ const InlineStreamList = ({
     ...sortedStreams.map((s) => s.addonName || s.addonId || 'Unknown')
   ])];
 
+   const safeSources = Array.isArray(sources) ? sources.filter(Boolean) : [];
   const filteredSources = activeAddonTab === 'All'
-    ? sources
-    : sources.filter(s => (s.providerName || s.providerValue) === activeAddonTab);
+    ? safeSources
+    : safeSources.filter(s => (s.providerName || s.providerValue) === activeAddonTab);
 
   const displayStreams = activeAddonTab === 'All'
     ? sortedStreams
-    : sortedStreams.filter(s => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
+    : (Array.isArray(sortedStreams) ? sortedStreams : []).filter(s => s && (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
 
   // Live per-provider status roll-up (searching / available / unavailable / error)
   const statusEntries = Object.values(providerStatuses || {});
@@ -662,6 +663,23 @@ const InlineStreamList = ({
 
   return (
     <View style={{ marginTop: 18 }}>
+      {(() => {
+        const relInfo = getReleaseStatusInfo(meta);
+        if (!relInfo?.isUnreleased) return null;
+        return (
+          <View style={[localStyles.unreleasedBanner, { backgroundColor: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.35)' }]}>
+            <Ionicons name="alert-circle" size={19} color="#F59E0B" style={{ marginTop: 1 }} />
+            <View style={{ flex: 1, marginLeft: 8 }}>
+              <Text style={[localStyles.unreleasedBannerTitle, { color: '#F59E0B' }]}>
+                {`Unreleased Title (${relInfo?.label || 'Coming Soon'})`}
+              </Text>
+              <Text style={[localStyles.unreleasedBannerText, { color: theme.colors.textSecondary }]}>
+                This title has not officially released yet. Streams scraped from providers may be trailers, teasers, or incorrect matches.
+              </Text>
+            </View>
+          </View>
+        );
+      })()}
       {isGatewayConnecting && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.65)', zIndex: 99, alignItems: 'center', justifyContent: 'center' }}>
           <ActivityIndicator size="large" color={theme.colors.primary} />
@@ -733,9 +751,9 @@ const InlineStreamList = ({
             <Ionicons
               name={activeTabStatus.status === 'searching' ? 'search' : activeTabStatus.status === 'error' ? 'alert-circle-outline' : 'information-circle-outline'}
               size={15}
-              color={activeTabStatus.status === 'error' ? theme.colors.error : theme.colors.textSecondary}
+              color={activeTabStatus.status === 'error' ? (theme?.colors?.error || '#EF4444') : (theme?.colors?.textSecondary || '#94A3B8')}
             />
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', flex: 1 }}>
+            <Text style={{ color: theme?.colors?.textSecondary || '#94A3B8', fontSize: 12.5, fontWeight: '600', flex: 1 }}>
               {activeTabStatus.status === 'searching'
                 ? `Searching ${activeTabStatus.providerName}…`
                 : activeTabStatus.status === 'error'
@@ -842,6 +860,23 @@ const localStyles = StyleSheet.create({
   showMoreText: {
     fontSize: 14,
     fontWeight: '700',
+  },
+  unreleasedBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  unreleasedBannerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  unreleasedBannerText: {
+    fontSize: 11.5,
+    lineHeight: 16,
   },
 });
 

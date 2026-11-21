@@ -26,6 +26,7 @@ import { extensionManager } from '../utils/ExtensionManager';
 import { settingsLanguageToCode, languageLabels } from '../utils/languages';
 import AnimatedCard from '../components/AnimatedCard';
 import LanguagePill from '../components/LanguagePill';
+import { getReleaseStatusInfo } from '../utils/releaseStatus';
 
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
@@ -563,6 +564,7 @@ const StreamListScreen = ({ route, navigation }) => {
     targetAddonName,
   } = route.params || {};
 
+  const unreleasedInfo = useMemo(() => getReleaseStatusInfo(meta) || { isUnreleased: false, label: '' }, [meta]);
   const hasTargetChoice = Boolean(targetProvider || targetAddon || targetAddonId);
 
   const targetSourceCard = useMemo(() => {
@@ -1146,22 +1148,6 @@ const StreamListScreen = ({ route, navigation }) => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
-    // Auto-mark watched state for series/movies
-    if (id) {
-      const watchedKey = `@adm_watched_${id}`;
-      try {
-        const watchedStr = await AsyncStorage.getItem(watchedKey);
-        const watched = watchedStr ? JSON.parse(watchedStr) : {};
-        if (streamType === 'series' && season !== undefined && episode !== undefined) {
-          watched[`${season}:${episode}`] = true;
-        } else if (streamType === 'movie') {
-          watched['movie'] = true;
-        }
-        await AsyncStorage.setItem(watchedKey, JSON.stringify(watched));
-      } catch (e) {
-        console.error('Failed to auto-mark watched state:', e);
-      }
-    }
     try {
       if (stream.isTorrent) {
         if (!stream.infoHash) {
@@ -1203,7 +1189,7 @@ const StreamListScreen = ({ route, navigation }) => {
           stream: stream,
           selectedStream: stream,
           availableStreams: sortStreams(streams),
-          targetProvider: stream.addonId?.replace('provider.', '') || targetProvider || null,
+          targetProvider: stream.addonId?.replace('provider.', '') || stream.providerValue || targetProvider || null,
           targetProviderName: stream.addonName || targetProviderName || null,
           targetAddonId: stream.addonId || null,
           targetAddonName: stream.addonName || null,
@@ -1233,7 +1219,7 @@ const StreamListScreen = ({ route, navigation }) => {
           selectedStream: stream,
           headers: stream.headers || null,
           availableStreams: sortStreams(streams),
-          targetProvider: stream.addonId?.replace('provider.', '') || targetProvider || null,
+          targetProvider: stream.addonId?.replace('provider.', '') || stream.providerValue || targetProvider || null,
           targetProviderName: stream.addonName || targetProviderName || null,
           targetAddonId: stream.addonId || null,
           targetAddonName: stream.addonName || null,
@@ -1433,63 +1419,88 @@ const StreamListScreen = ({ route, navigation }) => {
           keyExtractor={(item, index) => `${item.addonId || item.addonName || 'stream'}-${item.url || item.infoHash || ''}-${index}`}
           estimatedItemSize={95}
           ListHeaderComponent={
-            filteredSources.length > 0 ? (
-              <View style={{ marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
-                    Available Sources ({filteredSources.length})
-                  </Text>
-                  {hasTargetChoice ? (
-                    <TouchableOpacity onPress={handleSearchAllProviders} disabled={loadingStreams} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <Ionicons name="search-outline" size={12} color={theme.colors.primary} />
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.primary }}>
-                        Search All Sources
+            <View style={{ marginBottom: 16 }}>
+              {unreleasedInfo?.isUnreleased && (
+                <View style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                  borderColor: 'rgba(245, 158, 11, 0.35)',
+                  borderWidth: 1,
+                  borderRadius: 12,
+                  padding: 12,
+                  marginBottom: 14,
+                  gap: 10,
+                }}>
+                  <Ionicons name="information-circle" size={20} color="#F59E0B" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#F59E0B', marginBottom: 2 }}>
+                      {unreleasedInfo.label || 'Upcoming Release'}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: 'rgba(255, 255, 255, 0.7)', lineHeight: 16 }}>
+                      This title has not been officially released yet. Any available streams may be trailers, teasers, or placeholders.
+                    </Text>
+                  </View>
+                </View>
+              )}
+              {filteredSources.length > 0 && (
+                <View>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
+                      Available Sources ({filteredSources.length})
+                    </Text>
+                    {hasTargetChoice ? (
+                      <TouchableOpacity onPress={handleSearchAllProviders} disabled={loadingStreams} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <Ionicons name="search-outline" size={12} color={theme.colors.primary} />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: theme.colors.primary }}>
+                          Search All Sources
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>
+                        Tap to load streams
                       </Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.primary }}>
-                      Tap to load streams
+                    )}
+                  </View>
+                  {Object.keys(providerStatuses).length > 0 && (
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textSecondary, marginBottom: 6 }}>
+                      {Object.values(providerStatuses).filter(s => s?.status === 'available').length} found
+                      {Object.values(providerStatuses).some(s => s?.status === 'searching') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'searching').length} checking` : ''}
+                      {Object.values(providerStatuses).some(s => s?.status === 'unavailable') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'unavailable').length} no match` : ''}
+                      {Object.values(providerStatuses).some(s => s?.status === 'error') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'error').length} failed` : ''}
                     </Text>
                   )}
+                  {filteredSources.map((source, idx) => (
+                    <SourceCardItem
+                      key={`series-source-${source.providerValue}-${idx}`}
+                      source={source}
+                      index={idx}
+                      theme={theme}
+                      onTap={handleSourceTap}
+                      isLoading={loadingSourceIds.has(source.providerValue)}
+                      hasError={failedSourceIds.has(source.providerValue)}
+                    />
+                  ))}
+
+                  {displayStreams.length === 0 && !loadingStreams && (
+                    <View style={{ alignItems: 'center', paddingVertical: 14, marginVertical: 4 }}>
+                      <Ionicons name="flash-outline" size={22} color={theme.colors.primary} style={{ opacity: 0.7, marginBottom: 4 }} />
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', textAlign: 'center' }}>
+                        Tap any provider or addon above to load streams
+                      </Text>
+                    </View>
+                  )}
+
+                  {displayStreams.length > 0 && (
+                    <View style={{ marginTop: 14, marginBottom: 4 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
+                        Playable Streams ({displayStreams.length})
+                      </Text>
+                    </View>
+                  )}
                 </View>
-                {Object.keys(providerStatuses).length > 0 && (
-                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textSecondary, marginBottom: 6 }}>
-                    {Object.values(providerStatuses).filter(s => s?.status === 'available').length} found
-                    {Object.values(providerStatuses).some(s => s?.status === 'searching') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'searching').length} checking` : ''}
-                    {Object.values(providerStatuses).some(s => s?.status === 'unavailable') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'unavailable').length} no match` : ''}
-                    {Object.values(providerStatuses).some(s => s?.status === 'error') ? ` • ${Object.values(providerStatuses).filter(s => s?.status === 'error').length} failed` : ''}
-                  </Text>
-                )}
-                {filteredSources.map((source, idx) => (
-                  <SourceCardItem
-                    key={`series-source-${source.providerValue}-${idx}`}
-                    source={source}
-                    index={idx}
-                    theme={theme}
-                    onTap={handleSourceTap}
-                    isLoading={loadingSourceIds.has(source.providerValue)}
-                    hasError={failedSourceIds.has(source.providerValue)}
-                  />
-                ))}
-
-                {displayStreams.length === 0 && !loadingStreams && (
-                  <View style={{ alignItems: 'center', paddingVertical: 14, marginVertical: 4 }}>
-                    <Ionicons name="flash-outline" size={22} color={theme.colors.primary} style={{ opacity: 0.7, marginBottom: 4 }} />
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', textAlign: 'center' }}>
-                      Tap any provider or addon above to load streams
-                    </Text>
-                  </View>
-                )}
-
-                {displayStreams.length > 0 && (
-                  <View style={{ marginTop: 14, marginBottom: 4 }}>
-                    <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary, letterSpacing: 0.3 }}>
-                      Playable Streams ({displayStreams.length})
-                    </Text>
-                  </View>
-                )}
-              </View>
-            ) : null
+              )}
+            </View>
           }
           ListFooterComponent={
             loadingStreams ? (

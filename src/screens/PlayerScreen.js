@@ -49,6 +49,7 @@ import {
     StatusBar,
     findNodeHandle,
     NativeModules,
+    useWindowDimensions,
 } from 'react-native';
 import * as NavigationBar from 'expo-navigation-bar';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
@@ -608,6 +609,7 @@ const BottomMenuRow = React.memo(({
     torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
     contentFit = 'contain', muted = false, _isExternalLoading = false,
     isSeries = false, hasEpisodes = false, onEpisodesOpen,
+    nextEpisodeObj = null, onNextEpisode,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
     onCycleContentFit, _onExternalPlay, _onTrimOpen,
     audioLabel, activeQualityLabel, activeVideoHeight = 0,
@@ -624,7 +626,26 @@ const BottomMenuRow = React.memo(({
     _onStreamsOpen,
     onMoreOpen,
     onPip,
+    showFit: propShowFit,
+    showSpeed: propShowSpeed,
+    showPip: propShowPip,
+    showSnapshot: propShowSnapshot,
+    showFiles: propShowFiles,
 }) => {
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+    const isPortrait = windowWidth < windowHeight;
+    const availableWidth = isPortrait ? windowWidth : Math.max(windowWidth, windowHeight);
+
+    // Responsive single-line overflow control:
+    // Core controls (Audio, Subtitles, Quality, More) always stay on the main bar in one line.
+    // Additional buttons are progressively displayed when screen width allows.
+    // Overflow/leftover buttons are cleanly accessible in the "More" options modal.
+    const showFit = typeof propShowFit === 'boolean' ? propShowFit : (availableWidth >= 460); // showFit = availableWidth >= 460
+    const showSpeed = typeof propShowSpeed === 'boolean' ? propShowSpeed : (availableWidth >= 560); // showSpeed = availableWidth >= 560
+    const showPip = typeof propShowPip === 'boolean' ? propShowPip : (availableWidth >= 670); // showPip = availableWidth >= 670
+    const showSnapshot = typeof propShowSnapshot === 'boolean' ? propShowSnapshot : (availableWidth >= 780); // showSnapshot = availableWidth >= 780
+    const showFiles = typeof propShowFiles === 'boolean' ? propShowFiles : (availableWidth >= 880 && torrentFilesCount > 1);
+
     const subtitleLabel = selectedTextTrack === -1
         ? 'None'
         : (() => {
@@ -652,157 +673,171 @@ const BottomMenuRow = React.memo(({
     const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
 
     return (
-        <ScrollView
+        <View
             style={styles.bottomMenuScroll}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.bottomMenuRow}
+            onLayout={(e) => {
+                const w = Math.round(e.nativeEvent.layout.width);
+                if (w > 0 && Math.abs(w - measuredWidth) > 8) {
+                    setMeasuredWidth(w);
+                }
+            }}
         >
-            {/* 1. Audio Track (Vega Parity: waveform icon + Language) */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onAudioOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="Audio Track"
-            >
-                <MaterialCommunityIcons
-                    name="waveform"
-                    size={19}
-                    color={isAudioActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, isAudioActive && { color: accentColor }]}>
-                    {displayAudioLabel}
-                </Text>
-            </TouchableOpacity>
-
-            {/* 2. Subtitles Track (Vega Parity: subtitles-outline icon + Language or 'None') */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onSubtitleOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="Subtitles"
-            >
-                <MaterialCommunityIcons
-                    name="subtitles-outline"
-                    size={19}
-                    color={selectedTextTrack !== -1 ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]}>
-                    {subtitleLabel}
-                </Text>
-            </TouchableOpacity>
-
-            {/* 3. Playback Speed */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onSpeedOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="Playback Speed"
-            >
-                <Ionicons
-                    name="speedometer-outline"
-                    size={17}
-                    color={isSpeedCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]}>
-                    {`${SPEED_OPTIONS[speedIndex]}x`}
-                </Text>
-            </TouchableOpacity>
-
-            {/* 4. Picture in Picture */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onPip}
-                activeOpacity={0.7}
-                accessibilityLabel="Picture in Picture"
-            >
-                <MaterialCommunityIcons
-                    name="picture-in-picture-bottom-right-outline"
-                    size={19}
-                    color="rgba(255, 255, 255, 0.85)"
-                />
-                <Text style={styles.menuButtonText}>PIP</Text>
-            </TouchableOpacity>
-
-            {/* 5. Quality / Resolution */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onQualityOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="Quality"
-            >
-                <MaterialCommunityIcons
-                    name="high-definition"
-                    size={20}
-                    color={isQualityCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]}>
-                    {activeQualityLabel}
-                </Text>
-            </TouchableOpacity>
-
-            {/* 6. Aspect Ratio / Content Fit */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onCycleContentFit}
-                activeOpacity={0.7}
-                accessibilityLabel="Aspect Ratio"
-            >
-                <MaterialCommunityIcons
-                    name="fit-to-screen-outline"
-                    size={19}
-                    color={isAspectCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, isAspectCustom && { color: accentColor }]}>
-                    {CONTENT_FIT_LABELS[contentFit]}
-                </Text>
-            </TouchableOpacity>
-
-                    {/* Quick snapshot action */}
-                    <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onTakeSnapshot}
-                activeOpacity={0.7}
-                accessibilityLabel="Take Snapshot"
-            >
-                <Ionicons name="camera-outline" size={18} color="rgba(255, 255, 255, 0.85)" />
-                <Text style={styles.menuButtonText}>Snapshot</Text>
-            </TouchableOpacity>
-
-            {/* Torrent Files (if multi-file torrent) */}
-            {torrentFilesCount > 1 && (
+            <View style={styles.bottomMenuRow}>
+                {/* 1. Audio Track */}
                 <TouchableOpacity
                     style={styles.menuButton}
-                    onPress={onFilesOpen}
+                    onPress={onAudioOpen}
                     activeOpacity={0.7}
-                    accessibilityLabel={`Files (${torrentFilesCount})`}
+                    accessibilityLabel="Audio Track"
                 >
-                    <Ionicons name="list-outline" size={17} color={accentColor} />
-                    <Text style={[styles.menuButtonText, { color: accentColor }]}>
-                        {`Files (${torrentFilesCount})`}
+                    <MaterialCommunityIcons
+                        name="waveform"
+                        size={18}
+                        color={isAudioActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                    />
+                    <Text style={[styles.menuButtonText, isAudioActive && { color: accentColor }]} numberOfLines={1}>
+                        {displayAudioLabel}
                     </Text>
                 </TouchableOpacity>
-            )}
 
-            {/* More Options / Quick Settings */}
-            <TouchableOpacity
-                style={styles.menuButton}
-                onPress={onMoreOpen}
-                activeOpacity={0.7}
-                accessibilityLabel="More Options"
-            >
-                <Ionicons
-                    name="ellipsis-horizontal-circle-outline"
-                    size={17}
-                    color={isMoreActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                />
-                <Text style={[styles.menuButtonText, isMoreActive && { color: accentColor }]}>
-                    More
-                </Text>
-                {isMoreActive && (
-                    <View style={[styles.activeDotIndicator, { backgroundColor: accentColor }]} />
+                {/* 2. Subtitles Track */}
+                <TouchableOpacity
+                    style={styles.menuButton}
+                    onPress={onSubtitleOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel="Subtitles"
+                >
+                    <MaterialCommunityIcons
+                        name="subtitles-outline"
+                        size={18}
+                        color={selectedTextTrack !== -1 ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                    />
+                    <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]} numberOfLines={1}>
+                        {subtitleLabel}
+                    </Text>
+                </TouchableOpacity>
+
+                {/* 3. Playback Speed (conditionally visible on bar, always in More) */}
+                {showSpeed && (
+                    <TouchableOpacity
+                        style={styles.menuButton}
+                        onPress={onSpeedOpen}
+                        activeOpacity={0.7}
+                        accessibilityLabel="Playback Speed"
+                    >
+                        <Ionicons
+                            name="speedometer-outline"
+                            size={16}
+                            color={isSpeedCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                        />
+                        <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]} numberOfLines={1}>
+                            {`${SPEED_OPTIONS[speedIndex]}x`}
+                        </Text>
+                    </TouchableOpacity>
                 )}
-            </TouchableOpacity>
-        </ScrollView>
+
+                {/* 4. Picture in Picture (conditionally visible on bar, always in More) */}
+                {showPip && (
+                    <TouchableOpacity
+                        style={styles.menuButton}
+                        onPress={onPip}
+                        activeOpacity={0.7}
+                        accessibilityLabel="Picture in Picture"
+                    >
+                        <MaterialCommunityIcons
+                            name="picture-in-picture-bottom-right-outline"
+                            size={18}
+                            color="rgba(255, 255, 255, 0.85)"
+                        />
+                        <Text style={styles.menuButtonText} numberOfLines={1}>PIP</Text>
+                    </TouchableOpacity>
+                )}
+
+                {/* 5. Quality / Resolution (always on bar) */}
+                <TouchableOpacity
+                    style={styles.menuButton}
+                    onPress={onQualityOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel="Quality"
+                >
+                    <MaterialCommunityIcons
+                        name="high-definition"
+                        size={19}
+                        color={isQualityCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                    />
+                    <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]} numberOfLines={1}>
+                        {activeQualityLabel}
+                    </Text>
+                </TouchableOpacity>
+
+                {/* 6. Aspect Ratio / Content Fit (conditionally visible on bar, always in More) */}
+                {showFit && (
+                    <TouchableOpacity
+                        style={styles.menuButton}
+                        onPress={onCycleContentFit}
+                        activeOpacity={0.7}
+                        accessibilityLabel="Aspect Ratio"
+                    >
+                        <MaterialCommunityIcons
+                            name="fit-to-screen-outline"
+                            size={18}
+                            color={isAspectCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                        />
+                        <Text style={[styles.menuButtonText, isAspectCustom && { color: accentColor }]} numberOfLines={1}>
+                            {CONTENT_FIT_LABELS[contentFit]}
+                        </Text>
+                    </TouchableOpacity>
+                )}
+
+                {/* 7. Quick snapshot action (conditionally visible on bar, always in More) */}
+                {showSnapshot && (
+                    <TouchableOpacity
+                        style={styles.menuButton}
+                        onPress={onTakeSnapshot}
+                        activeOpacity={0.7}
+                        accessibilityLabel="Take Snapshot"
+                    >
+                        <Ionicons name="camera-outline" size={17} color="rgba(255, 255, 255, 0.85)" />
+                        <Text style={styles.menuButtonText} numberOfLines={1}>Snapshot</Text>
+                    </TouchableOpacity>
+                )}
+
+                {/* 8. Torrent Files (if multi-file torrent and wide screen; always in More) */}
+                {showFiles && (
+                    <TouchableOpacity
+                        style={styles.menuButton}
+                        onPress={onFilesOpen}
+                        activeOpacity={0.7}
+                        accessibilityLabel={`Files (${torrentFilesCount})`}
+                    >
+                        <Ionicons name="list-outline" size={16} color={accentColor} />
+                        <Text style={[styles.menuButtonText, { color: accentColor }]} numberOfLines={1}>
+                            {`Files (${torrentFilesCount})`}
+                        </Text>
+                    </TouchableOpacity>
+                )}
+
+                {/* 9. More Options / Quick Settings (Always present at the end of the line) */}
+                <TouchableOpacity
+                    style={styles.menuButton}
+                    onPress={onMoreOpen}
+                    activeOpacity={0.7}
+                    accessibilityLabel="More Options"
+                >
+                    <Ionicons
+                        name="ellipsis-horizontal-circle-outline"
+                        size={16}
+                        color={isMoreActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                    />
+                    <Text style={[styles.menuButtonText, isMoreActive && { color: accentColor }]} numberOfLines={1}>
+                        More
+                    </Text>
+                    {isMoreActive && (
+                        <View style={[styles.activeDotIndicator, { backgroundColor: accentColor }]} />
+                    )}
+                </TouchableOpacity>
+            </View>
+        </View>
     );
 });
 
@@ -813,11 +848,13 @@ const PlayerEpisodeItem = React.memo(({
     isActive,
     fallbackUri,
     imdbId,
-    onSelect
+    onSelect,
+    accentColor = '#3B82F6',
 }) => {
+    const [imgError, setImgError] = useState(false);
+    if (!ep) return null;
     const epSeason = ep.season ?? 1;
     const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
-    const [imgError, setImgError] = useState(false);
 
     let rawThumb = ep.thumbnail || ep.still_path || ep.image || ep.poster || null;
     if (rawThumb && typeof rawThumb === 'string') {
@@ -889,7 +926,7 @@ const PlayerEpisodeItem = React.memo(({
                 ) : null}
             </View>
             {isActive && (
-                <Ionicons name="play-circle" size={22} color={playerTheme?.colors?.primary || '#3B82F6'} />
+                <Ionicons name="play-circle" size={22} color={accentColor || '#3B82F6'} />
             )}
         </TouchableOpacity>
     );
@@ -900,6 +937,14 @@ export default function PlayerScreen() {
     const navigation = useNavigation();
     const route = useRoute();
     const insets = useSafeAreaInsets();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+    const isPortrait = windowWidth < windowHeight;
+    const availableControlsWidth = isPortrait ? windowWidth : Math.max(windowWidth, windowHeight);
+    const isFitOnBar = availableControlsWidth >= 460;
+    const isSpeedOnBar = availableControlsWidth >= 560;
+    const isPipOnBar = availableControlsWidth >= 670;
+    const isSnapshotOnBar = availableControlsWidth >= 780;
+    const isFilesOnBar = availableControlsWidth >= 880;
     const { setIsPlayerActive, settings, addClipDownload, addons } = useDownloadApp();
     // Accent-aware player skin: the loading intro, spinners and highlights
     // follow the accent chosen in Settings instead of a hardcoded violet.
@@ -2100,6 +2145,24 @@ export default function PlayerScreen() {
         if (!routeId || !safeUrl) return Promise.resolve();
         // Lower threshold from 5s to 2s so quick saves / pauses are never lost on exit
         if (pos <= 2 || (dur > 0 && pos >= dur * 0.95)) return Promise.resolve();
+
+        const savedQuality = (selectedQuality && selectedQuality !== 'Auto')
+            ? selectedQuality
+            : (QUALITY_OPTIONS[qualityIndex] && QUALITY_OPTIONS[qualityIndex] !== 'Auto')
+                ? QUALITY_OPTIONS[qualityIndex]
+                : (initialQuality && initialQuality !== 'Auto')
+                    ? initialQuality
+                    : route.params?.quality || (streamsList[selectedStreamIndex]?.quality) || undefined;
+
+        const activeStreamItem = (Array.isArray(streamsList) && selectedStreamIndex >= 0 && selectedStreamIndex < streamsList.length)
+            ? streamsList[selectedStreamIndex]
+            : (route.params?.stream || route.params?.selectedStream || null);
+
+        const savedServer = route.params?.server
+            || activeStreamItem?.server
+            || activeStreamItem?.name
+            || undefined;
+
         return ContinueWatching.saveContinuePosition({
             id: routeId,
             url: safeUrl,
@@ -2113,6 +2176,8 @@ export default function PlayerScreen() {
             episode: isSeries ? currentEpisode : undefined,
             mediaType: isSeries ? 'series' : 'movie',
             seriesId: isSeries ? (id ? String(id).split(':')[0] : undefined) : undefined,
+            quality: savedQuality || undefined,
+            server: savedServer || undefined,
             targetProvider: route.params?.targetProvider || null,
             targetProviderName: route.params?.targetProviderName || null,
             targetAddonId: route.params?.targetAddonId || null,
@@ -2136,7 +2201,12 @@ export default function PlayerScreen() {
         id,
         route.params,
         activeHeaders,
-        meta
+        meta,
+        selectedQuality,
+        qualityIndex,
+        initialQuality,
+        streamsList,
+        selectedStreamIndex
     ]);
 
     // Audio mode + volume & brightness sync setup
@@ -3623,8 +3693,9 @@ export default function PlayerScreen() {
                 const pos = seekPositionRef.current;
                 const dur = vlcDurationRef.current;
                 if (routeId && pos > 5) {
-                    if (dur > 0 && pos >= dur * 0.95) {
+                    if (dur > 0 && pos >= dur * 0.90) {
                         void ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
+                        void ContinueWatching.markWatched(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
                     } else {
                         saveCurrentProgress(pos, dur);
                     }
@@ -4052,8 +4123,9 @@ export default function PlayerScreen() {
         // Persist continue-watching state in background so back transition never waits on storage I/O.
         void (async () => {
             try {
-                if (exitDuration > 0 && exitPosition >= exitDuration * 0.95) {
+                if (exitDuration > 0 && exitPosition >= exitDuration * 0.90) {
                     await ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
+                    await ContinueWatching.markWatched(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
                 } else if (exitPosition > 2) {
                     saveCurrentProgress(exitPosition, exitDuration);
                 }
@@ -4437,6 +4509,28 @@ export default function PlayerScreen() {
         return `Audio: ${formatAudioShortcode(currentAudioLabel)}`;
     }, [currentAudioLabel]);
 
+    const displayAudioShortLabel = useMemo(() => {
+        return audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
+    }, [audioLabel]);
+
+    const activeSubtitleLabel = useMemo(() => {
+        if (selectedTextTrack === -1) return 'None';
+        const found = availableTextTracks.find(t => t.id === selectedTextTrack);
+        const name = found?.name;
+        if (!name) return `Track ${selectedTextTrack}`;
+        const lower = name.toLowerCase();
+        if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'Hindi';
+        if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'English';
+        if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'Spanish';
+        if (lower.includes('french') || lower === 'fr' || lower === 'fra') return 'French';
+        if (lower.includes('german') || lower === 'de' || lower === 'ger') return 'German';
+        if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'Tamil';
+        if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'Telugu';
+        if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'Korean';
+        if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'Japanese';
+        return name.length > 10 ? name.slice(0, 10) : name;
+    }, [selectedTextTrack, availableTextTracks]);
+
     const activeQualityLabel = useMemo(() => {
         if (selectedQuality && selectedQuality !== 'Auto') return selectedQuality;
         const selected = QUALITY_OPTIONS[qualityIndex];
@@ -4714,6 +4808,7 @@ export default function PlayerScreen() {
             try {
                 if (exitDuration > 0 && exitPosition >= exitDuration * 0.90) {
                     await ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
+                    await ContinueWatching.markWatched(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
                 } else if (exitPosition > 2) {
                     saveCurrentProgress(exitPosition, exitDuration);
                 }
@@ -4825,6 +4920,30 @@ export default function PlayerScreen() {
                 } catch (_) {}
             }
 
+            // 3.2b Retry without postLink if initial provider lookup returned empty
+            if (foundStreams.length === 0 && currentTargetProvider && currentTargetPostLink) {
+                try {
+                    const pStreams = await extensionManager.getStreamForProvider(
+                        currentTargetProvider,
+                        null,
+                        {
+                            ...(meta || {}),
+                            id: meta?.id || id,
+                            type: 'series',
+                            season: targetS,
+                            episode: targetE,
+                            targetPostTitle: currentTargetPostTitle,
+                        },
+                        'series',
+                        targetS,
+                        targetE
+                    );
+                    if (Array.isArray(pStreams) && pStreams.length > 0) {
+                        foundStreams = pStreams;
+                    }
+                } catch (_) {}
+            }
+
             // Try current Addon
             let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
             if (!effectiveStreamId) {
@@ -4907,6 +5026,7 @@ export default function PlayerScreen() {
                         setStreamsList(foundStreams);
                         setActiveStreamUrl(playableNextUrl);
                         setActiveHeaders(topStream.headers || null);
+                        setSelectedAudioIndex(0);
                         setSelectedStreamIndex(chosenIndex);
                         navigation.setParams({
                             url: playableNextUrl,
@@ -4914,6 +5034,11 @@ export default function PlayerScreen() {
                             episode: targetE,
                             title: epLabel,
                             startTime: 0,
+                            languageUrls: topStream.languageUrls || null,
+                            headers: topStream.headers || null,
+                            selectedStream: topStream,
+                            quality: topStream.quality || topStream.name || null,
+                            server: topStream.server || topStream.name || null,
                             targetProvider: topStream.addonId?.replace('provider.', '') || currentTargetProvider || null,
                             targetAddonId: topStream.addonId || null,
                             targetAddonName: topStream.addonName || null,
@@ -5176,6 +5301,7 @@ export default function PlayerScreen() {
         try {
             if (routeId) {
                 void ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
+                void ContinueWatching.markWatched(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
             }
         } catch (_) {}
         if (isSeries && nextEpisodeObj) {
@@ -5434,8 +5560,8 @@ export default function PlayerScreen() {
                                 <Animated.View
                                     style={[
                                         isBrightness
-                                            ? [styles.classicControlOverlayLeft, { left: Math.max(26, (insets?.left || 0) + 16) }]
-                                            : [styles.classicControlOverlayRight, { right: Math.max(26, (insets?.right || 0) + 16) }],
+                                            ? [styles.classicControlOverlayRight, { right: Math.max(26, (insets?.right || 0) + 16) }]
+                                            : [styles.classicControlOverlayLeft, { left: Math.max(26, (insets?.left || 0) + 16) }],
                                         {
                                             opacity: indicatorFadeAnim,
                                             transform: [{ scale: indicatorScaleAnim }],
@@ -5892,6 +6018,8 @@ export default function PlayerScreen() {
                                 isSeries={isSeries}
                                 hasEpisodes={Array.isArray(episodesList) && episodesList.length > 1}
                                 onEpisodesOpen={onEpisodesOpenCb}
+                                nextEpisodeObj={nextEpisodeObj}
+                                onNextEpisode={handlePlayNextEpisode}
                                 onFilesOpen={onFilesOpenCb}
                                 onSubtitleOpen={onSubtitleOpenCb}
                                 onAudioOpen={onAudioOpenCb}
@@ -5914,6 +6042,11 @@ export default function PlayerScreen() {
                                 availableAudioTracksCount={availableAudioTracks?.length || 0}
                                 selectedAudioTrack={selectedVlcAudioTrack}
                                 onMoreOpen={onMoreOpenCb}
+                                showFit={isFitOnBar}
+                                showSpeed={isSpeedOnBar}
+                                showPip={isPipOnBar}
+                                showSnapshot={isSnapshotOnBar}
+                                showFiles={isFilesOnBar && torrentFiles.length > 1}
                             />
                         </LinearGradient>
                 </Animated.View>
@@ -6290,59 +6423,87 @@ export default function PlayerScreen() {
 
                         <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
                             <View style={styles.moreOptionsGrid}>
-                                {/* Playback & Framing */}
-                                <Text style={styles.moreSectionTitle}>Playback & Framing</Text>
+                                {/* Playback & Framing - only show actions that are NOT currently displayed on the player bar */}
+                                {(!isSpeedOnBar || !isFitOnBar || !isPipOnBar) && (
+                                    <>
+                                        <Text style={styles.moreSectionTitle}>Playback & Framing</Text>
 
-                                {/* Playback Speed */}
-                                <TouchableOpacity
-                                    style={styles.moreOptionItem}
-                                    onPress={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(167, 139, 250, 0.15)' }]}>
-                                        <Ionicons name="speedometer-outline" size={20} color={accentColor} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.moreOptionLabel}>Speed</Text>
-                                        <Text style={styles.moreOptionValue}>{`${SPEED_OPTIONS[speedIndex]}x`}</Text>
-                                    </View>
-                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
-                                </TouchableOpacity>
+                                        {/* Playback Speed (only shown in More if not on bottom bar) */}
+                                        {!isSpeedOnBar && (
+                                            <TouchableOpacity
+                                                style={styles.moreOptionItem}
+                                                onPress={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(167, 139, 250, 0.15)' }]}>
+                                                    <Ionicons name="speedometer-outline" size={20} color={accentColor} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.moreOptionLabel}>Speed</Text>
+                                                    <Text style={styles.moreOptionValue}>{`${SPEED_OPTIONS[speedIndex]}x`}</Text>
+                                                </View>
+                                                <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                            </TouchableOpacity>
+                                        )}
 
-                                {/* Resolution / Quality */}
-                                <TouchableOpacity
-                                    style={styles.moreOptionItem}
-                                    onPress={() => { setMoreMenuOpen(false); setQualityMenuOpen(true); }}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
-                                        <Ionicons name={qualityIconName} size={20} color={accentColor} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.moreOptionLabel}>Quality</Text>
-                                        <Text style={styles.moreOptionValue}>{activeQualityLabel}</Text>
-                                    </View>
-                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
-                                </TouchableOpacity>
+                                        {/* Aspect / Content Fit (only shown in More if not on bottom bar) */}
+                                        {!isFitOnBar && (
+                                            <TouchableOpacity
+                                                style={styles.moreOptionItem}
+                                                onPress={cycleContentFit}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(255, 255, 255, 0.1)' }]}>
+                                                    <Ionicons name="expand-outline" size={20} color="#fff" />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.moreOptionLabel}>Aspect Ratio</Text>
+                                                    <Text style={styles.moreOptionValue}>{CONTENT_FIT_LABELS[contentFit]}</Text>
+                                                </View>
+                                                <Ionicons name="sync-outline" size={16} color="rgba(255,255,255,0.4)" />
+                                            </TouchableOpacity>
+                                        )}
 
-                                {/* Aspect / Content Fit */}
-                                <TouchableOpacity
-                                    style={styles.moreOptionItem}
-                                    onPress={cycleContentFit}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(255, 255, 255, 0.1)' }]}>
-                                        <Ionicons name="expand-outline" size={20} color="#fff" />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.moreOptionLabel}>Aspect Ratio</Text>
-                                        <Text style={styles.moreOptionValue}>{CONTENT_FIT_LABELS[contentFit]}</Text>
-                                    </View>
-                                    <Ionicons name="sync-outline" size={16} color="rgba(255,255,255,0.4)" />
-                                </TouchableOpacity>
+                                        {/* Picture in Picture (only shown in More if not on bottom bar) */}
+                                        {!isPipOnBar && (
+                                            <TouchableOpacity
+                                                style={styles.moreOptionItem}
+                                                onPress={() => { setMoreMenuOpen(false); handlePip(); }}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View style={[styles.moreOptionIconWrap, { backgroundColor: 'rgba(59, 130, 246, 0.15)' }]}>
+                                                    <MaterialCommunityIcons name="picture-in-picture-bottom-right-outline" size={20} color={accentColor} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.moreOptionLabel}>Picture in Picture</Text>
+                                                    <Text style={styles.moreOptionValue}>Floating mini player</Text>
+                                                </View>
+                                                <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                            </TouchableOpacity>
+                                        )}
+                                    </>
+                                )}
 
-                                {/* Audio & Media */}
-                                <Text style={styles.moreSectionTitle}>Audio & Media</Text>
+                                {/* Tools & Playback - deduplicated actions */}
+                                <Text style={styles.moreSectionTitle}>Tools & Playback</Text>
+
+                                {/* Frame Snapshot (only shown in More if not on bottom bar) */}
+                                {!isSnapshotOnBar && (
+                                    <TouchableOpacity
+                                        style={styles.moreOptionItem}
+                                        onPress={() => { setMoreMenuOpen(false); handleTakeSnapshot(); }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
+                                            <Ionicons name="camera-outline" size={20} color={accentColor} />
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                            <Text style={styles.moreOptionLabel}>Frame Snapshot</Text>
+                                            <Text style={styles.moreOptionValue}>Save current frame to photos</Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                    </TouchableOpacity>
+                                )}
 
                                 {/* Trim Clip */}
                                 <TouchableOpacity
@@ -6378,6 +6539,63 @@ export default function PlayerScreen() {
                                     </TouchableOpacity>
                                 )}
 
+                                {/* Repeat Video Toggle */}
+                                <TouchableOpacity
+                                    style={styles.moreOptionItem}
+                                    onPress={() => { setMoreMenuOpen(false); toggleRepeat(); }}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: isRepeat ? `${accentColor}30` : 'rgba(255, 255, 255, 0.08)' }]}>
+                                        <Ionicons name={isRepeat ? 'repeat' : 'repeat-outline'} size={20} color={isRepeat ? accentColor : '#fff'} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={styles.moreOptionLabel}>Repeat Video</Text>
+                                        <Text style={[styles.moreOptionValue, isRepeat && { color: accentColor }]}>
+                                            {isRepeat ? 'On: Loop this video' : 'Off'}
+                                        </Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                </TouchableOpacity>
+
+                                {/* Series & Episodes */}
+                                {isSeries && (
+                                    <>
+                                        <Text style={styles.moreSectionTitle}>Series & Episodes</Text>
+                                        {hasEpisodes && (
+                                            <TouchableOpacity
+                                                style={styles.moreOptionItem}
+                                                onPress={() => { setMoreMenuOpen(false); onEpisodesOpenCb(); }}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
+                                                    <Ionicons name="layers-outline" size={20} color={accentColor} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.moreOptionLabel}>Episodes</Text>
+                                                    <Text style={styles.moreOptionValue}>{`S${currentSeason || 1} • E${currentEpisode || 1}`}</Text>
+                                                </View>
+                                                <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                            </TouchableOpacity>
+                                        )}
+                                        {nextEpisodeObj && (
+                                            <TouchableOpacity
+                                                style={styles.moreOptionItem}
+                                                onPress={() => { setMoreMenuOpen(false); handlePlayNextEpisode(); }}
+                                                activeOpacity={0.7}
+                                            >
+                                                <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
+                                                    <Ionicons name="play-skip-forward-outline" size={20} color={accentColor} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.moreOptionLabel}>Next Episode</Text>
+                                                    <Text style={styles.moreOptionValue}>{`Play S${nextSeasonNum} • E${nextEpisodeNum}`}</Text>
+                                                </View>
+                                                <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
+                                            </TouchableOpacity>
+                                        )}
+                                    </>
+                                )}
+
                                 {/* System & Sources */}
                                 <Text style={styles.moreSectionTitle}>System & Sources</Text>
 
@@ -6402,8 +6620,8 @@ export default function PlayerScreen() {
                                     <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
                                 </TouchableOpacity>
 
-                                {/* Torrent Files (if > 1) */}
-                                {torrentFiles.length > 1 && (
+                                {/* Torrent Files (only shown in More if not on bottom bar) */}
+                                {torrentFiles.length > 1 && !isFilesOnBar && (
                                     <TouchableOpacity
                                         style={styles.moreOptionItem}
                                         onPress={() => { setMoreMenuOpen(false); setFilesModalOpen(true); }}
@@ -6457,22 +6675,6 @@ export default function PlayerScreen() {
                                                 ? (sleepTimerMinutes === 'end' ? 'Active: End of video' : `Active: ${Math.ceil(sleepRemainingSec / 60)}m left`)
                                                 : 'Off'}
                                         </Text>
-                                    </View>
-                                    <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
-                                </TouchableOpacity>
-
-                                {/* Frame Snapshot */}
-                                <TouchableOpacity
-                                    style={styles.moreOptionItem}
-                                    onPress={() => { setMoreMenuOpen(false); handleTakeSnapshot(); }}
-                                    activeOpacity={0.7}
-                                >
-                                    <View style={[styles.moreOptionIconWrap, { backgroundColor: `${accentColor}25` }]}>
-                                        <Ionicons name="camera-outline" size={20} color={accentColor} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={styles.moreOptionLabel}>Frame Snapshot</Text>
-                                        <Text style={styles.moreOptionValue}>Save current frame to photos</Text>
                                     </View>
                                     <Ionicons name="chevron-forward" size={16} color="rgba(255,255,255,0.4)" />
                                 </TouchableOpacity>
@@ -6921,6 +7123,7 @@ export default function PlayerScreen() {
                                                 imdbId={imdbId}
                                                 fallbackUri={finalBackground || poster || meta?.background || meta?.poster || route.params?.background || route.params?.poster}
                                                 onSelect={handleSelectEpisode}
+                                                accentColor={accentColor}
                                             />
                                         );
                                     })
@@ -7410,30 +7613,28 @@ const styles = StyleSheet.create({
     },
     bottomMenuRow: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
+        flexWrap: 'nowrap',
         alignItems: 'center',
-        justifyContent: 'center',
-        alignContent: 'center',
-        columnGap: 14,
-        rowGap: 10,
+        justifyContent: 'space-between',
         width: '100%',
         paddingHorizontal: 4,
         paddingBottom: 6,
     },
     bottomMenuScroll: {
         width: '100%',
-        maxHeight: 112,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
 
     menuButton: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 7,
-        minWidth: 82,
-        minHeight: 38,
-        paddingVertical: 9,
-        paddingHorizontal: 11,
+        gap: 5,
+        minWidth: 0,
+        minHeight: 36,
+        paddingVertical: 7,
+        paddingHorizontal: 6,
         backgroundColor: 'transparent',
         borderWidth: 0,
         borderColor: 'transparent',
@@ -7451,7 +7652,7 @@ const styles = StyleSheet.create({
     },
     menuButtonText: {
         color: 'rgba(255, 255, 255, 0.85)',
-        fontSize: 12.5,
+        fontSize: 12,
         fontWeight: '500',
         letterSpacing: 0.1,
     },

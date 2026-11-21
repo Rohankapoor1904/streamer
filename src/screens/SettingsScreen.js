@@ -11,6 +11,8 @@ import AmbientGlow from '../components/AmbientGlow';
 import { clearContinueList } from '../utils/continueWatching';
 import * as FileSystem from 'expo-file-system/legacy';
 import Constants from 'expo-constants';
+import AppUpdateModal from '../components/AppUpdateModal';
+import { checkForAppUpdates, getAppVersion } from '../utils/AppUpdateService';
 
 import { Image } from 'expo-image';
 
@@ -82,6 +84,26 @@ export default function SettingsScreen() {
     activeStreams: 0,
   });
   const [isTesting, setIsTesting] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+
+  const handleManualCheckUpdates = async () => {
+    setIsCheckingUpdate(true);
+    try {
+      const update = await checkForAppUpdates({ force: true });
+      if (update && update.hasUpdate) {
+        setPendingUpdate(update);
+        setShowUpdateModal(true);
+      } else {
+        Alert.alert('Streamer is up to date', `You are on the latest version (v${getAppVersion()}).`);
+      }
+    } catch (err) {
+      Alert.alert('Update Check Failed', err?.message || 'Could not connect to update server.');
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
 
   const fetchGatewayInfo = async (showFeedback = false) => {
     if (showFeedback) setIsTesting(true);
@@ -653,6 +675,50 @@ export default function SettingsScreen() {
             </View>
           </View>
 
+          {/* App Updates Section */}
+          <Text style={[styles.sectionHeader, { color: theme.colors.primary }]}>APP UPDATES</Text>
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <View style={[styles.row, { borderBottomWidth: 0, paddingVertical: 12 }]}>
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <Text style={[styles.settingLabel, { color: theme.colors.text }]}>Streamer Auto-Update</Text>
+                  <View style={{ backgroundColor: `${theme.colors.primary}20`, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                    <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '700' }}>
+                      v{getAppVersion()}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.settingDescription, { color: theme.colors.textSecondary }]}>
+                  Instant OTA updates powered by Glacierhosting bot server.
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: theme.colors.primary,
+                  paddingHorizontal: 14,
+                  paddingVertical: 9,
+                  borderRadius: 10,
+                  gap: 6,
+                }}
+                onPress={handleManualCheckUpdates}
+                disabled={isCheckingUpdate}
+                activeOpacity={0.8}
+              >
+                {isCheckingUpdate ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <Ionicons name="cloud-download-outline" size={16} color="#fff" />
+                    <Text style={{ color: '#fff', fontSize: 13, fontWeight: '600' }}>Check</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+
           <View style={[styles.footerWrap, { borderColor: theme?.colors?.border || '#1F2432' }]}>
             <View style={[styles.footerLogo, { backgroundColor: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.14)', borderColor: theme?.colors?.border || 'rgba(255, 255, 255, 0.08)' }]}>
               <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#F59E0B'} />
@@ -714,6 +780,13 @@ export default function SettingsScreen() {
       <ErrorLogsModal
         visible={logsModalVisible}
         onClose={() => setLogsModalVisible(false)}
+      />
+
+      {/* OTA App Update Modal */}
+      <AppUpdateModal
+        visible={showUpdateModal}
+        updateInfo={pendingUpdate}
+        onClose={() => setShowUpdateModal(false)}
       />
     </SafeAreaView>
   );

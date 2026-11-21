@@ -17,7 +17,14 @@ import {
     Platform,
     Modal,
     useWindowDimensions,
+    LayoutAnimation,
+    UIManager,
 } from 'react-native';
+import SegmentedControl from '../components/SegmentedControl';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+    UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -28,6 +35,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useDownloadApp } from '../context/DownloadContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
+import { isMediaUnreleased } from '../utils/releaseStatus';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
 import AmbientGlow from '../components/AmbientGlow';
@@ -70,33 +78,44 @@ const SERIES_GENRES = ALL_GENRES;
 // falls back to an icon tile if the image URL is missing or fails to load.
 const HorizontalPoster = memo(({ item, theme }) => {
     const [imgError, setImgError] = useState(false);
-    const rawUri = item.poster || item.background || null;
+    const rawUri = item?.poster || item?.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
     const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'thumb') : null;
-    if (!optimizedUri || imgError) {
-        return (
-            <View style={[styles.horizontalPoster, styles.horizontalPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
-                <Ionicons name="film-outline" size={24} color={theme.colors.textTertiary} />
-                <Text style={[styles.posterFallbackText, { color: theme.colors.textSecondary }]} numberOfLines={2}>{item.name}</Text>
-            </View>
-        );
-    }
-    return (
+    const unreleased = isMediaUnreleased(item);
+
+    const content = (!optimizedUri || imgError) ? (
+        <View style={[styles.horizontalPoster, styles.horizontalPosterFallback, { backgroundColor: theme?.colors?.skeletonBase || '#111622' }]}>
+            <Ionicons name="film-outline" size={24} color={theme?.colors?.textTertiary || '#64748B'} />
+            <Text style={[styles.posterFallbackText, { color: theme?.colors?.textSecondary || '#94A3B8' }]} numberOfLines={2}>{item?.name}</Text>
+        </View>
+    ) : (
         <Image
             source={{ uri: optimizedUri }}
             recyclingKey={optimizedUri}
-            style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase }]}
+            style={[styles.horizontalPoster, { backgroundColor: theme?.colors?.skeletonBase || '#111622' }]}
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={200}
             onError={() => setImgError(true)}
         />
     );
+
+    if (unreleased) {
+        return (
+            <View style={{ position: 'relative' }}>
+                {content}
+                <View style={{ position: 'absolute', top: 4, left: 4, zIndex: 10, backgroundColor: 'rgba(245, 158, 11, 0.92)', borderRadius: 3, paddingHorizontal: 4, paddingVertical: 1 }}>
+                    <Text style={{ fontSize: 7.5, fontWeight: '800', color: '#000', letterSpacing: 0.3 }}>UPCOMING</Text>
+                </View>
+            </View>
+        );
+    }
+    return content;
 });
 
 const GridItem = memo(({ item, theme }) => {
     const [imgError, setImgError] = useState(false);
-    const rawUri = item.poster || item.background || null;
+    const rawUri = item?.poster || item?.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
     const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'poster') : null;
 
@@ -139,6 +158,13 @@ const GridItem = memo(({ item, theme }) => {
                     <Text style={[styles.ratingText, { color: theme.colors.gold }]}>{item.imdbRating}</Text>
                 </View>
             ) : null}
+
+            {/* Unreleased / Upcoming Badge */}
+            {isMediaUnreleased(item) && (
+                <View style={[styles.ratingBadge, { left: 8, right: undefined, backgroundColor: 'rgba(245, 158, 11, 0.92)', borderColor: 'rgba(255, 255, 255, 0.25)', borderWidth: 0.5, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 2 }]}>
+                    <Text style={{ fontSize: 8.5, fontWeight: '800', color: '#000', letterSpacing: 0.4 }}>UPCOMING</Text>
+                </View>
+            )}
 
             {/* Bottom Gradient Overlay */}
             <LinearGradient
@@ -299,11 +325,12 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
     const [isResuming, setIsResuming] = useState(false);
     
     const rawPoster = React.useMemo(() => {
+        if (!item) return '';
         if (item.background) return item.background;
         if (item.poster) return item.poster;
         const match = String(item.id || '').match(/(tt\d+)/);
         return match ? `https://images.metahub.space/background/medium/${match[1]}/img` : '';
-    }, [item.background, item.poster, item.id]);
+    }, [item?.background, item?.poster, item?.id]);
 
     const securePoster = React.useMemo(() => {
         if (!rawPoster) return '';
@@ -561,11 +588,90 @@ const DiscoverScreen = ({ navigation }) => {
     const skipRef = useRef(0);
     const activeTabRef = useRef(activeTab);
     const activeGenreRef = useRef('All');
+
+    // In-memory tab feeds cache (movies vs series) for instantaneous, buttery smooth tab switching
+    // matching the Download screen's instant SegmentedControl feel without layout destruction.
+    const tabCacheRef = useRef({
+        movie: { catalog: [], nowPlaying: [], trending: [], skip: 0, hasMore: true },
+        series: { catalog: [], nowPlaying: [], trending: [], skip: 0, hasMore: true },
+    });
     
     // Dynamic genre list based on active tab
     const genresList = useMemo(() => {
         return activeTab === 'movie' ? MOVIE_GENRES : SERIES_GENRES;
     }, [activeTab]);
+
+    const handleTabSwitch = useCallback((tabKey) => {
+        if (activeTab === tabKey) return;
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+
+        // Save current tab state in cache before switching
+        const prevTab = activeTabRef.current;
+        if (tabCacheRef.current[prevTab]) {
+            tabCacheRef.current[prevTab].catalog = catalogData;
+            tabCacheRef.current[prevTab].nowPlaying = nowPlayingList;
+            tabCacheRef.current[prevTab].trending = trendingCarouselList;
+            tabCacheRef.current[prevTab].skip = skipRef.current;
+            tabCacheRef.current[prevTab].hasMore = hasMoreRef.current;
+        }
+
+        activeTabRef.current = tabKey;
+        activeGenreRef.current = 'All';
+        setActiveTab(tabKey);
+        setActiveGenre('All');
+
+        const cached = tabCacheRef.current[tabKey];
+        if (cached && cached.catalog && cached.catalog.length > 0) {
+            // Instant zero-latency switch - keep UI 60fps buttery smooth like Downloads page
+            setCatalogData(cached.catalog);
+            setNowPlayingList(cached.nowPlaying || []);
+            setTrendingCarouselList(cached.trending || []);
+            skipRef.current = cached.skip || 0;
+            setSkip(cached.skip || 0);
+            hasMoreRef.current = cached.hasMore !== undefined ? cached.hasMore : true;
+            setHasMore(cached.hasMore !== undefined ? cached.hasMore : true);
+        } else {
+            setCatalogData([]);
+            skipRef.current = 0;
+            setSkip(0);
+            hasMoreRef.current = true;
+            setHasMore(true);
+            isFetchingRef.current = false;
+            loadCarousels(tabKey, false);
+            loadCatalogPage(0, true, tabKey, 'All', activeCategoryRef.current, false);
+        }
+    }, [activeTab, catalogData, nowPlayingList, trendingCarouselList, loadCarousels, loadCatalogPage]);
+
+    // Prefetch alternative tab in background so tab switching is 100% instant like Downloads page
+    const prefetchAlternativeTab = useCallback(async (tabToPrefetch) => {
+        if (!tabToPrefetch) return;
+        const existing = tabCacheRef.current[tabToPrefetch];
+        if (existing && existing.catalog && existing.catalog.length > 0) return;
+        try {
+            const [nowPlaying, trending, popular] = await Promise.all([
+                safeFetchNowPlaying(tabToPrefetch, false).catch(() => []),
+                safeFetchTrending(tabToPrefetch, 0, false).catch(() => []),
+                fetchPopular(tabToPrefetch, 0, false).catch(() => []),
+            ]);
+            const validNowPlaying = Array.isArray(nowPlaying) ? nowPlaying.slice(0, 15) : [];
+            const validTrending = Array.isArray(trending) ? trending.slice(0, 15) : [];
+            const validPopular = Array.isArray(popular) ? popular : [];
+            if (tabCacheRef.current[tabToPrefetch]) {
+                tabCacheRef.current[tabToPrefetch].nowPlaying = validNowPlaying;
+                tabCacheRef.current[tabToPrefetch].trending = validTrending;
+                tabCacheRef.current[tabToPrefetch].catalog = validPopular;
+                tabCacheRef.current[tabToPrefetch].skip = validPopular.length;
+                tabCacheRef.current[tabToPrefetch].hasMore = validPopular.length >= ITEMS_PER_PAGE;
+            }
+        } catch (_) {}
+    }, [safeFetchNowPlaying, safeFetchTrending]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            prefetchAlternativeTab('series');
+        }, 1500);
+        return () => clearTimeout(timer);
+    }, [prefetchAlternativeTab]);
 
     useEffect(() => {
         const subscription = DeviceEventEmitter.addListener('ResetDiscoverSearch', () => {
@@ -592,8 +698,14 @@ const DiscoverScreen = ({ navigation }) => {
                 safeFetchNowPlaying(tab, forceRefresh),
                 safeFetchTrending(tab, 0, forceRefresh),
             ]);
-            if (Array.isArray(nowPlaying)) setNowPlayingList(nowPlaying.slice(0, 15));
-            if (Array.isArray(trending)) setTrendingCarouselList(trending.slice(0, 15));
+            const validNowPlaying = Array.isArray(nowPlaying) ? nowPlaying.slice(0, 15) : [];
+            const validTrending = Array.isArray(trending) ? trending.slice(0, 15) : [];
+            setNowPlayingList(validNowPlaying);
+            setTrendingCarouselList(validTrending);
+            if (tabCacheRef.current[tab]) {
+                tabCacheRef.current[tab].nowPlaying = validNowPlaying;
+                tabCacheRef.current[tab].trending = validTrending;
+            }
         } catch (e) {
             console.warn('[DiscoverScreen] loadCarousels error:', e);
         }
@@ -622,12 +734,23 @@ const DiscoverScreen = ({ navigation }) => {
 
             if (newItems && newItems.length > 0) {
                 const nextSkip = currentSkip + ITEMS_PER_PAGE;
-                setCatalogData(prev => isReset ? newItems : [...prev, ...newItems]);
+                setCatalogData(prev => {
+                    const merged = isReset ? newItems : [...prev, ...newItems];
+                    if (tabCacheRef.current[tab]) {
+                        tabCacheRef.current[tab].catalog = merged;
+                        tabCacheRef.current[tab].skip = nextSkip;
+                        tabCacheRef.current[tab].hasMore = true;
+                    }
+                    return merged;
+                });
                 skipRef.current = nextSkip;
                 setSkip(nextSkip);
             } else {
                 hasMoreRef.current = false;
                 setHasMore(false);
+                if (tabCacheRef.current[tab]) {
+                    tabCacheRef.current[tab].hasMore = false;
+                }
             }
         } catch (error) {
             console.error('Error fetching catalog:', error);
@@ -655,6 +778,11 @@ const DiscoverScreen = ({ navigation }) => {
         activeTabRef.current = activeTab;
         activeGenreRef.current = activeGenre;
         if (!query.trim()) {
+            const cached = tabCacheRef.current[activeTab];
+            if (activeGenre === 'All' && cached && cached.catalog && cached.catalog.length > 0) {
+                // Cached tab data exists: skip network reset to prevent flicker
+                return;
+            }
             setCatalogData([]);
             skipRef.current = 0;
             setSkip(0);
@@ -800,6 +928,7 @@ const DiscoverScreen = ({ navigation }) => {
     }, [currentFeaturedId]);
 
     const handleItemPress = useCallback((item, type) => {
+        if (!item) return;
         navigation.navigate('MovieDetails', { item, type: item.type || type || 'movie' });
     }, [navigation]);
 
@@ -819,8 +948,14 @@ const DiscoverScreen = ({ navigation }) => {
 
         return (
             <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
+                {/* Tap target for whole banner image & backdrop */}
+                <TouchableOpacity
+                    style={StyleSheet.absoluteFill}
+                    activeOpacity={0.92}
+                    onPress={() => handleItemPress(featuredItem, activeTab)}
+                />
                 {/* Dark skeleton shown while hero image is downloading */}
-                <View style={[styles.heroImage, styles.heroImageSkeleton, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
+                <View style={[styles.heroImage, styles.heroImageSkeleton, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]} pointerEvents="none">
                     <Ionicons name="film-outline" size={48} color={theme.colors.textTertiary} />
                 </View>
                 {heroUri && !heroImgError && (
@@ -837,9 +972,10 @@ const DiscoverScreen = ({ navigation }) => {
                 <LinearGradient
                     colors={['rgba(7,9,14,0.65)', 'transparent']}
                     style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 80 }}
+                    pointerEvents="none"
                 />
                 {/* Top Badge: Positioned at top-left of Hero Banner */}
-                <View style={styles.heroTopTagContainer}>
+                <View style={styles.heroTopTagContainer} pointerEvents="none">
                     <View style={[
                         styles.featuredBadge,
                         {
@@ -859,16 +995,17 @@ const DiscoverScreen = ({ navigation }) => {
                     colors={['transparent', 'rgba(7,9,14,0.3)', 'rgba(7,9,14,0.82)', 'rgba(7,9,14,0.98)']}
                     locations={[0, 0.35, 0.75, 1]}
                     style={styles.heroGradient}
+                    pointerEvents="none"
                 />
                 
-                <View style={styles.heroContent}>
+                <View style={styles.heroContent} pointerEvents="box-none">
 
                     {/* Title or Logo */}
                     {(() => {
                         const imdbId = featuredItem?.id || featuredItem?.imdb_id;
-                        const cleanImdbId = imdbId ? imdbId.split(':')[0] : null;
+                        const cleanImdbId = imdbId ? String(imdbId).split(':')[0] : null;
                         const logoUrl = featuredItem.logo || (cleanImdbId && /^tt\d+/.test(cleanImdbId) ? `https://images.metahub.space/logo/medium/${cleanImdbId}/img` : null);
-                        const secureLogo = logoUrl && /^http:\/\//i.test(logoUrl) ? logoUrl.replace(/^http:\/\//i, 'https://') : logoUrl;
+                        const secureLogo = logoUrl && typeof logoUrl === 'string' && /^http:\/\//i.test(logoUrl) ? logoUrl.replace(/^http:\/\//i, 'https://') : logoUrl;
                         
                         if (secureLogo && !heroLogoError) {
                             return (
@@ -1420,48 +1557,22 @@ const DiscoverScreen = ({ navigation }) => {
 
                     {/* Segmented Tab Switcher (Movies vs Series) */}
                     {!isSearching && (
-                        <View style={[styles.segmentedContainer, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
-                            {[
+                        <SegmentedControl
+                            segments={[
                                 { key: 'movie', label: 'Movies', icon: 'film' },
                                 { key: 'series', label: 'TV Series', icon: 'tv' },
-                            ].map((tab) => {
-                                const isSelected = activeTab === tab.key;
-                                return (
-                                    <TouchableOpacity
-                                        key={tab.key}
-                                        style={[
-                                            styles.segmentedTab,
-                                            isSelected && [
-                                                styles.segmentedTabActive,
-                                                { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }
-                                            ]
-                                        ]}
-                                        activeOpacity={0.8}
-                                        onPress={() => {
-                                            activeTabRef.current = tab.key;
-                                            activeGenreRef.current = 'All';
-                                            setActiveTab(tab.key);
-                                            setActiveGenre('All');
-                                        }}
-                                    >
-                                        <Ionicons
-                                            name={isSelected ? tab.icon : `${tab.icon}-outline`}
-                                            size={15}
-                                            color={isSelected ? theme.colors.primary : theme.colors.textSecondary}
-                                            style={{ marginRight: 6 }}
-                                        />
-                                        <Text
-                                            style={[
-                                                styles.segmentedTabText,
-                                                { color: isSelected ? theme.colors.primary : theme.colors.textSecondary, fontWeight: isSelected ? '800' : '600' }
-                                            ]}
-                                        >
-                                            {tab.label}
-                                        </Text>
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </View>
+                            ]}
+                            active={activeTab}
+                            onChange={handleTabSwitch}
+                            colors={{
+                                primary: theme.colors.primary,
+                                primaryLight: theme.colors.primaryLight,
+                                trackBg: theme.colors.surfaceElevated || theme.colors.surface,
+                                trackBorder: theme.colors.glassBorder || theme.colors.border,
+                                labelMuted: theme.colors.textSecondary,
+                            }}
+                            style={styles.segmentedContainer}
+                        />
                     )}
                 </View>
 
@@ -1646,7 +1757,8 @@ const DiscoverScreen = ({ navigation }) => {
                             onPress={() => {
                                 const item = selectedCwItem;
                                 setSelectedCwItem(null);
-                                const parts = item.id.split(':');
+                                if (!item) return;
+                                const parts = String(item.id || '').split(':');
                                 const isSeriesVal = item?.mediaType ? item.mediaType === 'series' : parts.length > 1;
                                 const metaId = parts[0];
                                 navigation.navigate('MovieDetails', {
@@ -1780,51 +1892,22 @@ const DiscoverScreen = ({ navigation }) => {
                         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 35 }}>
                             {/* Media Type Switcher */}
                             <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>CONTENT TYPE</Text>
-                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
-                                {[
+                            <SegmentedControl
+                                segments={[
                                     { key: 'movie', label: 'Movies', icon: 'film' },
                                     { key: 'series', label: 'TV Series', icon: 'tv' },
-                                ].map((tab) => {
-                                    const isSelected = activeTab === tab.key;
-                                    return (
-                                        <TouchableOpacity
-                                            key={tab.key}
-                                            style={{
-                                                flex: 1,
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                paddingVertical: 10,
-                                                borderRadius: 12,
-                                                backgroundColor: isSelected ? theme.colors.primaryLight : 'transparent',
-                                                borderWidth: 1,
-                                                borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
-                                                gap: 6,
-                                            }}
-                                            onPress={() => {
-                                                if (activeTab === tab.key) return;
-                                                activeTabRef.current = tab.key;
-                                                activeGenreRef.current = 'All';
-                                                setActiveTab(tab.key);
-                                                setActiveGenre('All');
-                                            }}
-                                        >
-                                            <Ionicons
-                                                name={isSelected ? tab.icon : `${tab.icon}-outline`}
-                                                size={16}
-                                                color={isSelected ? theme.colors.primary : theme.colors.textSecondary}
-                                            />
-                                            <Text style={{
-                                                color: isSelected ? theme.colors.primary : theme.colors.textSecondary,
-                                                fontWeight: isSelected ? '800' : '600',
-                                                fontSize: 13,
-                                            }}>
-                                                {tab.label}
-                                            </Text>
-                                        </TouchableOpacity>
-                                    );
-                                })}
-                            </View>
+                                ]}
+                                active={activeTab}
+                                onChange={handleTabSwitch}
+                                colors={{
+                                    primary: theme.colors.primary,
+                                    primaryLight: theme.colors.primaryLight,
+                                    trackBg: theme.colors.surfaceElevated || theme.colors.surface,
+                                    trackBorder: theme.colors.glassBorder || theme.colors.border,
+                                    labelMuted: theme.colors.textSecondary,
+                                }}
+                                style={{ marginBottom: 14 }}
+                            />
 
                             {/* Feed / Category */}
                             <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>CATEGORY & RELEASES</Text>
@@ -2009,12 +2092,8 @@ const styles = StyleSheet.create({
         fontWeight: '500',
     },
     segmentedContainer: {
-        flexDirection: 'row',
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        padding: 4,
-        gap: 4,
+        marginHorizontal: 16,
+        marginVertical: 10,
     },
     segmentedTab: {
         flex: 1,

@@ -87,7 +87,7 @@ class SandboxBridge {
       for (const token of Array.from(this.pending.keys())) {
         this.settle(token, new Error('Provider sandbox failed to start'));
       }
-    }, 15_000);
+    }, 25_000);
   }
 
   settle(token, error, result) {

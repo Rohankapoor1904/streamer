@@ -1,0 +1,400 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+    Modal,
+    View,
+    Text,
+    StyleSheet,
+    TouchableOpacity,
+    ScrollView,
+    ActivityIndicator,
+    Alert,
+    Platform,
+} from 'react-native';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useTheme } from '../context/ThemeContext';
+import { downloadAndInstallUpdate, getAppVersion } from '../utils/AppUpdateService';
+
+/**
+ * AppUpdateModal
+ * Cherrygram-parity OTA Update Bottom Sheet.
+ * Displays version details, changelog, download progress, and triggers installation.
+ */
+const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
+    const { theme } = useTheme();
+    const [isDownloading, setIsDownloading] = useState(false);
+    const [progress, setProgress] = useState(0);
+    const [bytesWritten, setBytesWritten] = useState(0);
+    const [totalBytes, setTotalBytes] = useState(0);
+    const [downloadCompleted, setDownloadCompleted] = useState(false);
+    const [errorMsg, setErrorMsg] = useState(null);
+
+    const currentVersion = getAppVersion();
+
+    useEffect(() => {
+        if (visible) {
+            setProgress(0);
+            setBytesWritten(0);
+            setTotalBytes(updateInfo?.fileSize || 0);
+            setDownloadCompleted(false);
+            setIsDownloading(false);
+            setErrorMsg(null);
+        }
+    }, [visible, updateInfo]);
+
+    if (!visible || !updateInfo) return null;
+
+    const formatBytes = (bytes) => {
+        if (!bytes || bytes <= 0) return '';
+        const mb = bytes / (1024 * 1024);
+        return `${mb.toFixed(1)} MB`;
+    };
+
+    const handleDownloadAndInstall = async () => {
+        if (isDownloading) return;
+        setIsDownloading(true);
+        setErrorMsg(null);
+        try {
+            await downloadAndInstallUpdate(updateInfo, (prog, written, total) => {
+                setProgress(prog);
+                setBytesWritten(written);
+                setTotalBytes(total);
+                if (prog >= 1) {
+                    setDownloadCompleted(true);
+                }
+            });
+            setIsDownloading(false);
+        } catch (err) {
+            setIsDownloading(false);
+            setErrorMsg(err?.message || 'Download failed');
+            Alert.alert(
+                'Update Error',
+                `Unable to download update: ${err?.message || 'Network error'}. You can check your connection or download directly from GitHub.`,
+                [{ text: 'OK' }]
+            );
+        }
+    };
+
+    const accentColor = theme?.colors?.primary || '#3B82F6';
+    const percentInt = Math.round(progress * 100);
+
+    return (
+        <Modal
+            visible={visible}
+            transparent
+            animationType="slide"
+            onRequestClose={() => {
+                if (!isDownloading) {
+                    onClose?.();
+                }
+            }}
+        >
+            <View style={styles.backdrop}>
+                <TouchableOpacity
+                    style={StyleSheet.absoluteFill}
+                    activeOpacity={1}
+                    onPress={() => {
+                        if (!isDownloading) {
+                            onClose?.();
+                        }
+                    }}
+                    accessibilityLabel="Dismiss update backdrop"
+                />
+                <View style={[styles.sheetContainer, { backgroundColor: theme?.colors?.surfaceElevated || '#121420', borderColor: theme?.colors?.glassBorder || 'rgba(255,255,255,0.12)' }]}>
+                    {/* Header */}
+                    <View style={styles.header}>
+                        <View style={[styles.iconWrap, { backgroundColor: `${accentColor}25` }]}>
+                            <Ionicons name="rocket-outline" size={24} color={accentColor} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                            <Text style={[styles.title, { color: '#FFFFFF' }]} numberOfLines={1}>
+                                {updateInfo.title || 'App Update Available'}
+                            </Text>
+                            <View style={styles.versionRow}>
+                                <View style={[styles.versionBadge, { backgroundColor: `${accentColor}20` }]}>
+                                    <Text style={[styles.versionText, { color: accentColor }]}>
+                                        {`v${updateInfo.version}`}
+                                    </Text>
+                                </View>
+                                <Text style={styles.subtext}>
+                                    {`Current: v${currentVersion}`}
+                                    {updateInfo.fileSize > 0 ? ` • ${formatBytes(updateInfo.fileSize)}` : ''}
+                                </Text>
+                            </View>
+                        </View>
+                        {!isDownloading && (
+                            <TouchableOpacity
+                                style={styles.closeBtn}
+                                onPress={onClose}
+                                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                accessibilityLabel="Close update dialog"
+                                accessibilityRole="button"
+                            >
+                                <Ionicons name="close" size={20} color="rgba(255,255,255,0.6)" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+
+                    {/* Changelog section */}
+                    <Text style={styles.sectionLabel}>WHAT'S NEW</Text>
+                    <ScrollView style={styles.changelogScroll} showsVerticalScrollIndicator={false}>
+                        <View style={styles.changelogContent}>
+                            {updateInfo.changelog ? (
+                                updateInfo.changelog.split('\n').map((line, idx) => {
+                                    const cleanLine = line.trim();
+                                    if (!cleanLine) return null;
+                                    const isBullet = cleanLine.startsWith('-') || cleanLine.startsWith('•') || cleanLine.startsWith('*');
+                                    return (
+                                        <View key={idx} style={styles.changelogLineWrap}>
+                                            {isBullet ? (
+                                                <View style={[styles.bulletDot, { backgroundColor: accentColor }]} />
+                                            ) : null}
+                                            <Text style={[styles.changelogLineText, isBullet && { flex: 1 }]}>
+                                                {isBullet ? cleanLine.replace(/^[-•*]\s*/, '') : cleanLine}
+                                            </Text>
+                                        </View>
+                                    );
+                                })
+                            ) : (
+                                <Text style={styles.changelogLineText}>
+                                    Performance improvements, bug fixes, and general player optimizations.
+                                </Text>
+                            )}
+                        </View>
+                    </ScrollView>
+
+                    {/* Download Progress Bar */}
+                    {isDownloading && (
+                        <View style={styles.progressContainer}>
+                            <View style={styles.progressTrack}>
+                                <View style={[styles.progressFill, { width: `${percentInt}%`, backgroundColor: accentColor }]} />
+                            </View>
+                            <View style={styles.progressInfoRow}>
+                                <Text style={styles.progressText}>
+                                    {`Downloading: ${percentInt}%`}
+                                </Text>
+                                <Text style={styles.progressText}>
+                                    {`${formatBytes(bytesWritten)} / ${formatBytes(totalBytes)}`}
+                                </Text>
+                            </View>
+                        </View>
+                    )}
+
+                    {errorMsg && (
+                        <Text style={styles.errorText} numberOfLines={2}>
+                            {errorMsg}
+                        </Text>
+                    )}
+
+                    {/* Action Buttons */}
+                    <View style={styles.buttonRow}>
+                        <TouchableOpacity
+                            style={[styles.primaryBtn, { backgroundColor: accentColor }]}
+                            onPress={handleDownloadAndInstall}
+                            disabled={isDownloading}
+                            activeOpacity={0.8}
+                        >
+                            {isDownloading ? (
+                                <View style={styles.btnInner}>
+                                    <ActivityIndicator size="small" color="#FFFFFF" />
+                                    <Text style={styles.primaryBtnText}>
+                                        {`Downloading (${percentInt}%)`}
+                                    </Text>
+                                </View>
+                            ) : (
+                                <View style={styles.btnInner}>
+                                    <Ionicons
+                                        name={downloadCompleted ? "checkmark-circle" : "cloud-download-outline"}
+                                        size={18}
+                                        color="#FFFFFF"
+                                    />
+                                    <Text style={styles.primaryBtnText}>
+                                        {downloadCompleted
+                                            ? 'Install Update Now'
+                                            : `Update Now ${updateInfo.fileSize > 0 ? `(${formatBytes(updateInfo.fileSize)})` : ''}`}
+                                    </Text>
+                                </View>
+                            )}
+                        </TouchableOpacity>
+
+                        {!isDownloading && (
+                            <TouchableOpacity
+                                style={styles.secondaryBtn}
+                                onPress={onClose}
+                                activeOpacity={0.7}
+                                accessibilityLabel="Remind me later"
+                                accessibilityRole="button"
+                            >
+                                <Text style={styles.secondaryBtnText}>Remind Me Later</Text>
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </View>
+            </View>
+        </Modal>
+    );
+};
+
+export default AppUpdateModal;
+
+const styles = StyleSheet.create({
+    backdrop: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.72)',
+        justifyContent: 'flex-end',
+    },
+    sheetContainer: {
+        width: '100%',
+        maxHeight: '78%',
+        borderTopLeftRadius: 26,
+        borderTopRightRadius: 26,
+        borderWidth: 1,
+        borderBottomWidth: 0,
+        paddingHorizontal: 20,
+        paddingTop: 20,
+        paddingBottom: Platform.OS === 'ios' ? 36 : 24,
+    },
+    header: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 14,
+        marginBottom: 16,
+    },
+    iconWrap: {
+        width: 48,
+        height: 48,
+        borderRadius: 24,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    title: {
+        fontSize: 18,
+        fontWeight: '700',
+        letterSpacing: 0.2,
+    },
+    versionRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginTop: 4,
+    },
+    versionBadge: {
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    versionText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    subtext: {
+        fontSize: 12,
+        color: 'rgba(255,255,255,0.6)',
+    },
+    closeBtn: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255,255,255,0.08)',
+    },
+    sectionLabel: {
+        fontSize: 11,
+        fontWeight: '700',
+        letterSpacing: 0.8,
+        color: 'rgba(255,255,255,0.5)',
+        marginBottom: 8,
+    },
+    changelogScroll: {
+        maxHeight: 180,
+        backgroundColor: 'rgba(0,0,0,0.25)',
+        borderRadius: 14,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        marginBottom: 16,
+    },
+    changelogContent: {
+        gap: 6,
+    },
+    changelogLineWrap: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 8,
+    },
+    bulletDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        marginTop: 6,
+    },
+    changelogLineText: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: 'rgba(255,255,255,0.85)',
+    },
+    progressContainer: {
+        marginBottom: 16,
+        gap: 6,
+    },
+    progressTrack: {
+        height: 6,
+        width: '100%',
+        backgroundColor: 'rgba(255,255,255,0.1)',
+        borderRadius: 3,
+        overflow: 'hidden',
+    },
+    progressFill: {
+        height: '100%',
+        borderRadius: 3,
+    },
+    progressInfoRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+    },
+    progressText: {
+        fontSize: 11,
+        color: 'rgba(255,255,255,0.6)',
+    },
+    errorText: {
+        color: '#EF4444',
+        fontSize: 12,
+        marginBottom: 10,
+        textAlign: 'center',
+    },
+    buttonRow: {
+        gap: 10,
+    },
+    primaryBtn: {
+        width: '100%',
+        height: 48,
+        borderRadius: 24,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    btnInner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+    },
+    primaryBtnText: {
+        color: '#FFFFFF',
+        fontSize: 15,
+        fontWeight: '700',
+    },
+    secondaryBtn: {
+        width: '100%',
+        height: 40,
+        borderRadius: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255,255,255,0.06)',
+    },
+    secondaryBtnText: {
+        color: 'rgba(255,255,255,0.7)',
+        fontSize: 13,
+        fontWeight: '600',
+    },
+});

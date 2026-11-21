@@ -1,10 +1,23 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// ADM Design System (v7.0 — Appllama Benchmark Streaming Architecture)
-// Sleek, native-fidelity streaming design system: continuous rounded squircles,
-// smooth action pills, rich midnight iris canvas, and vibrant electric violet.
+// ADM Design System (v7.2 — Cinematic Obsidian Streaming Architecture)
+// Inspired by Apple TV+, HBO Max, and Netflix: pristine deep-space obsidian (#07090E),
+// multi-layer elevated carbon surfaces, razor-sharp Slate typography (#F8FAFC, #94A3B8),
+// hairline glass borders, and studio-grade dynamic accents.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const ACCENT_PALETTES = {
+  amber: {
+    id: 'amber',
+    name: 'Cinema Amber',
+    primary: '#F59E0B',
+    primaryDark: '#D97706',
+    primaryGradient: ['#FBBF24', '#F59E0B', '#D97706'],
+    primaryLight: 'rgba(245, 158, 11, 0.15)',
+    accentGlow: 'rgba(245, 158, 11, 0.25)',
+    glassBorderGlow: 'rgba(245, 158, 11, 0.38)',
+    badgeBg: 'rgba(245, 158, 11, 0.16)',
+    badgeBorder: 'rgba(245, 158, 11, 0.40)',
+  },
   violet: {
     id: 'violet',
     name: 'Electric Violet',
@@ -13,21 +26,21 @@ export const ACCENT_PALETTES = {
     primaryGradient: ['#A78BFA', '#8B5CF6', '#7C3AED'],
     primaryLight: 'rgba(139, 92, 246, 0.15)',
     accentGlow: 'rgba(139, 92, 246, 0.25)',
-    glassBorderGlow: 'rgba(139, 92, 246, 0.35)',
+    glassBorderGlow: 'rgba(139, 92, 246, 0.38)',
     badgeBg: 'rgba(139, 92, 246, 0.18)',
-    badgeBorder: 'rgba(139, 92, 246, 0.38)',
+    badgeBorder: 'rgba(139, 92, 246, 0.40)',
   },
   sapphire: {
     id: 'sapphire',
     name: 'Electric Sapphire',
     primary: '#3B82F6',
     primaryDark: '#2563EB',
-    primaryGradient: ['#38BDF8', '#3B82F6', '#2563EB'],
+    primaryGradient: ['#60A5FA', '#3B82F6', '#2563EB'],
     primaryLight: 'rgba(59, 130, 246, 0.15)',
     accentGlow: 'rgba(59, 130, 246, 0.25)',
-    glassBorderGlow: 'rgba(59, 130, 246, 0.35)',
-    badgeBg: 'rgba(59, 130, 246, 0.15)',
-    badgeBorder: 'rgba(59, 130, 246, 0.35)',
+    glassBorderGlow: 'rgba(59, 130, 246, 0.38)',
+    badgeBg: 'rgba(59, 130, 246, 0.16)',
+    badgeBorder: 'rgba(59, 130, 246, 0.40)',
   },
   cyan: {
     id: 'cyan',
@@ -37,9 +50,9 @@ export const ACCENT_PALETTES = {
     primaryGradient: ['#22D3EE', '#06B6D4', '#0891B2'],
     primaryLight: 'rgba(6, 182, 212, 0.15)',
     accentGlow: 'rgba(6, 182, 212, 0.25)',
-    glassBorderGlow: 'rgba(6, 182, 212, 0.35)',
-    badgeBg: 'rgba(6, 182, 212, 0.15)',
-    badgeBorder: 'rgba(6, 182, 212, 0.35)',
+    glassBorderGlow: 'rgba(6, 182, 212, 0.38)',
+    badgeBg: 'rgba(6, 182, 212, 0.16)',
+    badgeBorder: 'rgba(6, 182, 212, 0.40)',
   },
   emerald: {
     id: 'emerald',
@@ -49,21 +62,9 @@ export const ACCENT_PALETTES = {
     primaryGradient: ['#34D399', '#10B981', '#059669'],
     primaryLight: 'rgba(16, 185, 129, 0.15)',
     accentGlow: 'rgba(16, 185, 129, 0.25)',
-    glassBorderGlow: 'rgba(16, 185, 129, 0.35)',
-    badgeBg: 'rgba(16, 185, 129, 0.15)',
-    badgeBorder: 'rgba(16, 185, 129, 0.35)',
-  },
-  amber: {
-    id: 'amber',
-    name: 'Cinema Amber',
-    primary: '#F59E0B',
-    primaryDark: '#D97706',
-    primaryGradient: ['#FBBF24', '#F59E0B', '#D97706'],
-    primaryLight: 'rgba(245, 158, 11, 0.15)',
-    accentGlow: 'rgba(245, 158, 11, 0.25)',
-    glassBorderGlow: 'rgba(245, 158, 11, 0.35)',
-    badgeBg: 'rgba(245, 158, 11, 0.15)',
-    badgeBorder: 'rgba(245, 158, 11, 0.35)',
+    glassBorderGlow: 'rgba(16, 185, 129, 0.38)',
+    badgeBg: 'rgba(16, 185, 129, 0.16)',
+    badgeBorder: 'rgba(16, 185, 129, 0.40)',
   },
   crimson: {
     id: 'crimson',
@@ -73,14 +74,14 @@ export const ACCENT_PALETTES = {
     primaryGradient: ['#F87171', '#EF4444', '#DC2626'],
     primaryLight: 'rgba(239, 68, 68, 0.15)',
     accentGlow: 'rgba(239, 68, 68, 0.25)',
-    glassBorderGlow: 'rgba(239, 68, 68, 0.35)',
-    badgeBg: 'rgba(239, 68, 68, 0.15)',
-    badgeBorder: 'rgba(239, 68, 68, 0.35)',
+    glassBorderGlow: 'rgba(239, 68, 68, 0.38)',
+    badgeBg: 'rgba(239, 68, 68, 0.16)',
+    badgeBorder: 'rgba(239, 68, 68, 0.40)',
   },
 };
 
-export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
-  const activeAccent = ACCENT_PALETTES[accent] || ACCENT_PALETTES.violet || ACCENT_PALETTES.sapphire;
+export const getTheme = ({ mode = 'dark', accent = 'amber' } = {}) => {
+  const activeAccent = ACCENT_PALETTES[accent] || ACCENT_PALETTES.amber || ACCENT_PALETTES.violet || ACCENT_PALETTES.sapphire;
   const isPureBlack = mode === 'pureBlack';
   const isLight = mode === 'light';
 
@@ -165,13 +166,14 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
     };
   }
 
-  // Dark or OLED Pure Black (Appllama Benchmark Streaming Aesthetic - Midnight Iris)
-  const bg = isPureBlack ? '#000000' : '#0D0B14';
-  const bgAlt = isPureBlack ? '#050505' : '#131020';
-  const bgGrad = isPureBlack ? ['#000000', '#050505', '#0A0A0A'] : ['#0D0B14', '#120F1D', '#181427'];
-  const surface = isPureBlack ? '#0A0A0A' : '#181428';
-  const surfaceElevated = isPureBlack ? '#121212' : '#221D38';
-  const glassBg = isPureBlack ? '#0A0A0A' : '#181428';
+  // Cinematic Obsidian Dark & Pure OLED Black
+  const bg = isPureBlack ? '#000000' : '#07090E';
+  const bgAlt = isPureBlack ? '#050505' : '#0B0F17';
+  const bgGrad = isPureBlack ? ['#000000', '#050505', '#0A0A0A'] : ['#07090E', '#0B0F17', '#101522'];
+  const surface = isPureBlack ? '#0A0A0A' : '#0F1420';
+  const surfaceElevated = isPureBlack ? '#121212' : '#161D2D';
+  const surfaceHighlight = isPureBlack ? '#1A1A1A' : '#1E2638';
+  const glassBg = isPureBlack ? 'rgba(10, 10, 10, 0.88)' : 'rgba(15, 20, 32, 0.82)';
 
   return {
     dark: true,
@@ -185,18 +187,19 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
       surface: surface,
       surfaceElevated: surfaceElevated,
       surfaceGlass: glassBg,
-      cardBackground: isPureBlack ? '#0A0A0A' : '#181428',
-      cardBackgroundAlt: isPureBlack ? '#121212' : '#221D38',
+      surfaceHighlight: surfaceHighlight,
+      cardBackground: surface,
+      cardBackgroundAlt: surfaceElevated,
 
       glassBackground: glassBg,
-      glassBorder: 'rgba(255, 255, 255, 0.09)',
+      glassBorder: 'rgba(255, 255, 255, 0.08)',
       glassBorderGlow: activeAccent.glassBorderGlow,
-      glassHighlight: 'rgba(255, 255, 255, 0.05)',
-      glassShadow: 'rgba(0, 0, 0, 0.45)',
+      glassHighlight: 'rgba(255, 255, 255, 0.04)',
+      glassShadow: 'rgba(0, 0, 0, 0.60)',
 
       text: '#F8FAFC',
-      textSecondary: '#C4B5FD',
-      textTertiary: '#8B84A6',
+      textSecondary: '#94A3B8',
+      textTertiary: '#64748B',
 
       primary: activeAccent.primary,
       primaryDark: activeAccent.primaryDark,
@@ -206,8 +209,8 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
       secondary: activeAccent.primaryDark,
       secondaryLight: activeAccent.primaryLight,
 
-      accent: '#C4B5FD',
-      accentLight: 'rgba(196, 181, 253, 0.12)',
+      accent: '#94A3B8',
+      accentLight: 'rgba(148, 163, 184, 0.12)',
 
       success: '#10B981',
       successLight: 'rgba(16, 185, 129, 0.14)',
@@ -219,30 +222,30 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
       warningLight: 'rgba(245, 158, 11, 0.14)',
       warningGradient: ['#F59E0B', '#D97706'],
 
-      border: isPureBlack ? '#171717' : 'rgba(255, 255, 255, 0.09)',
-      borderLight: isPureBlack ? '#222222' : 'rgba(255, 255, 255, 0.05)',
-      inputBackground: isPureBlack ? '#101010' : '#1A162B',
+      border: isPureBlack ? '#171717' : 'rgba(255, 255, 255, 0.08)',
+      borderLight: isPureBlack ? '#222222' : 'rgba(255, 255, 255, 0.04)',
+      inputBackground: isPureBlack ? '#101010' : '#111622',
 
-      chipNeutral: isPureBlack ? '#141414' : '#1E1933',
-      pillBackground: isPureBlack ? '#0E0E0E' : '#1E1933',
-      pillBorder: isPureBlack ? '#1C1C1C' : 'rgba(255, 255, 255, 0.10)',
+      chipNeutral: isPureBlack ? '#141414' : 'rgba(255, 255, 255, 0.06)',
+      pillBackground: isPureBlack ? '#0E0E0E' : 'rgba(255, 255, 255, 0.06)',
+      pillBorder: isPureBlack ? '#1C1C1C' : 'rgba(255, 255, 255, 0.09)',
 
       accentGlow: activeAccent.accentGlow,
-      cardShadow: 'rgba(0, 0, 0, 0.45)',
+      cardShadow: 'rgba(0, 0, 0, 0.60)',
 
-      overlay: 'rgba(13, 11, 20, 0.90)',
+      overlay: isPureBlack ? 'rgba(0, 0, 0, 0.92)' : 'rgba(7, 9, 14, 0.92)',
       overlayDark: 'rgba(0, 0, 0, 0.96)',
 
-      heroGradient: ['transparent', isPureBlack ? 'rgba(0, 0, 0, 0.75)' : 'rgba(13, 11, 20, 0.75)', bg],
+      heroGradient: ['transparent', isPureBlack ? 'rgba(0, 0, 0, 0.75)' : 'rgba(7, 9, 14, 0.45)', isPureBlack ? 'rgba(0, 0, 0, 0.95)' : 'rgba(7, 9, 14, 0.88)', bg],
       heroGradientDark: ['transparent', 'rgba(0, 0, 0, 0.90)', 'rgba(0, 0, 0, 0.99)'],
       backgroundGlowGradient: ['transparent', 'transparent'],
 
-      skeletonBase: isPureBlack ? '#141414' : '#1A162B',
-      skeletonHighlight: isPureBlack ? '#202020' : '#272140',
-      shimmer: [bgAlt, isPureBlack ? '#1A1A1A' : '#231D3A', bgAlt],
+      skeletonBase: isPureBlack ? '#141414' : '#111622',
+      skeletonHighlight: isPureBlack ? '#202020' : '#1B2234',
+      shimmer: [bgAlt, isPureBlack ? '#1A1A1A' : '#161D2D', bgAlt],
 
-      tabBarBackground: isPureBlack ? 'rgba(0, 0, 0, 0.95)' : 'rgba(13, 11, 20, 0.95)',
-      tabBarBorder: 'rgba(255, 255, 255, 0.08)',
+      tabBarBackground: isPureBlack ? 'rgba(0, 0, 0, 0.95)' : 'rgba(7, 9, 14, 0.94)',
+      tabBarBorder: 'rgba(255, 255, 255, 0.07)',
 
       gold: '#F59E0B',
       goldGradient: ['#FBBF24', '#D97706'],
@@ -253,8 +256,8 @@ export const getTheme = ({ mode = 'dark', accent = 'violet' } = {}) => {
   };
 };
 
-export const lightTheme = getTheme({ mode: 'light', accent: 'sapphire' });
-export const darkTheme = getTheme({ mode: 'dark', accent: 'sapphire' });
+export const lightTheme = getTheme({ mode: 'light', accent: 'amber' });
+export const darkTheme = getTheme({ mode: 'dark', accent: 'amber' });
 
 export const spacing = {
   xs: 4,

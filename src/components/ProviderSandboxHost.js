@@ -6,8 +6,9 @@ import { sandboxBridge } from '../lib/sandbox/sandboxBridge';
 
 const CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline' 'unsafe-eval' blob:",
-  'worker-src blob:',
+  "script-src 'unsafe-inline' 'unsafe-eval' blob: data:",
+  'worker-src blob: data: self *',
+  'child-src blob: data: self *',
   "connect-src 'none'",
   "img-src 'none'",
   "style-src 'none'",
@@ -60,14 +61,22 @@ const ProviderSandboxHost = () => {
   return (
     <View
       pointerEvents="none"
-      style={{ width: 0, height: 0, opacity: 0, position: 'absolute' }}>
+      style={{
+        position: 'absolute',
+        top: -9999,
+        left: -9999,
+        width: 1,
+        height: 1,
+        opacity: 0.01,
+      }}>
       <WebView
         ref={webViewRef}
         source={{ html: buildHtml(SANDBOX_RUNTIME), baseUrl: SANDBOX_ORIGIN }}
-        originWhitelist={['https://provider-sandbox.invalid']}
+        originWhitelist={['*']}
         javaScriptEnabled={true}
-        domStorageEnabled={false}
-        allowFileAccess={false}
+        domStorageEnabled={true}
+        androidLayerType="software"
+        allowFileAccess={true}
         allowFileAccessFromFileURLs={false}
         allowUniversalAccessFromFileURLs={false}
         allowsFullscreenVideo={false}
@@ -75,16 +84,28 @@ const ProviderSandboxHost = () => {
         mediaPlaybackRequiresUserAction={true}
         thirdPartyCookiesEnabled={false}
         sharedCookiesEnabled={false}
-        cacheEnabled={false}
-        incognito={true}
+        cacheEnabled={true}
+        incognito={false}
         setSupportMultipleWindows={false}
         onMessage={onMessage}
-        onShouldStartLoadWithRequest={request =>
-          request.url === SANDBOX_ORIGIN || request.url === 'about:blank'
-        }
+        onShouldStartLoadWithRequest={request => {
+          const url = request?.url || '';
+          return (
+            url === 'about:blank' ||
+            url.startsWith('https://provider-sandbox.invalid') ||
+            url.startsWith('data:')
+          );
+        }}
+        onError={syntheticEvent => {
+          console.warn('[ProviderSandboxHost] WebView error:', syntheticEvent?.nativeEvent);
+          requestReload();
+        }}
+        onHttpError={syntheticEvent => {
+          console.warn('[ProviderSandboxHost] WebView HTTP error:', syntheticEvent?.nativeEvent);
+        }}
         onRenderProcessGone={requestReload}
         onContentProcessDidTerminate={requestReload}
-        style={{ width: 0, height: 0 }}
+        style={{ width: 1, height: 1 }}
       />
     </View>
   );

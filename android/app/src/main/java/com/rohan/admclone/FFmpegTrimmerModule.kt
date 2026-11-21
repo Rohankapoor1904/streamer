@@ -201,7 +201,9 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         Log.i("FFmpegTrimmer", "trimWithFFmpeg start $startStr duration $durationStr chosenAudioIdx=$chosenAudioStreamIdx hasAudio=$hasAudioTracks isAv1=$isAv1Video source=$sourceUrl")
 
-        // Fast Stream Copy Engine: -c:v copy + High-Fidelity 160k AAC Stereo with strict timestamp sync
+        val safeAudioIdx = if (chosenAudioStreamIdx >= 0) chosenAudioStreamIdx else 0
+
+        // Accurate Seek & Hardware-Accelerated H.264 Engine with strict audio/video timestamp sync
         val args = mutableListOf<String>()
         args.add("-y")
         args.add("-fflags"); args.add("+genpts+discardcorrupt")
@@ -210,23 +212,24 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
         args.add("-t"); args.add(durationStr)
         args.add("-map"); args.add("0:v:0?")
         if (hasAudioTracks) {
-          args.add("-map"); args.add("0:a:$chosenAudioStreamIdx?")
-          args.add("-map"); args.add("0:a:0?")
+          args.add("-map"); args.add("0:a:$safeAudioIdx?")
         }
-        args.add("-c:v"); args.add("copy")
+        args.add("-c:v"); args.add("h264_mediacodec")
+        args.add("-b:v"); args.add("6M")
+        args.add("-pix_fmt"); args.add("yuv420p")
         if (hasAudioTracks) {
           args.add("-c:a"); args.add("aac")
           args.add("-profile:a"); args.add("aac_low")
           args.add("-ac"); args.add("2")
           args.add("-ar"); args.add("44100")
-          args.add("-b:a"); args.add("160k")
-          args.add("-af"); args.add("aresample=async=1:first_pts=0")
+          args.add("-b:a"); args.add("192k")
+          args.add("-af"); args.add("aresample=async=1")
         }
         args.add("-avoid_negative_ts"); args.add("make_zero")
         args.add("-f"); args.add("mp4")
         args.add("-movflags"); args.add("+faststart")
         args.add(tmpFile.absolutePath)
-        Log.i("FFmpegTrimmer", "FFmpeg copy args: ${args.joinToString(" ")}")
+        Log.i("FFmpegTrimmer", "FFmpeg transcode args: ${args.joinToString(" ")}")
 
         FFmpegKitConfig.enableStatisticsCallback(StatisticsCallback { stats ->
           try {
@@ -255,8 +258,7 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
           argsRe.add("-t"); argsRe.add(durationStr)
           argsRe.add("-map"); argsRe.add("0:v:0?")
           if (hasAudioTracks) {
-            argsRe.add("-map"); argsRe.add("0:a:$chosenAudioStreamIdx?")
-            argsRe.add("-map"); argsRe.add("0:a:0?")
+            argsRe.add("-map"); argsRe.add("0:a:$safeAudioIdx?")
           }
           argsRe.add("-c:v"); argsRe.add("mpeg4")
           argsRe.add("-q:v"); argsRe.add("3")
@@ -266,8 +268,8 @@ class FFmpegTrimmerModule(private val reactContext: ReactApplicationContext) :
             argsRe.add("-profile:a"); argsRe.add("aac_low")
             argsRe.add("-ac"); argsRe.add("2")
             argsRe.add("-ar"); argsRe.add("44100")
-            argsRe.add("-b:a"); argsRe.add("160k")
-            argsRe.add("-af"); argsRe.add("aresample=async=1:first_pts=0")
+            argsRe.add("-b:a"); argsRe.add("192k")
+            argsRe.add("-af"); argsRe.add("aresample=async=1")
           }
           argsRe.add("-avoid_negative_ts"); argsRe.add("make_zero")
           argsRe.add("-f"); argsRe.add("mp4")

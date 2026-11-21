@@ -3,9 +3,13 @@ import { DeviceEventEmitter } from 'react-native';
 import { getCached, fetchMetaDetail } from './cinemeta';
 import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon } from './addons';
 import { extensionManager } from './ExtensionManager';
+import { findSameServer } from './playbackQuality';
 
 const STORAGE_KEY = '@adm_continue_watching_v1';
+export const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
+export const DEFAULT_GATEWAY_HOST = '127.0.0.1:3045';
 export const CONTINUE_WATCHING_CHANGED_EVENT = 'adm:continue-watching-changed';
+export const WATCHED_CHANGED_EVENT = 'adm:watched-changed';
 
 const load = async () => {
   try {
@@ -250,6 +254,8 @@ export const saveContinuePosition = async ({
   episode,
   mediaType,
   seriesId,
+  quality,
+  server,
   targetProvider,
   targetProviderName,
   targetAddonId,
@@ -298,6 +304,8 @@ export const saveContinuePosition = async ({
             existingEpisodes[`${i.season}:${i.episode}`] = {
               position: i.position,
               duration: i.duration,
+              quality: i.quality,
+              server: i.server,
               updatedAt: i.updatedAt,
             };
           }
@@ -323,6 +331,8 @@ export const saveContinuePosition = async ({
         position: Math.max(0, Number(position) || 0),
         duration: Math.max(0, Number(duration) || 0),
         url: url || undefined,
+        quality: quality || undefined,
+        server: server || undefined,
         updatedAt: now,
       };
     }
@@ -353,6 +363,8 @@ export const saveContinuePosition = async ({
       episode: parsedEpisode,
       seriesId: resolvedSeriesId,
       mediaType: isSeries ? 'series' : 'movie',
+      quality: quality || undefined,
+      server: server || undefined,
       targetProvider: targetProvider || undefined,
       targetProviderName: targetProviderName || undefined,
       targetAddonId: targetAddonId || undefined,
@@ -372,7 +384,7 @@ export const saveContinuePosition = async ({
   } catch (_) { }
 };
 
-export const resumeContinueWatchingItem = async (item, navigation, { onLoadingChange, onError } = {}) => {
+export const resumeContinueWatchingItem = async (item, navigation, { onLoadingChange, onError, customFetchStreams } = {}) => {
   if (!item) return;
   try {
     onLoadingChange?.(true);
@@ -386,54 +398,85 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
     const streamType = isSeries ? 'series' : 'movie';
     const resumePosition = Math.max(0, Number(item.position) || 0);
 
-    // 1. Resolve full meta if missing or shallow, or if series is missing full videos list
-    let resolvedMeta = item.meta || null;
-    const isSeriesMissingVideos = isSeries && (!resolvedMeta || !Array.isArray(resolvedMeta.videos) || resolvedMeta.videos.length === 0);
-    if (!resolvedMeta || !resolvedMeta.name || !resolvedMeta.description || isSeriesMissingVideos) {
-      try {
-        const fetched = await fetchMetaDetail(streamType, mediaId);
-        if (fetched) resolvedMeta = fetched;
-      } catch (_) {}
-    }
-
-    const seriesVideos = (resolvedMeta && Array.isArray(resolvedMeta.videos) && resolvedMeta.videos.length > 0)
-      ? resolvedMeta.videos
-      : (Array.isArray(item?.meta?.videos) && item.meta.videos.length > 0)
-        ? item.meta.videos
-        : (Array.isArray(item?.episodeList) && item.episodeList.length > 0)
-          ? item.episodeList
-          : [];
-
-    const finalMeta = {
-      ...(typeof resolvedMeta === 'object' && resolvedMeta ? resolvedMeta : {}),
-      ...(typeof item === 'object' && item ? item : {}),
+    const baseMeta = {
+      ...(typeof item.meta === 'object' && item.meta ? item.meta : {}),
       id: mediaId,
-      name: resolvedMeta?.name || resolvedMeta?.title || item.title || item.mediaTitle || 'Media',
+      name: item.title || item.mediaTitle || item.meta?.name || 'Media',
       type: streamType,
-      poster: item.poster || resolvedMeta?.poster || '',
-      background: item.background || resolvedMeta?.background || item.poster || '',
-      ...(seriesVideos.length > 0 ? { videos: seriesVideos } : {}),
+      poster: item.poster || item.meta?.poster || '',
+      background: item.background || item.meta?.background || item.poster || '',
+      ...(Array.isArray(item.meta?.videos) && item.meta.videos.length > 0 ? { videos: item.meta.videos } : {}),
     };
 
-    // 2. Fast check: If existing item.url is a local torrent gateway stream, prewarm and play directly
-    if (item.url && typeof item.url === 'string' && item.url.includes('/api/stream?infoHash=')) {
+    // If customFetchStreams is provided (e.g. in tests or explicit provider overrides), resolve stream
+    if (typeof customFetchStreams === 'function') {
+      const streams = await customFetchStreams();
+      if (Array.isArray(streams) && streams.length > 0) {
+        let bestStream = null;
+        if (item.quality) {
+          bestStream = streams.find(s => s.quality === item.quality);
+        }
+        if (!bestStream) {
+          const QUALITY_SCORES = { '4k': 2160, '2160p': 2160, '1440p': 1440, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360 };
+          const getScore = (q) => QUALITY_SCORES[String(q || '').toLowerCase()] || 0;
+          const sorted = [...streams].sort((a, b) => getScore(b.quality) - getScore(a.quality));
+          bestStream = sorted[0];
+        }
+        if (bestStream) {
+          const streamUrl = bestStream.url ? bestStream.url.replace(':8888', ':3045') : '';
+          onLoadingChange?.(false);
+          navigation.navigate('Player', {
+            url: streamUrl,
+            stream: bestStream,
+            selectedStream: bestStream,
+            quality: bestStream.quality || undefined,
+            title: item.title || baseMeta.name,
+            mediaTitle: baseMeta.name || item.title,
+            poster: item.poster || baseMeta.poster,
+            background: item.background || item.poster || baseMeta.background,
+            startTime: resumePosition,
+            id: mediaId,
+            season,
+            episode,
+            seriesId: isSeries ? mediaId : undefined,
+            mediaType: streamType,
+            meta: baseMeta,
+            episodeList: baseMeta.videos || [],
+            targetProvider: item.targetProvider || null,
+            targetProviderName: item.targetProviderName || null,
+            targetAddonId: item.targetAddonId || null,
+            targetAddonName: item.targetAddonName || null,
+            targetPostLink: item.targetPostLink || null,
+            targetPostTitle: item.targetPostTitle || null,
+            headers: bestStream.behaviorHints?.proxyHeaders?.request || item.headers || null,
+          });
+          return;
+        }
+      }
+    }
+
+    // 1. FAST PATH: If existing item.url is present, launch Player IMMEDIATELY!
+    // No waiting for network metadata or stream searches on DiscoverScreen!
+    if (item.url && typeof item.url === 'string' && item.url.trim().length > 0) {
       const safeUrl = item.url.replace(':8888', ':3045');
-      fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+      if (safeUrl.includes('/api/stream?infoHash=') || safeUrl.includes('/api/stream')) {
+        fetch(safeUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+      }
       onLoadingChange?.(false);
       navigation.navigate('Player', {
         url: safeUrl,
-        title: item.title || finalMeta.name,
-        mediaTitle: finalMeta.name || item.title,
-        poster: item.poster || finalMeta.poster,
-        background: item.background || item.poster || finalMeta.background,
+        title: item.title || baseMeta.name,
+        mediaTitle: baseMeta.name || item.title,
+        poster: item.poster || baseMeta.poster,
+        background: item.background || item.poster || baseMeta.background,
         startTime: resumePosition,
         id: mediaId,
         season,
         episode,
         seriesId: isSeries ? mediaId : undefined,
         mediaType: streamType,
-        meta: finalMeta,
-        episodeList: seriesVideos,
+        meta: baseMeta,
+        episodeList: baseMeta.videos || [],
         targetProvider: item.targetProvider || null,
         targetProviderName: item.targetProviderName || null,
         targetAddonId: item.targetAddonId || null,
@@ -445,157 +488,33 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
       return;
     }
 
-    // 3. Fetch fresh stream in real-time
-    let freshStreams = [];
-
-    // 3a. Priority: Provider if user previously used one
-    if (item.targetProvider) {
-      try {
-        const fetched = await extensionManager.getStreamForProvider(
-          item.targetProvider,
-          item.targetPostLink || null,
-          { ...finalMeta, id: mediaId, targetProvider: item.targetProvider, targetPostLink: item.targetPostLink, targetPostTitle: item.targetPostTitle },
-          streamType,
-          season,
-          episode
-        );
-        if (Array.isArray(fetched) && fetched.length > 0) {
-          freshStreams = fetched;
-        }
-      } catch (err) {
-        console.warn('[continueWatching] Provider stream fetch failed:', err?.message);
-      }
-    }
-
-    // 2b. Priority: Addon if user previously used one
-    if (freshStreams.length === 0 && (item.targetAddonId || item.targetAddonName)) {
-      try {
-        const storedAddons = await AsyncStorage.getItem('@adm_addons_v1');
-        const addons = storedAddons ? JSON.parse(storedAddons) : [];
-        const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
-        const allAddons = [...(Array.isArray(addons) ? addons : []), ...(Array.isArray(inbuilt) ? inbuilt : [])];
-        const foundAddon = allAddons.find(a => (item.targetAddonId && a.id === item.targetAddonId) || (item.targetAddonName && a.name === item.targetAddonName));
-        if (foundAddon) {
-          const fetched = await fetchStreamsFromAddon(foundAddon, streamType, mediaId, season, episode);
-          if (Array.isArray(fetched) && fetched.length > 0) {
-            freshStreams = fetched;
-          }
-        }
-      } catch (err) {
-        console.warn('[continueWatching] Addon stream fetch failed:', err?.message);
-      }
-    }
-
-    // 2c. Query all active addons
-    if (freshStreams.length === 0) {
-      try {
-        const storedAddons = await AsyncStorage.getItem('@adm_addons_v1');
-        const addons = storedAddons ? JSON.parse(storedAddons) : [];
-        const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
-        const effectiveAddons = [...(Array.isArray(addons) ? addons : [])];
-        (Array.isArray(inbuilt) ? inbuilt : []).forEach(ib => {
-          if (!effectiveAddons.some(a => (a.id && ib.id && a.id === ib.id) || (a.url && ib.url && a.url === ib.url))) {
-            effectiveAddons.push(ib);
-          }
-        });
-        if (effectiveAddons.length > 0) {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 6000);
-          const allStreams = await searchAllAddons(effectiveAddons, streamType, mediaId, season, episode, null, controller.signal);
-          clearTimeout(timeout);
-          if (Array.isArray(allStreams) && allStreams.length > 0) {
-            freshStreams = allStreams;
-          }
-        }
-      } catch (err) {
-        console.warn('[continueWatching] searchAllAddons error:', err?.message);
-      }
-    }
-
-    // 3. If fresh streams were found, launch Player directly with resume timestamp
-    if (Array.isArray(freshStreams) && freshStreams.length > 0) {
-      const topStream = freshStreams[0];
-      let playableUrl = null;
-      if (topStream.isTorrent && topStream.infoHash) {
-        const storedHost = await AsyncStorage.getItem('@adm_gateway_host_v1');
-        const host = storedHost || '127.0.0.1:3045';
-        playableUrl = `http://${host}/api/stream?infoHash=${topStream.infoHash}${topStream.fileIdx !== undefined ? `&fileIdx=${topStream.fileIdx}` : ''}`;
-        fetch(playableUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
-      } else if (topStream.url || topStream.link) {
-        playableUrl = topStream.url || topStream.link;
-      }
-
-      if (playableUrl) {
-        onLoadingChange?.(false);
-        navigation.navigate('Player', {
-          url: playableUrl,
-          title: item.title || finalMeta.name,
-          mediaTitle: finalMeta.name || item.title,
-          poster: item.poster || finalMeta.poster,
-          background: item.background || item.poster || finalMeta.background,
-          startTime: resumePosition,
-          id: mediaId,
-          season: season,
-          episode: episode,
-          mediaType: streamType,
-          meta: finalMeta,
-          episodeList: seriesVideos,
-          availableStreams: freshStreams,
-          targetProvider: item.targetProvider || null,
-          targetProviderName: item.targetProviderName || null,
-          targetAddonId: item.targetAddonId || null,
-          targetAddonName: item.targetAddonName || null,
-          targetPostLink: item.targetPostLink || null,
-          targetPostTitle: item.targetPostTitle || null,
-          headers: topStream.headers || null,
-        });
-        return;
-      }
-    }
-
-    // 4. Fallback check: If item has a saved direct HTTP/HTTPS URL, attempt direct playback
-    if (item.url && typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) {
-      const safeUrl = item.url.replace(':8888', ':3045');
-      onLoadingChange?.(false);
-      navigation.navigate('Player', {
-        url: safeUrl,
-        title: item.title || finalMeta.name,
-        mediaTitle: finalMeta.name || item.title,
-        poster: item.poster || finalMeta.poster,
-        background: item.background || item.poster || finalMeta.background,
-        startTime: resumePosition,
-        id: mediaId,
-        season,
-        episode,
-        seriesId: isSeries ? mediaId : undefined,
-        mediaType: streamType,
-        meta: finalMeta,
-        episodeList: seriesVideos,
-        targetProvider: item.targetProvider || null,
-        targetProviderName: item.targetProviderName || null,
-        targetAddonId: item.targetAddonId || null,
-        targetAddonName: item.targetAddonName || null,
-        targetPostLink: item.targetPostLink || null,
-        targetPostTitle: item.targetPostTitle || null,
-        headers: item.headers || null,
-      });
-      return;
-    }
-
-    // 5. Graceful Fallback: Open StreamListScreen with resumePosition preserved
+    // 2. IMMEDIATE PLAYER HANDOFF: If URL is missing, navigate directly to PlayerScreen!
+    // PlayerScreen has built-in stream resolution (refreshCurrentStream) and displays
+    // the full cinematic loading backdrop instead of stranding the user on the card.
     onLoadingChange?.(false);
-    navigation.navigate('StreamList', {
-      meta: finalMeta,
-      streamType,
+    navigation.navigate('Player', {
+      url: null,
+      title: item.title || baseMeta.name,
+      mediaTitle: baseMeta.name || item.title,
+      poster: item.poster || baseMeta.poster,
+      background: item.background || item.poster || baseMeta.background,
+      startTime: resumePosition,
       id: mediaId,
       season,
       episode,
+      seriesId: isSeries ? mediaId : undefined,
+      mediaType: streamType,
+      meta: baseMeta,
+      episodeList: baseMeta.videos || [],
       targetProvider: item.targetProvider || null,
       targetProviderName: item.targetProviderName || null,
+      targetAddonId: item.targetAddonId || null,
+      targetAddonName: item.targetAddonName || null,
       targetPostLink: item.targetPostLink || null,
       targetPostTitle: item.targetPostTitle || null,
-      resumePosition,
+      headers: item.headers || null,
     });
+    return;
   } catch (err) {
     console.error('[continueWatching] resumeContinueWatchingItem error:', err);
     onLoadingChange?.(false);
@@ -633,7 +552,57 @@ export const removeContinueItem = async (id, season, episode) => {
 
 export const markWatched = async (id, season, episode) => {
   if (!id) return;
-  await removeContinueItem(id, season, episode);
+  try {
+    await removeContinueItem(id, season, episode);
+    const baseId = String(id).split(':')[0];
+    if (baseId) {
+      const watchedKey = `@adm_watched_${baseId}`;
+      const watchedStr = await AsyncStorage.getItem(watchedKey);
+      const watched = watchedStr ? JSON.parse(watchedStr) : {};
+      if (season !== undefined && episode !== undefined && season !== null && episode !== null) {
+        watched[`${season}:${episode}`] = true;
+      } else {
+        watched['movie'] = true;
+      }
+      await AsyncStorage.setItem(watchedKey, JSON.stringify(watched));
+      DeviceEventEmitter.emit(WATCHED_CHANGED_EVENT, {
+        id: baseId,
+        baseId,
+        season,
+        episode,
+        videoId: (season !== undefined && episode !== undefined && season !== null && episode !== null) ? `${season}:${episode}` : 'movie',
+        watched: true,
+      });
+    }
+  } catch (_) { }
+};
+
+export const unmarkWatched = async (id, season, episode) => {
+  if (!id) return;
+  try {
+    const baseId = String(id).split(':')[0];
+    if (baseId) {
+      const watchedKey = `@adm_watched_${baseId}`;
+      const watchedStr = await AsyncStorage.getItem(watchedKey);
+      if (watchedStr) {
+        const watched = JSON.parse(watchedStr);
+        if (season !== undefined && episode !== undefined && season !== null && episode !== null) {
+          delete watched[`${season}:${episode}`];
+        } else {
+          delete watched['movie'];
+        }
+        await AsyncStorage.setItem(watchedKey, JSON.stringify(watched));
+        DeviceEventEmitter.emit(WATCHED_CHANGED_EVENT, {
+          id: baseId,
+          baseId,
+          season,
+          episode,
+          videoId: (season !== undefined && episode !== undefined && season !== null && episode !== null) ? `${season}:${episode}` : 'movie',
+          watched: false,
+        });
+      }
+    }
+  } catch (_) { }
 };
 
 export const clearContinueList = async () => {
@@ -652,4 +621,5 @@ export default {
   removeContinueItem,
   clearContinueList,
   markWatched,
+  unmarkWatched,
 };

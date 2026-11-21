@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Alert,
+  DeviceEventEmitter,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,6 +27,8 @@ import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 import { detectLanguagesFromFields } from '../utils/languages';
+import { getReleaseStatusInfo, isMediaUnreleased } from '../utils/releaseStatus';
+import { WATCHED_CHANGED_EVENT } from '../utils/continueWatching';
 
 const HERO_HEIGHT = 380;
 const EPISODE_PAGE_SIZE = 12;
@@ -37,6 +40,17 @@ const formatRuntime = (runtime) => {
   if (/\d+m$/i.test(str)) return str.replace(/m$/i, ' min');
   if (/^\d+$/.test(str)) return `${str} min`;
   return str;
+};
+
+const formatEpisodeDate = (dateVal) => {
+  if (!dateVal) return '';
+  try {
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return String(dateVal);
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  } catch (_) {
+    return String(dateVal);
+  }
 };
 
 const EpisodeImage = React.memo(({ uri, fallbackUri, style, theme }) => {
@@ -131,20 +145,42 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     }, [item?.id, meta?.id])
   );
 
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener(WATCHED_CHANGED_EVENT, (payload) => {
+      const targetId = item?.id || meta?.id;
+      if (!targetId || !payload?.baseId) return;
+      const baseClean = String(targetId).split(':')[0];
+      if (payload.baseId === baseClean || payload.baseId === targetId) {
+        setWatchedEpisodes((prev) => {
+          const next = { ...prev };
+          if (payload.watched) {
+            next[payload.videoId || 'movie'] = true;
+          } else {
+            delete next[payload.videoId || 'movie'];
+          }
+          return next;
+        });
+      }
+    });
+    return () => sub.remove();
+  }, [item?.id, meta?.id]);
+
+  const releaseStatus = useMemo(() => getReleaseStatusInfo(meta || item) || { isUnreleased: false, label: '' }, [meta, item]);
+
   const [heroImgError, setHeroImgError] = useState(false);
 
   const availableSeasons = useMemo(() => {
     if (!Array.isArray(meta?.videos)) return [];
-    return [...new Set(meta.videos.map((v) => v.season))]
-      .filter((s) => s >= 0)
+    return [...new Set(meta.videos.filter(v => v && typeof v === 'object' && v.season != null).map((v) => Number(v.season)))]
+      .filter((s) => !isNaN(s) && s >= 0)
       .sort((a, b) => a - b);
   }, [meta?.videos]);
 
   const currentSeasonEpisodes = useMemo(() => {
     if (!Array.isArray(meta?.videos)) return [];
     return meta.videos
-      .filter((v) => v.season === selectedSeason)
-      .sort((a, b) => (a.episode || 0) - (b.episode || 0));
+      .filter((v) => v && typeof v === 'object' && Number(v.season) === Number(selectedSeason))
+      .sort((a, b) => (Number(a?.episode) || 0) - (Number(b?.episode) || 0));
   }, [meta?.videos, selectedSeason]);
 
   const visibleEpisodes = useMemo(
@@ -405,7 +441,16 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     });
   }, [meta, item, itemId, route.params, navigation, mediaType, isSeries, selectedSeason, sources]);
 
-  const genres = (meta.genres || meta.genre || []).slice(0, 4);
+  const genres = useMemo(() => {
+    const raw = meta?.genres || meta?.genre;
+    if (Array.isArray(raw)) {
+      return raw.map(g => typeof g === 'string' ? g : (g?.name || '')).filter(Boolean).slice(0, 4);
+    }
+    if (typeof raw === 'string') {
+      return raw.split(/,\s*|\/\s*/).map(s => s.trim()).filter(Boolean).slice(0, 4);
+    }
+    return [];
+  }, [meta?.genres, meta?.genre]);
 
   const htmlSource = trailerId ? `
     <!DOCTYPE html>
@@ -636,6 +681,14 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 allowsInlineMediaPlayback={true}
                 mediaPlaybackRequiresUserAction={false}
                 originWhitelist={['*']}
+                onError={(syntheticEvent) => {
+                  console.warn('[MovieDetailsScreen] Trailer WebView error:', syntheticEvent?.nativeEvent);
+                  setPlayTrailerOnBanner(false);
+                }}
+                onHttpError={(syntheticEvent) => {
+                  console.warn('[MovieDetailsScreen] Trailer WebView HTTP error:', syntheticEvent?.nativeEvent);
+                }}
+                renderError={() => null}
                 onShouldStartLoadWithRequest={(request) => {
                   const url = request.url;
                   if (
@@ -667,9 +720,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
             <>
               {(() => {
                 const imdbId = meta?.id || meta?.imdb_id || item?.id || item?.imdb_id;
-                const cleanImdbId = imdbId ? imdbId.split(':')[0] : null;
-                const rawBg = meta.background || (cleanImdbId && /^tt\d+/.test(cleanImdbId) ? `https://images.metahub.space/background/medium/${cleanImdbId}/img` : meta.poster);
-                const secureBg = rawBg && /^http:\/\//i.test(rawBg) ? rawBg.replace(/^http:\/\//i, 'https://') : rawBg;
+                const cleanImdbId = imdbId ? String(imdbId).split(':')[0] : null;
+                const rawBg = meta?.background || (cleanImdbId && /^tt\d+/.test(cleanImdbId) ? `https://images.metahub.space/background/medium/${cleanImdbId}/img` : meta?.poster);
+                const secureBg = rawBg && typeof rawBg === 'string' && /^http:\/\//i.test(rawBg) ? rawBg.replace(/^http:\/\//i, 'https://') : rawBg;
                 if (!isTransitionFinished || !secureBg || heroImgError) {
                   return (
                     <View style={[styles.heroImage, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
@@ -705,18 +758,19 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
               {/* Centered Trailer Play Button */}
               {trailerId ? (
-                <TouchableOpacity
-                  style={styles.bannerPlayBtn}
-                  activeOpacity={0.82}
-                  onPress={() => setPlayTrailerOnBanner(true)}
-                >
-                  <LinearGradient
-                    colors={['rgba(255,255,255,0.25)', 'rgba(0,0,0,0.6)']}
-                    style={styles.bannerPlayIconCircle}
+                <View style={styles.bannerPlayContainer} pointerEvents="box-none">
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={() => setPlayTrailerOnBanner(true)}
                   >
-                    <Ionicons name="play" size={28} color="#fff" style={{ marginLeft: 3 }} />
-                  </LinearGradient>
-                </TouchableOpacity>
+                    <LinearGradient
+                      colors={['rgba(255,255,255,0.25)', 'rgba(0,0,0,0.6)']}
+                      style={styles.bannerPlayIconCircle}
+                    >
+                      <Ionicons name="play" size={28} color="#fff" style={{ marginLeft: 3 }} />
+                    </LinearGradient>
+                  </TouchableOpacity>
+                </View>
               ) : null}
             </>
           )}
@@ -726,9 +780,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
           {/* Title or Transparent Metahub Logo */}
           {(() => {
             const imdbId = meta?.id || meta?.imdb_id || item?.id || item?.imdb_id;
-            const cleanImdbId = imdbId ? imdbId.split(':')[0] : null;
-            const logoUrl = meta.logo || (cleanImdbId && /^tt\d+/.test(cleanImdbId) ? `https://images.metahub.space/logo/medium/${cleanImdbId}/img` : null);
-            const secureLogo = logoUrl && /^http:\/\//i.test(logoUrl) ? logoUrl.replace(/^http:\/\//i, 'https://') : logoUrl;
+            const cleanImdbId = imdbId ? String(imdbId).split(':')[0] : null;
+            const logoUrl = meta?.logo || (cleanImdbId && /^tt\d+/.test(cleanImdbId) ? `https://images.metahub.space/logo/medium/${cleanImdbId}/img` : null);
+            const secureLogo = logoUrl && typeof logoUrl === 'string' && /^http:\/\//i.test(logoUrl) ? logoUrl.replace(/^http:\/\//i, 'https://') : logoUrl;
 
             if (secureLogo && !logoImgError) {
               return (
@@ -762,6 +816,15 @@ const MovieDetailsScreen = ({ route, navigation }) => {
             <>
               {/* Metadata Badges Row */}
               <View style={styles.metaRow}>
+                {releaseStatus?.isUnreleased ? (
+                  <View style={[styles.metaBadge, { backgroundColor: 'rgba(245, 158, 11, 0.18)', borderColor: 'rgba(245, 158, 11, 0.5)' }]}>
+                    <Ionicons name="time" size={11} color="#F59E0B" style={{ marginRight: 3 }} />
+                    <Text style={[styles.metaBadgeText, { color: '#F59E0B', fontWeight: '700', fontSize: 10 }]}>
+                      {String(releaseStatus?.label || 'UPCOMING').toUpperCase()}
+                    </Text>
+                  </View>
+                ) : null}
+
                 {meta.year ? (
                   <View style={[styles.metaBadge, { backgroundColor: theme.colors.pillBackground || 'rgba(255,255,255,0.08)', borderColor: theme.colors.pillBorder || theme.colors.glassBorder }]}>
                     <Text style={[styles.metaBadgeText, { color: theme.colors.text }]}>{meta.year}</Text>
@@ -933,50 +996,73 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               )}
 
               {/* Cast Chips */}
-              {meta.cast && meta.cast.length > 0 && (
-                <View style={styles.crewSection}>
-                  <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>Cast</Text>
-                  <View style={styles.crewRow}>
-                    {meta.cast.slice(0, 5).map((person, i) => (
-                      <View
-                        key={i}
-                        style={[
-                          styles.crewPill,
-                          {
-                            backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
-                            borderColor: theme.colors.borderLight || theme.colors.border,
-                          }
-                        ]}
-                      >
-                        <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{person}</Text>
-                      </View>
-                    ))}
+              {(() => {
+                const castItems = Array.isArray(meta?.cast)
+                  ? meta.cast
+                  : (typeof meta?.cast === 'string' && meta.cast.trim() ? meta.cast.split(',').map(s => s.trim()) : []);
+                if (!castItems.length) return null;
+                return (
+                  <View style={styles.crewSection}>
+                    <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>Cast</Text>
+                    <View style={styles.crewRow}>
+                      {castItems.slice(0, 5).map((person, i) => {
+                        const name = typeof person === 'string' ? person : (person?.name || '');
+                        if (!name) return null;
+                        return (
+                          <View
+                            key={i}
+                            style={[
+                              styles.crewPill,
+                              {
+                                backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
+                                borderColor: theme.colors.borderLight || theme.colors.border,
+                              }
+                            ]}
+                          >
+                            <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{name}</Text>
+                          </View>
+                        );
+                      })}
+                    </View>
                   </View>
-                </View>
-              )}
+                );
+              })()}
 
               {/* Director / Writer */}
-              {((meta.writer && meta.writer.length > 0) || (meta.director && meta.director.length > 0)) && (
-                <View style={styles.crewSection}>
-                  <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>{meta.writer ? 'Writer' : 'Director'}</Text>
-                  <View style={styles.crewRow}>
-                    {(meta.writer || meta.director).slice(0, 3).map((person, i) => (
-                      <View
-                        key={i}
-                        style={[
-                          styles.crewPill,
-                          {
-                            backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
-                            borderColor: theme.colors.borderLight || theme.colors.border,
-                          }
-                        ]}
-                      >
-                        <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{person}</Text>
-                      </View>
-                    ))}
+              {(() => {
+                const writers = Array.isArray(meta?.writer) ? meta.writer : (typeof meta?.writer === 'string' && meta.writer.trim() ? [meta.writer] : []);
+                const directors = Array.isArray(meta?.director) ? meta.director : (typeof meta?.director === 'string' && meta.director.trim() ? [meta.director] : []);
+                const crewArr = writers.length > 0 ? writers : directors;
+                if (!crewArr.length) return null;
+                const roleLabel = writers.length > 0 ? 'Writer' : 'Director';
+                return (
+                  <View style={styles.crewSection}>
+                    <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>
+                      {roleLabel}
+                    </Text>
+                    <View style={styles.crewRow}>
+                      {crewArr.slice(0, 3).map((person, i) => {
+                        const name = typeof person === 'string' ? person : (person?.name || '');
+                        if (!name) return null;
+                        return (
+                          <View
+                            key={i}
+                            style={[
+                              styles.crewPill,
+                              {
+                                backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
+                                borderColor: theme.colors.borderLight || theme.colors.border,
+                              }
+                            ]}
+                          >
+                            <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{name}</Text>
+                          </View>
+                        );
+                      })}
+                    </View>
                   </View>
-                </View>
-              )}
+                );
+              })()}
 
               {/* Separator */}
               <View style={[styles.separator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />
@@ -1032,21 +1118,24 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   )}
 
                   {/* Vertical Episode Cards */}
-                  {meta.videos && (
+                  {Array.isArray(meta?.videos) && (
                     <View style={styles.episodesList}>
-                      {visibleEpisodes.map((ep) => {
-                        const videoId = `${ep.season}:${ep.episode}`;
+                      {visibleEpisodes.filter(Boolean).map((ep, epIdx) => {
+                        const sNum = ep?.season ?? selectedSeason;
+                        const eNum = ep?.episode ?? (epIdx + 1);
+                        const videoId = `${sNum}:${eNum}`;
                         const isWatched = watchedEpisodes[videoId];
 
                         const isUpcoming = (() => {
-                          if (!ep.released) return false;
+                          if (!ep?.released) return false;
                           const relDate = new Date(ep.released);
                           return !isNaN(relDate.getTime()) && relDate.getTime() > Date.now();
                         })();
+                        const formattedAirDate = formatEpisodeDate(ep?.released);
 
                         return (
                           <AnimatedCard
-                            key={`ep-container-${ep.episode}`}
+                            key={`ep-container-${sNum}-${eNum}-${epIdx}`}
                             style={[
                               styles.episodeCard,
                               {
@@ -1066,9 +1155,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                               {/* Thumbnail preview with play badge */}
                               <View style={[styles.epImageContainer, { backgroundColor: theme.colors.skeletonBase }]}>
                                 <EpisodeImage
-                                  uri={ep.thumbnail}
-                                  fallbackUri={meta.poster}
-                                  title={ep.name || ep.title}
+                                  uri={ep?.thumbnail}
+                                  fallbackUri={meta?.poster}
+                                  title={ep?.name || ep?.title}
                                   style={styles.epImage}
                                   theme={theme}
                                 />
@@ -1083,7 +1172,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                               <View style={styles.epInfo}>
                                 <View style={styles.epHeader}>
                                   <Text style={[styles.epTitle, { color: theme.colors.text }]} numberOfLines={2}>
-                                    {ep.episode}. {ep.name || ep.title}
+                                    {eNum}. {ep?.name || ep?.title || `Episode ${eNum}`}
                                   </Text>
                                   {isUpcoming && (
                                     <View style={[styles.comingSoonBadge, { backgroundColor: 'rgba(245, 158, 11, 0.2)', borderColor: theme.colors.gold }]}>
@@ -1093,23 +1182,23 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                                 </View>
 
                                 <View style={styles.epMetaRow}>
-                                  {ep.released && (
+                                  {formattedAirDate ? (
                                     <Text style={[styles.epDate, { color: theme.colors.textSecondary }]}>
-                                      {new Date(ep.released).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                                      {formattedAirDate}
                                     </Text>
-                                  )}
-                                  {(!isUpcoming && (ep.runtime || meta.runtime)) && (
+                                  ) : null}
+                                  {(!isUpcoming && (ep?.runtime || meta?.runtime)) && (
                                     <>
                                       <Text style={{ color: theme.colors.textSecondary, fontSize: 11 }}>•</Text>
                                       <Text style={[styles.epRuntime, { color: theme.colors.textSecondary }]}>
-                                        {formatRuntime(ep.runtime || meta.runtime)}
+                                        {formatRuntime(ep?.runtime || meta?.runtime)}
                                       </Text>
                                     </>
                                   )}
                                 </View>
 
                                 <Text style={[styles.epDesc, { color: theme.colors.textSecondary }]} numberOfLines={3}>
-                                  {ep.overview || ep.description || (isUpcoming && ep.released ? `Scheduled to air on ${new Date(ep.released).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.` : 'No synopsis available.')}
+                                  {ep?.overview || ep?.description || (isUpcoming && formattedAirDate ? `Scheduled to air on ${formattedAirDate}.` : 'No synopsis available.')}
                                 </Text>
                               </View>
                             </View>
@@ -1470,6 +1559,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 10,
+  },
+  bannerPlayContainer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   bannerPlayBtn: {
     position: 'absolute',

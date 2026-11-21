@@ -17,11 +17,12 @@ import {
 import Ionicons from '@expo/vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { reportCrash } from '../utils/logger';
+import { resetToHome } from '../navigation/navigationRef';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null, errorInfo: null };
+    this.state = { hasError: false, error: null, errorInfo: null, showDetails: false };
   }
 
   static getDerivedStateFromError() {
@@ -37,10 +38,15 @@ class ErrorBoundary extends React.Component {
     this.setState({ error, errorInfo });
   }
 
-  // â”€â”€â”€ Handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Handlers ─────────────────────────────────────────────────────────────
 
   handleRetry = () => {
-    this.setState({ hasError: false, error: null, errorInfo: null });
+    this.setState({ hasError: false, error: null, errorInfo: null, showDetails: false });
+  };
+
+  handleGoHome = () => {
+    resetToHome();
+    this.setState({ hasError: false, error: null, errorInfo: null, showDetails: false });
   };
 
   handleResetData = () => {
@@ -88,16 +94,34 @@ class ErrorBoundary extends React.Component {
             Your data is safe. Tap Retry to continue.
           </Text>
 
-          {/* Error detail (dev only) */}
-          {__DEV__ && this.state.error ? (
-            <View style={styles.devBox}>
-              <Text style={styles.devTitle}>Dev mode — error detail</Text>
-              <Text style={styles.devText} selectable>{errorMessage}</Text>
-              {this.state.errorInfo?.componentStack ? (
-                <Text style={styles.devStack} selectable numberOfLines={12}>
-                  {this.state.errorInfo.componentStack.trim()}
-                </Text>
+          {/* Error detail (dev mode or user toggled in release) */}
+          {this.state.error ? (
+            <View style={{ width: '100%', marginBottom: 16 }}>
+              {__DEV__ || this.state.showDetails ? (
+                <View style={styles.devBox}>
+                  <Text style={styles.devTitle}>{__DEV__ ? 'Dev mode — error detail' : 'Error Details'}</Text>
+                  <Text style={styles.devText} selectable>{errorMessage}</Text>
+                  {this.state.errorInfo?.componentStack ? (
+                    <Text style={styles.devStack} selectable numberOfLines={12}>
+                      {this.state.errorInfo.componentStack.trim()}
+                    </Text>
+                  ) : null}
+                </View>
               ) : null}
+
+              <TouchableOpacity
+                style={styles.detailsToggle}
+                onPress={() => this.setState((prev) => ({ showDetails: !prev.showDetails }))}
+              >
+                <Text style={styles.detailsToggleText}>
+                  {this.state.showDetails ? 'Hide Error Details' : 'Show Error Details'}
+                </Text>
+                <Ionicons
+                  name={this.state.showDetails ? 'chevron-up' : 'chevron-down'}
+                  size={14}
+                  color="#94A3B8"
+                />
+              </TouchableOpacity>
             </View>
           ) : null}
 
@@ -105,6 +129,11 @@ class ErrorBoundary extends React.Component {
           <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={this.handleRetry}>
             <Ionicons name="refresh-outline" size={18} color="#fff" />
             <Text style={styles.btnText}>Retry</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={[styles.btn, styles.btnHome]} onPress={this.handleGoHome}>
+            <Ionicons name="home-outline" size={18} color="#fff" />
+            <Text style={styles.btnText}>Return to Home</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={[styles.btn, styles.btnDanger]} onPress={this.handleResetData}>
@@ -194,6 +223,11 @@ const styles = StyleSheet.create({
   btnPrimary: {
     backgroundColor: '#3B82F6',
   },
+  btnHome: {
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+  },
   btnDanger: {
     backgroundColor: '#EF4444',
   },
@@ -201,6 +235,18 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#fff',
+  },
+  detailsToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+  },
+  detailsToggleText: {
+    fontSize: 12,
+    color: '#94A3B8',
+    fontWeight: '600',
   },
   hint: {
     marginTop: 8,

@@ -266,7 +266,8 @@ const SeeAllScreen = ({ navigation }) => {
                             onPress={() => {
                                 const item = selectedItem;
                                 setSelectedItem(null);
-                                const parts = item.id.split(':');
+                                if (!item) return;
+                                const parts = String(item.id || '').split(':');
                                 const isSeriesVal = item?.mediaType ? item.mediaType === 'series' : parts.length > 1;
                                 const metaId = parts[0];
                                 navigation.navigate('MovieDetails', {
