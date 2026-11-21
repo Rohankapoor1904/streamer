@@ -1,15 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
-
-const withAlpha = (color, alpha) => {
-  if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) {
-    const hex = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, '0');
-    return `${color}${hex}`;
-  }
-  return color;
-};
 
 /**
  * EmptyState

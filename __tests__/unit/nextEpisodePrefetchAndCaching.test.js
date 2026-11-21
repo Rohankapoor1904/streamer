@@ -59,7 +59,6 @@ describe('Next Episode Instant Playback, Caching & Prefetch Engine (Vega Parity)
         });
 
         it('caches metadata and avoids redundant getMetaData network calls across episodes', async () => {
-            const provider = { value: 'world4u', display_name: 'World4u' };
             const postLink = 'https://world4u.center/series-post';
 
             // Simulate cached metadata for the series

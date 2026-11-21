@@ -103,8 +103,8 @@ android {
         applicationId 'com.rohan.admclone'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1291
-        versionName "1.2.91"
+        versionCode 1292
+        versionName "1.2.92"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
         

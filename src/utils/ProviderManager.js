@@ -309,6 +309,7 @@ export class ProviderManager {
     const moduleObj = { exports: moduleExports };
     const providerGlobal = {};
 
+    // eslint-disable-next-line no-new-func
     const factory = new Function(
       'exports',
       'module',

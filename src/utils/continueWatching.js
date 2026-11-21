@@ -1,9 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DeviceEventEmitter } from 'react-native';
-import { getCached, fetchMetaDetail } from './cinemeta';
-import { searchAllAddons, getInbuiltAddons, fetchStreamsFromAddon } from './addons';
-import { extensionManager } from './ExtensionManager';
-import { findSameServer } from './playbackQuality';
+import { getCached } from './cinemeta';
 
 const STORAGE_KEY = '@adm_continue_watching_v1';
 export const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';

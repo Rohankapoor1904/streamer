@@ -88,10 +88,11 @@ describe('PlayerScreen Stutter & Premature Next Episode Bug Fixes (v1.2.79)', ()
                 return Math.round(val);
             }
             const str = String(val).trim();
-            const matchHAndM = str.match(/^(?:(\d+)\s*(?:h|hr|hrs|hours?))?\s*(?:(\d+)\s*(?:m|min|mins|minutes?))?$/i);
-            if (matchHAndM && (matchHAndM[1] || matchHAndM[2])) {
-                const hours = matchHAndM[1] ? Number(matchHAndM[1]) : 0;
-                const mins = matchHAndM[2] ? Number(matchHAndM[2]) : 0;
+            const matchH = str.match(/(\d+)\s*(?:h|hr|hrs|hours?)/i);
+            const matchM = str.match(/(\d+)\s*(?:m|min|mins|minutes?)/i);
+            if (matchH || matchM) {
+                const hours = matchH ? Number(matchH[1]) : 0;
+                const mins = matchM ? Number(matchM[1]) : 0;
                 const total = (hours * 3600) + (mins * 60);
                 if (total > 0) return total;
             }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, View } from 'react-native';
+import { Text } from 'react-native';
 import { render, fireEvent } from '@testing-library/react-native';
 import ErrorBoundary from '../../src/components/ErrorBoundary';
 import * as navigationRefModule from '../../src/navigation/navigationRef';
@@ -70,7 +70,7 @@ describe('ErrorBoundary Component', () => {
   });
 
   test('tapping Show Error Details reveals error text', () => {
-    const { getByText, queryByText } = render(
+    const { getByText } = render(
       <ErrorBoundary>
         <ProblemChild shouldThrow={true} />
       </ErrorBoundary>

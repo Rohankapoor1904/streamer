@@ -423,7 +423,7 @@ setInterval(() => {
   }
 }, 1000 * 60);
 
-app.listen(PORT, () => {
-  console.log(`Torrent streamer listening on http://0.0.0.0:${PORT}`);
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`Torrent streamer listening on http://127.0.0.1:${PORT}`);
   console.log('Stream endpoint: /api/stream?infoHash=<infoHash>&fileIdx=0&tr=tracker1&tr=tracker2');
 });

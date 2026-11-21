@@ -15,7 +15,7 @@ import {base64ToBytes} from '../base64';
 declare const __WORKER_SOURCE__: string;
 
 interface NativeBridge {
-  postMessage: (message: string) => void;
+  postMessage: (_message: string) => void;
 }
 
 const nativeBridge = (window as unknown as {ReactNativeWebView: NativeBridge})
@@ -30,10 +30,10 @@ const send = (message: SandboxMessage): void => {
 };
 
 export interface SandboxWorkerLike {
-  postMessage: (message: unknown) => void;
+  postMessage: (_message: unknown) => void;
   terminate: () => void;
-  onmessage: ((event: {data: SandboxMessage}) => void) | null;
-  onerror: ((event: {message?: string}) => void) | null;
+  onmessage: ((_event: {data: SandboxMessage}) => void) | null;
+  onerror: ((_event: {message?: string}) => void) | null;
 }
 
 interface ActiveInvoke {
@@ -60,7 +60,7 @@ const getWorkerUrl = (): string => {
  * Android TV boxes and older Chromium engines).
  */
 const createInlineWorker = (): SandboxWorkerLike => {
-  let messageHandler: ((event: {data: any}) => void) | null = null;
+  let messageHandler: ((_event: {data: any}) => void) | null = null;
   let isTerminated = false;
 
   const instance: SandboxWorkerLike = {
@@ -94,12 +94,12 @@ const createInlineWorker = (): SandboxWorkerLike => {
         instance.onmessage?.({data: data as SandboxMessage});
       }, 0);
     },
-    addEventListener(type: string, listener: (event: any) => void) {
+    addEventListener(type: string, listener: (_event: any) => void) {
       if (type === 'message') {
         messageHandler = listener;
       }
     },
-    removeEventListener(type: string, listener: (event: any) => void) {
+    removeEventListener(type: string, listener: (_event: any) => void) {
       if (type === 'message' && messageHandler === listener) {
         messageHandler = null;
       }
@@ -130,6 +130,7 @@ const createInlineWorker = (): SandboxWorkerLike => {
   };
 
   try {
+    // eslint-disable-next-line no-new-func
     const fn = new Function(
       'globalThis',
       'self',

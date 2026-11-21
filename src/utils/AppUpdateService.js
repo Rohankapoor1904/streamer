@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 let IntentLauncher = null;
 try {
@@ -23,7 +23,6 @@ try {
 export const BOT_SERVER_UPDATE_CHECK_URL = 'https://1e4fecb5.glacierhosting.org/api/streamer/update/check';
 export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour check throttle
 const LAST_CHECK_KEY = '@adm_last_app_update_check_v1';
-const UPDATE_PREFS_KEY = '@adm_app_update_prefs_v1';
 
 /**
  * Detect runtime device CPU ABI for targeted APK downloads
@@ -49,7 +48,7 @@ export const getAppVersion = () => {
         Constants?.expoConfig?.version ||
         Constants?.manifest2?.extra?.expoClient?.version ||
         Constants?.manifest?.version ||
-        '1.2.91'
+        '1.2.92'
     );
 };
 
@@ -57,7 +56,7 @@ export const getAppVersionCode = () => {
     return (
         Constants?.expoConfig?.android?.versionCode ||
         Constants?.manifest?.android?.versionCode ||
-        1291
+        1292
     );
 };
 

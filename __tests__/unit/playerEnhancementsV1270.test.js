@@ -1,4 +1,3 @@
-import React from 'react';
 
 describe('Player Enhancements v1.2.70 Tests', () => {
     describe('Issue 1: Volume & Brightness HUD Seamless Styling (Vega Parity)', () => {

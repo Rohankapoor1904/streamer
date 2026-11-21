@@ -10,11 +10,7 @@ describe('Discover Tab Switching Animation & Player Single-Line Layout Verificat
         path.join(__dirname, '../../src/screens/PlayerScreen.js'),
         'utf8'
     );
-    const homeScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/HomeScreen.js'),
-        'utf8'
-    );
-
+    
     describe('1. Discover Page Movies & Series Tab Switching Animation (HomeScreen Parity)', () => {
         test('DiscoverScreen imports and uses SegmentedControl with sliding thumb animation', () => {
             expect(discoverScreenSrc).toContain("import SegmentedControl from '../components/SegmentedControl';");

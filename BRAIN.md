@@ -2,6 +2,33 @@
 
 ---
 
+## 🚀 Release: v1.2.92 (Build 1292) — 2026-11-22
+
+**Type:** Production Release & Critical Stability Fix — Expo FileSystem Legacy API Migration, Player Layout Crash Resolution & Security Hardening
+**Focus:** 
+1. **Expo FileSystem Legacy API Migration**:
+   - Fixed deprecation crash (`Method getInfoAsync imported from "expo-file-system" is deprecated`) by migrating to `expo-file-system/legacy` across `AppUpdateService.js`, `PlayerScreen.js`, and `OnboardingScreen.js`.
+   - In-app OTA updates now download and install seamlessly without throws.
+2. **Player Crash Elimination**:
+   - Removed broken `onLayout` handler in `PlayerScreen.js` that referenced undefined `measuredWidth`/`setMeasuredWidth`.
+3. **ReDoS Elimination**:
+   - Patched backtracking RegExps in `PlayerScreen.js` (`parseDurationSeconds`) and `ExtensionManager.js` (`extractCoreTitle`).
+4. **Security & Permission Hardening**:
+   - Stripped unneeded permissions (`RECORD_AUDIO`, `WRITE_SETTINGS`) and microphone features in `AndroidManifest.xml`.
+   - Bound internal `torrent-streamer.js` daemon strictly to loopback interface (`127.0.0.1`).
+5. **Code Hygiene & Full Parity**:
+   - Resolved all 66 ESLint errors down to 0 across components, screens, and unit test suites.
+   - Clean TypeScript verification with 0 errors.
+   - 62/62 unit test suites passed (598/598 tests).
+**APK Artifacts (Published on Glacierhosting & GitHub Releases):**
+- `app-arm64-v8a-release.apk` (72.81 MB — SHA256: `8026d668ccf6d258a15ff8a70749c3bf9f43c87d5fcae147783e082a31e1b6de`)
+- `app-armeabi-v7a-release.apk` (78.02 MB — SHA256: `039a4adc86a0784d348499d7d453bd3cf2aac4befc60327df002aa448f8e7c58`)
+- `app-universal-release.apk` (229.17 MB — SHA256: `3ca3d626fe6583570efe08344152b4e37a9073c2b7f46d4539ae0fc3617b4e66`)
+- `app-x86-release.apk` (69.37 MB — SHA256: `c91fb053355100b0e349a00a53b7555b0f4942a46baf1c5f34bf1b4a1f92f6ee`)
+- `app-x86_64-release.apk` (76.14 MB — SHA256: `e76f5876cbc9781ea32b06b050aaecbaa3d4fb7e7072f98f2262555e23318f09`)
+
+---
+
 ## 🚀 Release: v1.2.91 (Build 1291) — 2026-11-21
 
 **Type:** Production Feature & OTA Architecture — Discover Tab Transition Smoothness, Player More Menu Deduplication, Dismissible Update Modal & Glacierhosting OTA Endpoints

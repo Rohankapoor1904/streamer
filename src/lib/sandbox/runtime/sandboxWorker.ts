@@ -26,8 +26,8 @@ import {
 } from './runtimeSupport';
 
 type WorkerScope = typeof globalThis & {
-  postMessage: (message: unknown) => void;
-  addEventListener: (type: string, listener: (event: any) => void) => void;
+  postMessage: (_message: unknown) => void;
+  addEventListener: (_type: string, _listener: (_event: any) => void) => void;
 };
 
 const workerScope = globalThis as WorkerScope;
@@ -41,7 +41,7 @@ let activeToken = '';
 let nextRpcId = 0;
 const pendingRpc = new Map<
   number,
-  {resolve: (value: unknown) => void; reject: (reason: Error) => void}
+  {resolve: (_value: unknown) => void; reject: (_reason: Error) => void}
 >();
 
 const disableAmbientCapability = (name: string) => {
@@ -80,7 +80,7 @@ const rpc = <T>(operation: RpcOperation, args: unknown): Promise<T> => {
   const id = ++nextRpcId;
   return new Promise<T>((resolve, reject) => {
     pendingRpc.set(id, {
-      resolve: resolve as (value: unknown) => void,
+      resolve: resolve as (_value: unknown) => void,
       reject,
     });
     sendMessage({type: 'rpc', token: activeToken, id, operation, args});
@@ -296,6 +296,7 @@ const executeProvider = async (
   const module = {exports};
   const context = Object.freeze({...providerContext, commonHeaders});
 
+  // eslint-disable-next-line no-new-func
   const executeModule = new Function(
     'exports',
     'module',

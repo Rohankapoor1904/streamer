@@ -27,7 +27,7 @@ import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
 import { WebView } from 'react-native-webview';
 import { detectLanguagesFromFields } from '../utils/languages';
-import { getReleaseStatusInfo, isMediaUnreleased } from '../utils/releaseStatus';
+import { getReleaseStatusInfo } from '../utils/releaseStatus';
 import { WATCHED_CHANGED_EVENT } from '../utils/continueWatching';
 
 const HERO_HEIGHT = 380;
@@ -111,7 +111,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const { item, type } = route.params || {};
   const [meta, setMeta] = useState(item || {});
   const [isTransitionFinished, setIsTransitionFinished] = useState(true);
-  const [streams, setStreams] = useState([]);   // auto-resolved provider streams shown inline
+  const [streams] = useState([]);   // auto-resolved provider streams shown inline
   const [sources, setSources] = useState([]);       // Phase 1 source cards (provider post matches)
   const [providerStatuses, setProviderStatuses] = useState({}); // Live status per provider
   const [loadingStreams, setLoadingStreams] = useState(false);

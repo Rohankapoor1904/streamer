@@ -57,7 +57,7 @@ import * as Brightness from 'expo-brightness';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Network from 'expo-network';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -211,10 +211,11 @@ const parseDurationSeconds = (val) => {
     }
     const str = String(val).trim();
     // Match "1h 45m", "1 hr 45 min", "2h", "1h30m", "45m"
-    const matchHAndM = str.match(/^(?:(\d+)\s*(?:h|hr|hrs|hours?))?\s*(?:(\d+)\s*(?:m|min|mins|minutes?))?$/i);
-    if (matchHAndM && (matchHAndM[1] || matchHAndM[2])) {
-        const hours = matchHAndM[1] ? Number(matchHAndM[1]) : 0;
-        const mins = matchHAndM[2] ? Number(matchHAndM[2]) : 0;
+    const matchH = str.match(/(\d+)\s*(?:h|hr|hrs|hours?)/i);
+    const matchM = str.match(/(\d+)\s*(?:m|min|mins|minutes?)/i);
+    if (matchH || matchM) {
+        const hours = matchH ? Number(matchH[1]) : 0;
+        const mins = matchM ? Number(matchM[1]) : 0;
         const total = (hours * 3600) + (mins * 60);
         if (total > 0) return total;
     }
@@ -607,9 +608,9 @@ const LiveClockHud = React.memo(({ clockMode, endsAtText, onCycleClockMode }) =>
 // out every ~250ms which was one of the main causes of player unresponsiveness.
 const BottomMenuRow = React.memo(({
     torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
-    contentFit = 'contain', muted = false, _isExternalLoading = false,
-    isSeries = false, hasEpisodes = false, onEpisodesOpen,
-    nextEpisodeObj = null, onNextEpisode,
+    contentFit = 'contain', _muted = false, _isExternalLoading = false,
+    _isSeries = false, _hasEpisodes = false, _onEpisodesOpen,
+    _nextEpisodeObj = null, _onNextEpisode,
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
     onCycleContentFit, _onExternalPlay, _onTrimOpen,
     audioLabel, activeQualityLabel, activeVideoHeight = 0,
@@ -617,8 +618,8 @@ const BottomMenuRow = React.memo(({
     sleepTimerMinutes = null,
     _sleepRemainingSec = null,
     _onSleepOpen,
-    isRepeat = false,
-    onToggleRepeat,
+    _isRepeat = false,
+    _onToggleRepeat,
     onTakeSnapshot,
     availableAudioTracksCount = 0,
     selectedAudioTrack = -1,
@@ -673,15 +674,7 @@ const BottomMenuRow = React.memo(({
     const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
 
     return (
-        <View
-            style={styles.bottomMenuScroll}
-            onLayout={(e) => {
-                const w = Math.round(e.nativeEvent.layout.width);
-                if (w > 0 && Math.abs(w - measuredWidth) > 8) {
-                    setMeasuredWidth(w);
-                }
-            }}
-        >
+        <View style={styles.bottomMenuScroll}>
             <View style={styles.bottomMenuRow}>
                 {/* 1. Audio Track */}
                 <TouchableOpacity
@@ -1392,7 +1385,7 @@ export default function PlayerScreen() {
     const wasPlayingBeforeBackgroundRef = useRef(true);
     const [activeVideoHeight, setActiveVideoHeight] = useState(0);
     const [activeVideoSize, setActiveVideoSize] = useState({ width: 0, height: 0 });
-    const [muted, setMutedState] = useState(false);
+    const [muted] = useState(false);
     const [volume, setVolumeState] = useState(1);
 
     // UI state
@@ -4509,28 +4502,6 @@ export default function PlayerScreen() {
         return `Audio: ${formatAudioShortcode(currentAudioLabel)}`;
     }, [currentAudioLabel]);
 
-    const displayAudioShortLabel = useMemo(() => {
-        return audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
-    }, [audioLabel]);
-
-    const activeSubtitleLabel = useMemo(() => {
-        if (selectedTextTrack === -1) return 'None';
-        const found = availableTextTracks.find(t => t.id === selectedTextTrack);
-        const name = found?.name;
-        if (!name) return `Track ${selectedTextTrack}`;
-        const lower = name.toLowerCase();
-        if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'Hindi';
-        if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'English';
-        if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'Spanish';
-        if (lower.includes('french') || lower === 'fr' || lower === 'fra') return 'French';
-        if (lower.includes('german') || lower === 'de' || lower === 'ger') return 'German';
-        if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'Tamil';
-        if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'Telugu';
-        if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'Korean';
-        if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'Japanese';
-        return name.length > 10 ? name.slice(0, 10) : name;
-    }, [selectedTextTrack, availableTextTracks]);
-
     const activeQualityLabel = useMemo(() => {
         if (selectedQuality && selectedQuality !== 'Auto') return selectedQuality;
         const selected = QUALITY_OPTIONS[qualityIndex];
@@ -4640,7 +4611,6 @@ export default function PlayerScreen() {
     const onAudioOpenCb    = useCallback(() => { setIsControlsVisible(false); setAudioMenuOpen(true); }, []);
     const onQualityOpenCb  = useCallback(() => { setIsControlsVisible(false); setSourceMenuTab('quality'); setQualityMenuOpen(true); }, []);
     const onSpeedOpenCb    = useCallback(() => { setIsControlsVisible(false); setSettingsOpen(true); }, []);
-    const onToggleMuteCb   = useCallback(() => setMutedState((v) => !v), []);
     const onStreamsOpenCb  = useCallback(() => { setIsControlsVisible(false); setSourceMenuTab('servers'); setQualityMenuOpen(true); }, []);
     const onMoreOpenCb     = useCallback(() => { setIsControlsVisible(false); setMoreMenuOpen(true); }, []);
     const handlePip        = useCallback(() => {

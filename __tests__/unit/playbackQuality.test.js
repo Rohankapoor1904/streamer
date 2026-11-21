@@ -4,8 +4,7 @@ import {
     getQualityIconName,
     cleanServerTitle,
     findSameServer,
-    STANDARD_RESOLUTIONS,
-} from '../../src/utils/playbackQuality';
+    } from '../../src/utils/playbackQuality';
 
 describe('Vega-Parity Playback Quality & Resolution Engine Tests', () => {
     describe('1. standardHeight (Widescreen Letterbox & Aspect Classification)', () => {

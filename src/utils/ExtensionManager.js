@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { providerManager } from './ProviderManager';
 import { fetchMetaDetail } from './cinemeta';
-import { detectLanguages, detectLanguagesFromFields } from './languages';
+import { detectLanguagesFromFields } from './languages';
 import { COMMON_HEADERS } from './wafResolver';
 import { validateProviderUrl } from '../lib/sandbox/urlGuard';
 
@@ -267,8 +267,10 @@ export const extractCoreTitle = (title) => {
     // Strip star ratings (e.g. ⭐ 7.9, 7.5/10, imdb 8.2) before stripping non-alphanumeric
     .replace(/(?:⭐\s*[\d.]+|\b\d+\.\d+\s*\/\s*10\b|\b(?:imdb|rating)\s*[\d.]+\b)/gi, ' ')
     // Strip TV season & episode tags (e.g. Season 01-02, S01-S02, Season 1, S01, All Episode, Prime Series)
-    .replace(/\b(?:seasons?|s)\s*\d+(?:\s*[-–to]+\s*(?:seasons?|s)?\d+)?\b/gi, ' ')
-    .replace(/\b(?:episodes?|e)\s*\d+(?:\s*[-–to]+\s*(?:episodes?|e)?\d+)?\b/gi, ' ')
+    .replace(/\b(?:seasons?|s)\s*\d+\s*[-–]\s*\d+\b/gi, ' ')
+    .replace(/\b(?:seasons?|s)\s*\d+\b/gi, ' ')
+    .replace(/\b(?:episodes?|e)\s*\d+\s*[-–]\s*\d+\b/gi, ' ')
+    .replace(/\b(?:episodes?|e)\s*\d+\b/gi, ' ')
     .replace(/\b(s\d{1,2}\s*e\d{1,2}|all\s+episodes?|all\s+seasons?|complete\s+series|complete\s+season|web\s+series|prime\s*series|series|amazon\s+original|primevideo|netflix\s+original|hbo\s+original|completed|fixed)\b/gi, ' ')
     // Strip audio channels and formats
     .replace(/\b(5\.1|7\.1|2\.0|dd5\.1|ddp5\.1|atmos|dts|truehd|ac3|flac|aac|dss)\b/gi, ' ')

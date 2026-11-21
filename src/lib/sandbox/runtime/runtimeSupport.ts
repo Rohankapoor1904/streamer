@@ -2,8 +2,8 @@ import {base64ToBytes, bytesToBase64} from '../base64';
 import type {RpcOperation, SerializedBody} from '../protocol';
 
 export type RuntimeRpc = <T>(
-  operation: RpcOperation,
-  args: unknown,
+  _operation: RpcOperation,
+  _args: unknown,
 ) => Promise<T>;
 
 export const getErrorMessage = (error: unknown): string => {
@@ -103,7 +103,7 @@ export const createAwaiter = () =>
     thisArg: unknown,
     args: unknown,
     PromiseConstructor: PromiseConstructor | undefined,
-    generator: (...generatorArgs: unknown[]) => Generator,
+    generator: (..._generatorArgs: unknown[]) => Generator,
   ) {
     const Constructor = PromiseConstructor ?? Promise;
     const adopt = (value: unknown) =>
