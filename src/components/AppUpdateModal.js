@@ -106,7 +106,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                             <Ionicons name="rocket-outline" size={24} color={accentColor} />
                         </View>
                         <View style={{ flex: 1 }}>
-                            <Text style={[styles.title, { color: '#FFFFFF' }]} numberOfLines={1}>
+                            <Text style={[styles.title, { color: '#FFFFFF' }]} numberOfLines={2}>
                                 {updateInfo.title || 'App Update Available'}
                             </Text>
                             <View style={styles.versionRow}>
@@ -136,7 +136,12 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
 
                     {/* Changelog section */}
                     <Text style={styles.sectionLabel}>WHAT'S NEW</Text>
-                    <ScrollView style={styles.changelogScroll} showsVerticalScrollIndicator={false}>
+                    <ScrollView
+                        style={styles.changelogScroll}
+                        contentContainerStyle={styles.changelogScrollContent}
+                        showsVerticalScrollIndicator={true}
+                        nestedScrollEnabled={true}
+                    >
                         <View style={styles.changelogContent}>
                             {updateInfo.changelog ? (
                                 updateInfo.changelog.split('\n').map((line, idx) => {
@@ -148,7 +153,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                                             {isBullet ? (
                                                 <View style={[styles.bulletDot, { backgroundColor: accentColor }]} />
                                             ) : null}
-                                            <Text style={[styles.changelogLineText, isBullet && { flex: 1 }]}>
+                                            <Text style={styles.changelogLineText}>
                                                 {isBullet ? cleanLine.replace(/^[-•*]\s*/, '') : cleanLine}
                                             </Text>
                                         </View>
@@ -244,9 +249,9 @@ const styles = StyleSheet.create({
     },
     sheetContainer: {
         width: '100%',
-        maxHeight: '78%',
-        borderTopLeftRadius: 26,
-        borderTopRightRadius: 26,
+        maxHeight: '86%',
+        borderTopLeftRadius: 28,
+        borderTopRightRadius: 28,
         borderWidth: 1,
         borderBottomWidth: 0,
         paddingHorizontal: 20,
@@ -269,11 +274,13 @@ const styles = StyleSheet.create({
     title: {
         fontSize: 18,
         fontWeight: '700',
+        lineHeight: 24,
         letterSpacing: 0.2,
     },
     versionRow: {
         flexDirection: 'row',
         alignItems: 'center',
+        flexWrap: 'wrap',
         gap: 8,
         marginTop: 4,
     },
@@ -306,31 +313,36 @@ const styles = StyleSheet.create({
         marginBottom: 8,
     },
     changelogScroll: {
-        maxHeight: 180,
-        backgroundColor: 'rgba(0,0,0,0.25)',
-        borderRadius: 14,
-        paddingHorizontal: 14,
-        paddingVertical: 10,
+        maxHeight: 250,
+        backgroundColor: 'rgba(0,0,0,0.30)',
+        borderRadius: 16,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
         marginBottom: 16,
     },
+    changelogScrollContent: {
+        paddingBottom: 8,
+    },
     changelogContent: {
-        gap: 6,
+        gap: 8,
     },
     changelogLineWrap: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        gap: 8,
+        gap: 9,
     },
     bulletDot: {
         width: 6,
         height: 6,
         borderRadius: 3,
-        marginTop: 6,
+        marginTop: 7,
     },
     changelogLineText: {
-        fontSize: 13,
-        lineHeight: 18,
-        color: 'rgba(255,255,255,0.85)',
+        flex: 1,
+        fontSize: 13.5,
+        lineHeight: 20,
+        color: 'rgba(255,255,255,0.88)',
+        flexWrap: 'wrap',
     },
     progressContainer: {
         marginBottom: 16,
@@ -368,7 +380,8 @@ const styles = StyleSheet.create({
     primaryBtn: {
         width: '100%',
         height: 48,
-        borderRadius: 24,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -385,8 +398,9 @@ const styles = StyleSheet.create({
     },
     secondaryBtn: {
         width: '100%',
-        height: 40,
-        borderRadius: 20,
+        height: 44,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: 'rgba(255,255,255,0.06)',

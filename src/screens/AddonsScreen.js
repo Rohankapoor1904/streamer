@@ -380,7 +380,6 @@ export default function AddonsScreen() {
                   activeOpacity={0.75}
                   onPress={() => setActiveFilter(filter)}
                 >
-                  {isFilterActive && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
                   <Text
                     style={[
                       styles.filterText,
@@ -1230,7 +1229,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 6,
   },
-  filterDot: { width: 5, height: 5, borderRadius: 3 },
   filterText: { fontSize: 12, fontWeight: '700' },
   filterBadge: {
     paddingHorizontal: 7,
@@ -1314,6 +1312,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingHorizontal: 18,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   primaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
 
@@ -1336,6 +1336,8 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 16,
     paddingVertical: 9,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   recommendedInstallText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
   recommendedAddedBadge: {

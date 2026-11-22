@@ -969,6 +969,8 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 16,
     paddingVertical: 8,
+    borderRadius: 999,
+    borderCurve: 'continuous',
   },
   playBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
   iconActionBtn: {

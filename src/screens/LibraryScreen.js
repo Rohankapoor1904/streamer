@@ -514,7 +514,6 @@ export default function LibraryScreen() {
               ]}
               onPress={() => setLikedFilter('all')}
             >
-              {likedFilter === 'all' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
               <Text style={[styles.filterText, { color: likedFilter === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 All ({safeLikedItems.length})
               </Text>
@@ -529,7 +528,6 @@ export default function LibraryScreen() {
               ]}
               onPress={() => setLikedFilter('movie')}
             >
-              {likedFilter === 'movie' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
               <Text style={[styles.filterText, { color: likedFilter === 'movie' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Movies ({likedMovieCount})
               </Text>
@@ -544,7 +542,6 @@ export default function LibraryScreen() {
               ]}
               onPress={() => setLikedFilter('series')}
             >
-              {likedFilter === 'series' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
               <Text style={[styles.filterText, { color: likedFilter === 'series' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Series ({likedSeriesCount})
               </Text>
@@ -561,7 +558,6 @@ export default function LibraryScreen() {
               ]}
               onPress={() => setDownloadFilter('all')}
             >
-              {downloadFilter === 'all' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
               <Text style={[styles.filterText, { color: downloadFilter === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 All ({completedDownloads.length})
               </Text>
@@ -576,7 +572,6 @@ export default function LibraryScreen() {
               ]}
               onPress={() => setDownloadFilter('video')}
             >
-              {downloadFilter === 'video' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
               <Text style={[styles.filterText, { color: downloadFilter === 'video' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Full Streams ({downloadVideoCount})
               </Text>
@@ -591,7 +586,6 @@ export default function LibraryScreen() {
               ]}
               onPress={() => setDownloadFilter('clip')}
             >
-              {downloadFilter === 'clip' && <View style={[styles.filterDot, { backgroundColor: theme.colors.primary }]} />}
               <Text style={[styles.filterText, { color: downloadFilter === 'clip' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Clips ({downloadClipCount})
               </Text>
@@ -726,7 +720,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 5,
   },
-  filterDot: { width: 5, height: 5, borderRadius: 3 },
   filterText: { fontSize: 11, fontWeight: '600' },
 
   // Liked Grid

@@ -48,7 +48,7 @@ export const getAppVersion = () => {
         Constants?.expoConfig?.version ||
         Constants?.manifest2?.extra?.expoClient?.version ||
         Constants?.manifest?.version ||
-        '1.2.92'
+        '1.2.93'
     );
 };
 
@@ -56,7 +56,7 @@ export const getAppVersionCode = () => {
     return (
         Constants?.expoConfig?.android?.versionCode ||
         Constants?.manifest?.android?.versionCode ||
-        1292
+        1293
     );
 };
 

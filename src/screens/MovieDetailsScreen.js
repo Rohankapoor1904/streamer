@@ -817,10 +817,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               {/* Metadata Badges Row */}
               <View style={styles.metaRow}>
                 {releaseStatus?.isUnreleased ? (
-                  <View style={[styles.metaBadge, { backgroundColor: 'rgba(245, 158, 11, 0.18)', borderColor: 'rgba(245, 158, 11, 0.5)' }]}>
-                    <Ionicons name="time" size={11} color="#F59E0B" style={{ marginRight: 3 }} />
-                    <Text style={[styles.metaBadgeText, { color: '#F59E0B', fontWeight: '700', fontSize: 10 }]}>
-                      {String(releaseStatus?.label || 'UPCOMING').toUpperCase()}
+                  <View style={[styles.metaBadge, { backgroundColor: '#F59E0B', borderColor: 'rgba(255, 255, 255, 0.3)', paddingHorizontal: 9, paddingVertical: 3 }]}>
+                    <Ionicons name="time" size={11} color="#000" style={{ marginRight: 4 }} />
+                    <Text style={[styles.metaBadgeText, { color: '#000', fontWeight: '800', fontSize: 10.5 }]}>
+                      {String(releaseStatus?.label || 'COMING SOON').toUpperCase()}
                     </Text>
                   </View>
                 ) : null}
@@ -880,15 +880,22 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                     onPress={() => setPlayTrailerOnBanner(true)}
                   >
                     <LinearGradient
-                      colors={['#DC2626', '#B91C1C']}
+                      colors={['#E50914', '#B91C1C']}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 0 }}
                       style={styles.trailerActionGradient}
                     >
                       <Ionicons name="logo-youtube" size={16} color="#fff" />
-                      <Text style={styles.trailerActionText}>Trailer</Text>
+                      <Text style={styles.trailerActionText}>
+                        {releaseStatus?.isUnreleased ? 'Watch Trailer' : 'Trailer'}
+                      </Text>
                     </LinearGradient>
                   </TouchableOpacity>
+                ) : releaseStatus?.isUnreleased ? (
+                  <View style={[styles.trailerActionBtn, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.4)', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
+                    <Ionicons name="time-outline" size={16} color="#F59E0B" />
+                    <Text style={{ color: '#F59E0B', fontWeight: '700', fontSize: 12.5 }}>Coming Soon</Text>
+                  </View>
                 ) : null}
 
                 {/* Watched Toggle Icon */}
@@ -1096,9 +1103,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                                   setSelectedEpisode(null);
                                 }}
                               >
-                                {isSeasonActive && (
-                                  <View style={[styles.seasonActiveDot, { backgroundColor: theme.colors.primary }]} />
-                                )}
                                 <Text
                                   style={[
                                     styles.seasonTabText,
@@ -1359,6 +1363,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 9,
+    borderRadius: 999,
+    borderCurve: 'continuous',
     gap: 6,
   },
   trailerActionText: {
@@ -1451,12 +1457,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderCurve: 'continuous',
     borderWidth: 1,
-  },
-  seasonActiveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    marginRight: 6,
   },
   seasonTabText: {
     fontSize: 13,

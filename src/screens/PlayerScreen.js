@@ -1698,6 +1698,7 @@ export default function PlayerScreen() {
     const doubleTapDeltaScale = useRef(new Animated.Value(1)).current;
     const lastTapRef = useRef({ side: null, time: 0, isDoubleTap: false });
     const singleTapTimerRef = useRef(null);
+    const doubleTapFadeTimerRef = useRef(null);
 
     // Refs
     const isMountedRef = useRef(true);   // FIX[1]: guard setState after unmount
@@ -2351,6 +2352,7 @@ export default function PlayerScreen() {
             if (overlayDismissTimerRef.current) { clearTimeout(overlayDismissTimerRef.current); overlayDismissTimerRef.current = null; }
             // Clean up single-tap timer from handleVideoTap
             if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+            if (doubleTapFadeTimerRef.current) clearTimeout(doubleTapFadeTimerRef.current);
             if (seekBurstTimerRef.current) clearTimeout(seekBurstTimerRef.current);
             // Clean up paused seek buffer timeout
             if (pausedSeekBufferTimeoutRef.current) { clearTimeout(pausedSeekBufferTimeoutRef.current); pausedSeekBufferTimeoutRef.current = null; }
@@ -3769,21 +3771,37 @@ export default function PlayerScreen() {
         if (Platform.OS === 'android') {
             try { Vibration.vibrate(15); } catch (_) {}
         }
-        rewindBtnScale.setValue(0.80);
-        rewindBtnRotate.setValue(-1);
+        rewindBtnScale.stopAnimation();
+        rewindBtnRotate.stopAnimation();
         Animated.parallel([
-            Animated.spring(rewindBtnScale, {
-                toValue: 1,
-                friction: 3.8,
-                tension: 190,
-                useNativeDriver: true,
-            }),
-            Animated.spring(rewindBtnRotate, {
-                toValue: 0,
-                friction: 4.5,
-                tension: 140,
-                useNativeDriver: true,
-            }),
+            Animated.sequence([
+                Animated.timing(rewindBtnScale, {
+                    toValue: 0.84,
+                    duration: 80,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.spring(rewindBtnScale, {
+                    toValue: 1,
+                    friction: 4,
+                    tension: 160,
+                    useNativeDriver: true,
+                }),
+            ]),
+            Animated.sequence([
+                Animated.timing(rewindBtnRotate, {
+                    toValue: -1,
+                    duration: 90,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.spring(rewindBtnRotate, {
+                    toValue: 0,
+                    friction: 4.5,
+                    tension: 130,
+                    useNativeDriver: true,
+                }),
+            ]),
         ]).start();
 
         // Accumulate burst seconds for dynamic visual feedback badge
@@ -3793,18 +3811,27 @@ export default function PlayerScreen() {
         seekBurstCountRef.current = { direction: 'rewind', seconds: newSeconds };
         setSeekBurst({ direction: 'rewind', seconds: newSeconds });
 
-        seekBurstAnim.setValue(1.25);
-        Animated.spring(seekBurstAnim, {
-            toValue: 1,
-            friction: 4,
-            tension: 180,
-            useNativeDriver: true,
-        }).start();
+        seekBurstAnim.stopAnimation();
+        Animated.sequence([
+            Animated.timing(seekBurstAnim, {
+                toValue: 1.18,
+                duration: 90,
+                easing: Easing.out(Easing.quad),
+                useNativeDriver: true,
+            }),
+            Animated.spring(seekBurstAnim, {
+                toValue: 1,
+                friction: 4,
+                tension: 160,
+                useNativeDriver: true,
+            }),
+        ]).start();
 
         seekBurstTimerRef.current = setTimeout(() => {
             Animated.timing(seekBurstAnim, {
                 toValue: 0,
-                duration: 200,
+                duration: 250,
+                easing: Easing.in(Easing.ease),
                 useNativeDriver: true,
             }).start(({ finished }) => {
                 if (finished) {
@@ -3821,21 +3848,37 @@ export default function PlayerScreen() {
         if (Platform.OS === 'android') {
             try { Vibration.vibrate(15); } catch (_) {}
         }
-        forwardBtnScale.setValue(0.80);
-        forwardBtnRotate.setValue(1);
+        forwardBtnScale.stopAnimation();
+        forwardBtnRotate.stopAnimation();
         Animated.parallel([
-            Animated.spring(forwardBtnScale, {
-                toValue: 1,
-                friction: 3.8,
-                tension: 190,
-                useNativeDriver: true,
-            }),
-            Animated.spring(forwardBtnRotate, {
-                toValue: 0,
-                friction: 4.5,
-                tension: 140,
-                useNativeDriver: true,
-            }),
+            Animated.sequence([
+                Animated.timing(forwardBtnScale, {
+                    toValue: 0.84,
+                    duration: 80,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.spring(forwardBtnScale, {
+                    toValue: 1,
+                    friction: 4,
+                    tension: 160,
+                    useNativeDriver: true,
+                }),
+            ]),
+            Animated.sequence([
+                Animated.timing(forwardBtnRotate, {
+                    toValue: 1,
+                    duration: 90,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.spring(forwardBtnRotate, {
+                    toValue: 0,
+                    friction: 4.5,
+                    tension: 130,
+                    useNativeDriver: true,
+                }),
+            ]),
         ]).start();
 
         // Accumulate burst seconds for dynamic visual feedback badge
@@ -3845,18 +3888,27 @@ export default function PlayerScreen() {
         seekBurstCountRef.current = { direction: 'forward', seconds: newSeconds };
         setSeekBurst({ direction: 'forward', seconds: newSeconds });
 
-        seekBurstAnim.setValue(1.25);
-        Animated.spring(seekBurstAnim, {
-            toValue: 1,
-            friction: 4,
-            tension: 180,
-            useNativeDriver: true,
-        }).start();
+        seekBurstAnim.stopAnimation();
+        Animated.sequence([
+            Animated.timing(seekBurstAnim, {
+                toValue: 1.18,
+                duration: 90,
+                easing: Easing.out(Easing.quad),
+                useNativeDriver: true,
+            }),
+            Animated.spring(seekBurstAnim, {
+                toValue: 1,
+                friction: 4,
+                tension: 160,
+                useNativeDriver: true,
+            }),
+        ]).start();
 
         seekBurstTimerRef.current = setTimeout(() => {
             Animated.timing(seekBurstAnim, {
                 toValue: 0,
-                duration: 200,
+                duration: 250,
+                easing: Easing.in(Easing.ease),
                 useNativeDriver: true,
             }).start(({ finished }) => {
                 if (finished) {
@@ -4021,25 +4073,51 @@ export default function PlayerScreen() {
             }
 
             // Spring scale punch on accumulated delta seconds badge (Vega-parity punch)
-            doubleTapDeltaScale.setValue(1.28);
-            Animated.spring(doubleTapDeltaScale, {
-                toValue: 1,
-                friction: 4,
-                tension: 180,
-                useNativeDriver: true,
-            }).start();
+            doubleTapDeltaScale.stopAnimation();
+            Animated.sequence([
+                Animated.timing(doubleTapDeltaScale, {
+                    toValue: 1.25,
+                    duration: 75,
+                    easing: Easing.out(Easing.quad),
+                    useNativeDriver: true,
+                }),
+                Animated.spring(doubleTapDeltaScale, {
+                    toValue: 1,
+                    friction: 4,
+                    tension: 180,
+                    useNativeDriver: true,
+                }),
+            ]).start();
 
             const delta = side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S;
             seekBy(delta, false);
 
             const anim = side === 'left' ? doubleTapLeftAnim : doubleTapRightAnim;
-            anim.setValue(0);
-            Animated.sequence([
-                Animated.timing(anim, { toValue: 1, duration: 150, useNativeDriver: true }),
-                Animated.timing(anim, { toValue: 0, duration: 240, delay: 200, useNativeDriver: true }),
-            ]).start(() => {
-                doubleTapAmountRef.current = SEEK_STEP_S;
-            });
+            const otherAnim = side === 'left' ? doubleTapRightAnim : doubleTapLeftAnim;
+            otherAnim.setValue(0);
+
+            anim.stopAnimation();
+            Animated.timing(anim, {
+                toValue: 1,
+                duration: 120,
+                easing: Easing.out(Easing.ease),
+                useNativeDriver: true,
+            }).start();
+
+            if (doubleTapFadeTimerRef.current) clearTimeout(doubleTapFadeTimerRef.current);
+            doubleTapFadeTimerRef.current = setTimeout(() => {
+                Animated.timing(anim, {
+                    toValue: 0,
+                    duration: 280,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }).start(({ finished }) => {
+                    if (finished) {
+                        doubleTapAmountRef.current = SEEK_STEP_S;
+                        setDoubleTapAmount(SEEK_STEP_S);
+                    }
+                });
+            }, 600);
 
             // Retain double-tap state so subsequent taps (triple/quadruple tap) continue seeking without toggling controls
             lastTapRef.current = { side, time: now, isDoubleTap: true };

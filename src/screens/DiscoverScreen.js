@@ -35,7 +35,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useDownloadApp } from '../context/DownloadContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
-import { isMediaUnreleased } from '../utils/releaseStatus';
+import { isMediaUnreleased, getReleaseStatusInfo } from '../utils/releaseStatus';
 import { useFocusEffect } from '@react-navigation/native';
 import AnimatedCard from '../components/AnimatedCard';
 import AmbientGlow from '../components/AmbientGlow';
@@ -104,8 +104,9 @@ const HorizontalPoster = memo(({ item, theme }) => {
         return (
             <View style={{ position: 'relative' }}>
                 {content}
-                <View style={{ position: 'absolute', top: 4, left: 4, zIndex: 10, backgroundColor: 'rgba(245, 158, 11, 0.92)', borderRadius: 3, paddingHorizontal: 4, paddingVertical: 1 }}>
-                    <Text style={{ fontSize: 7.5, fontWeight: '800', color: '#000', letterSpacing: 0.3 }}>UPCOMING</Text>
+                <View style={{ position: 'absolute', top: 5, left: 5, zIndex: 10, backgroundColor: '#F59E0B', borderRadius: 999, paddingHorizontal: 6, paddingVertical: 2, flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                    <Ionicons name="time" size={8} color="#000" />
+                    <Text style={{ fontSize: 8, fontWeight: '800', color: '#000', letterSpacing: 0.3 }}>SOON</Text>
                 </View>
             </View>
         );
@@ -161,8 +162,9 @@ const GridItem = memo(({ item, theme }) => {
 
             {/* Unreleased / Upcoming Badge */}
             {isMediaUnreleased(item) && (
-                <View style={[styles.ratingBadge, { left: 8, right: undefined, backgroundColor: 'rgba(245, 158, 11, 0.92)', borderColor: 'rgba(255, 255, 255, 0.25)', borderWidth: 0.5, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 2 }]}>
-                    <Text style={{ fontSize: 8.5, fontWeight: '800', color: '#000', letterSpacing: 0.4 }}>UPCOMING</Text>
+                <View style={[styles.ratingBadge, { left: 8, right: undefined, backgroundColor: '#F59E0B', borderColor: 'rgba(255, 255, 255, 0.25)', borderWidth: 0.5, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2.5, flexDirection: 'row', alignItems: 'center', gap: 3 }]}>
+                    <Ionicons name="time" size={9} color="#000" />
+                    <Text style={{ fontSize: 8.5, fontWeight: '800', color: '#000', letterSpacing: 0.3 }}>COMING SOON</Text>
                 </View>
             )}
 
@@ -946,6 +948,9 @@ const DiscoverScreen = ({ navigation }) => {
             );
         }
 
+        const featuredReleaseInfo = featuredItem ? getReleaseStatusInfo(featuredItem) : null;
+        const isHeroUnreleased = Boolean(featuredReleaseInfo?.isUnreleased);
+
         return (
             <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
                 {/* Tap target for whole banner image & backdrop */}
@@ -976,18 +981,33 @@ const DiscoverScreen = ({ navigation }) => {
                 />
                 {/* Top Badge: Positioned at top-left of Hero Banner */}
                 <View style={styles.heroTopTagContainer} pointerEvents="none">
-                    <View style={[
-                        styles.featuredBadge,
-                        {
-                            backgroundColor: 'rgba(10, 13, 22, 0.78)',
-                            borderColor: theme.colors.glassBorderGlow,
-                        }
-                    ]}>
-                        <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
-                        <Text style={[styles.featuredBadgeText, { color: theme.colors.primary }]}>
-                            {activeTab === 'movie' ? 'FEATURED MOVIE' : 'FEATURED SERIES'}
-                        </Text>
-                    </View>
+                    {isHeroUnreleased ? (
+                        <View style={[
+                            styles.featuredBadge,
+                            {
+                                backgroundColor: '#F59E0B',
+                                borderColor: 'rgba(255, 255, 255, 0.35)',
+                            }
+                        ]}>
+                            <Ionicons name="time" size={11} color="#000" />
+                            <Text style={[styles.featuredBadgeText, { color: '#000', fontWeight: '800' }]}>
+                                {featuredReleaseInfo?.label ? featuredReleaseInfo.label.toUpperCase() : 'COMING SOON'}
+                            </Text>
+                        </View>
+                    ) : (
+                        <View style={[
+                            styles.featuredBadge,
+                            {
+                                backgroundColor: 'rgba(10, 13, 22, 0.78)',
+                                borderColor: theme.colors.glassBorderGlow,
+                            }
+                        ]}>
+                            <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
+                            <Text style={[styles.featuredBadgeText, { color: theme.colors.primary }]}>
+                                {activeTab === 'movie' ? 'FEATURED MOVIE' : 'FEATURED SERIES'}
+                            </Text>
+                        </View>
+                    )}
                 </View>
 
                 {/* Bottom Rich Deep Gradient Blend */}
@@ -1065,13 +1085,15 @@ const DiscoverScreen = ({ navigation }) => {
                             style={styles.heroPrimaryBtnContainer}
                         >
                             <LinearGradient
-                                colors={theme.colors.primaryGradient}
+                                colors={isHeroUnreleased ? ['#F59E0B', '#D97706'] : theme.colors.primaryGradient}
                                 start={{ x: 0, y: 0 }}
                                 end={{ x: 1, y: 0 }}
                                 style={styles.heroPrimaryBtnGradient}
                             >
-                                <Ionicons name="play" size={15} color="#fff" />
-                                <Text style={styles.heroPrimaryBtnText}>Stream Now</Text>
+                                <Ionicons name={isHeroUnreleased ? "time-outline" : "play"} size={15} color="#fff" />
+                                <Text style={styles.heroPrimaryBtnText}>
+                                    {isHeroUnreleased ? 'Coming Soon' : 'Stream Now'}
+                                </Text>
                             </LinearGradient>
                         </TouchableOpacity>
 
@@ -1598,9 +1620,6 @@ const DiscoverScreen = ({ navigation }) => {
                                             setActiveGenre(genre);
                                         }}
                                     >
-                                        {isGenreActive && (
-                                            <View style={[styles.genreActiveDot, { backgroundColor: theme.colors.primary }]} />
-                                        )}
                                         <Text style={[
                                             styles.genreTabText,
                                             {
@@ -2128,12 +2147,6 @@ const styles = StyleSheet.create({
         paddingVertical: 7,
         borderWidth: 1,
     },
-    genreActiveDot: {
-        width: 6,
-        height: 6,
-        borderRadius: 3,
-        marginRight: 6,
-    },
     genreTabText: {
         fontSize: 12.5,
     },
@@ -2231,19 +2244,18 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(0,0,0,0.5)',
     },
     heroPrimaryBtnContainer: {
-        flex: 1,
-        maxWidth: 160,
         borderRadius: 999,
         borderCurve: 'continuous',
         overflow: 'hidden',
-        elevation: 4,
     },
     heroPrimaryBtnGradient: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: 10.5,
-        paddingHorizontal: 16,
+        paddingVertical: 10,
+        paddingHorizontal: 18,
+        borderRadius: 999,
+        borderCurve: 'continuous',
         gap: 6,
     },
     heroPrimaryBtnText: {

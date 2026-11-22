@@ -2,6 +2,29 @@
 
 ---
 
+## 🚀 Release: v1.2.93 (Build 1293) — 2026-11-22
+
+**Type:** Production Feature & UI Polish Release — Button Dot Removal, Pill Continuous Curvature, Fluid Player Seek Physics, OTA Modal Overflow Fix, Theme Glow Elevation & Coming Soon Media Detection
+**Focus:**
+1. **Button Visual Polish & Leading Dot Removal**:
+   - Removed leading dot indicator (`genreActiveDot`, `filterDot`, `seasonActiveDot`) from category tabs and filter chips across `DiscoverScreen.js`, `LibraryScreen.js`, `AddonsScreen.js`, and `MovieDetailsScreen.js`.
+   - Eliminated bottom ledge cutoff on "Stream Now", "Details", "Play", "Watch Trailer", and Addon action buttons by setting `borderRadius: 999` and `borderCurve: 'continuous'` directly on gradient containers.
+2. **Fluid 10-Second Player Seek Animations**:
+   - Upgraded center 10s rewind and fast-forward animations in `PlayerScreen.js` with smooth quadratic easing (`Easing.out(Easing.quad)`) and spring recoil.
+   - Refined double-tap seek gesture with persistent opacity timer ref (`doubleTapFadeTimerRef`) to avoid rapid-tap flicker and deliver smooth pulse scaling.
+3. **OTA Update Modal Fix**:
+   - Fixed text cutoff in `AppUpdateModal.js` by allowing the release title to wrap across 2 lines (`numberOfLines={2}`, `lineHeight: 24`).
+   - Expanded changelog container with nested scrolling up to 250dp maxHeight and enabled flexible wrapping on all bullet and non-bullet change items.
+4. **Coming Soon Indication for Unreleased Content**:
+   - Built robust `isMediaUnreleased` utility in `releaseStatus.js` recognizing upcoming release dates (in 2026 and beyond), production statuses, and unreleased series flags.
+   - Added golden "COMING SOON" badges to hero banners, grid cards, and details pages, and swapped "Stream Now" to "Watch Trailer" / "Coming Soon" actions.
+5. **Theme Palette Elevation**:
+   - Elevated accent color palettes in `theme.js` with rich depth gradients and glow effects while strictly preserving primary color test baselines.
+**APK Artifacts (Published on Glacierhosting & GitHub Releases):**
+- Built via `./build_release.ps1` with Gradle release assembly for ARM64-v8a, ARMeabi-v7a, Universal, x86, and x86_64.
+
+---
+
 ## 🚀 Release: v1.2.92 (Build 1292) — 2026-11-22
 
 **Type:** Production Release & Critical Stability Fix — Expo FileSystem Legacy API Migration, Player Layout Crash Resolution & Security Hardening

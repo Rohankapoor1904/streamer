@@ -7,23 +7,25 @@
 export const isMediaUnreleased = (media) => {
   if (!media || typeof media !== 'object') return false;
 
+  // 0. Explicit flag check
+  if (media.isUpcoming || media.isComingSoon || media.unreleased) return true;
+
   // 1. Explicit TMDB status check
   const status = String(media.status || '').toLowerCase().trim();
   if (['in production', 'post production', 'planned', 'rumored', 'upcoming'].includes(status)) {
     return true;
   }
 
-  // 2. Exact release date check (supports release_date, first_air_date, released)
-  const dateStr = media.release_date || media.first_air_date || media.released;
+  // 2. Exact release date check (supports release_date, first_air_date, released, releaseDate)
+  const dateStr = media.release_date || media.first_air_date || media.released || media.releaseDate;
   if (dateStr && typeof dateStr === 'string') {
     const trimmed = dateStr.trim();
-    // Only check if it's a full date YYYY-MM-DD or parseable ISO date
     if (trimmed.length >= 8) {
       const parsed = new Date(trimmed);
       if (!isNaN(parsed.getTime())) {
         const now = new Date();
-        // Give 24 hour grace period for timezone variance
-        if (parsed.getTime() > now.getTime() + 86400000) {
+        // If release timestamp is in the future, it is unreleased
+        if (parsed.getTime() > now.getTime()) {
           return true;
         }
       }
@@ -41,17 +43,18 @@ export const isMediaUnreleased = (media) => {
     }
   }
 
-  // 4. Series check: if all available episodes have future release dates
+  // 4. Series check: if all available episodes have future release dates or first episode has not aired
   if (media.type === 'series' && Array.isArray(media.videos) && media.videos.length > 0) {
+    const now = Date.now();
     const hasAnyAired = media.videos.some(v => {
       if (!v?.released) return false;
       const d = new Date(v.released);
-      return !isNaN(d.getTime()) && d.getTime() <= Date.now();
+      return !isNaN(d.getTime()) && d.getTime() <= now;
     });
     const hasFuture = media.videos.some(v => {
       if (!v?.released) return false;
       const d = new Date(v.released);
-      return !isNaN(d.getTime()) && d.getTime() > Date.now();
+      return !isNaN(d.getTime()) && d.getTime() > now;
     });
     if (!hasAnyAired && hasFuture) {
       return true;
@@ -71,7 +74,7 @@ export const getReleaseStatusInfo = (media) => {
     };
   }
 
-  const dateStr = media.release_date || media.first_air_date || media.released;
+  const dateStr = media.release_date || media.first_air_date || media.released || media.releaseDate;
   let formattedDate = '';
   if (dateStr && typeof dateStr === 'string' && dateStr.length >= 8) {
     const parsed = new Date(dateStr);
@@ -95,5 +98,6 @@ export const getReleaseStatusInfo = (media) => {
     label,
     formattedDate,
     displayYear,
+    badgeText: 'COMING SOON',
   };
 };

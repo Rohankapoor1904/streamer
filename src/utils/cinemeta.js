@@ -269,6 +269,9 @@ export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
           poster: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '',
           background: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : '',
           description: item.overview || '',
+          release_date: item.release_date || item.first_air_date || '',
+          first_air_date: item.first_air_date || '',
+          status: item.status || '',
           year: (item.release_date || item.first_air_date || '').slice(0, 4),
           releaseInfo: (item.release_date || item.first_air_date || '').slice(0, 4),
           imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
@@ -353,6 +356,9 @@ export const searchMetas = async (type = 'movie', query) => {
             poster: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '',
             background: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : '',
             description: item.overview || '',
+            release_date: item.release_date || item.first_air_date || '',
+            first_air_date: item.first_air_date || '',
+            status: item.status || '',
             year,
             releaseInfo: year,
             imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
@@ -462,6 +468,11 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
           meta.tmdbId = Number(tmdbNumericId);
           meta.tmdb_id = Number(tmdbNumericId);
         }
+        if (tmdbData) {
+          if (tmdbData.release_date) meta.release_date = tmdbData.release_date;
+          if (tmdbData.first_air_date) meta.first_air_date = tmdbData.first_air_date;
+          if (tmdbData.status) meta.status = tmdbData.status;
+        }
       } else if (tmdbData) {
         // Fallback: construct full meta directly from TMDB response if Cinemeta didn't have it
         const releaseDate = tmdbData.release_date || tmdbData.first_air_date || '';
@@ -485,6 +496,9 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
           poster: tmdbData.poster_path ? `https://image.tmdb.org/t/p/w342${tmdbData.poster_path}` : '',
           background: tmdbData.backdrop_path ? `https://image.tmdb.org/t/p/w780${tmdbData.backdrop_path}` : '',
           description: tmdbData.overview || '',
+          release_date: releaseDate,
+          first_air_date: tmdbData.first_air_date || '',
+          status: tmdbData.status || '',
           year: yearStr,
           releaseInfo: yearStr,
           imdbRating: tmdbData.vote_average ? tmdbData.vote_average.toFixed(1) : undefined,
