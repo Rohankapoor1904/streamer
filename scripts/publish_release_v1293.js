@@ -278,7 +278,7 @@ async function main() {
           size: meta.size,
           sha256: meta.sha256,
           path: `streamer_updates/${fileName}`,
-          fallback_url: `https://1e4fecb5.glacierhosting.org/api/streamer/update/download?abi=${abi}`,
+          fallback_url: `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${TAG_NAME}/${fileName}`,
         };
       }
     }
