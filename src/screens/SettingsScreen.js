@@ -724,7 +724,7 @@ export default function SettingsScreen() {
               <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#F59E0B'} />
             </View>
             <Text style={[styles.footer, { color: theme?.colors?.textSecondary || '#A1A8BA' }]}>
-              ADM Stream Downloader v{Constants?.expoConfig?.version ?? Constants?.manifest?.version ?? Constants?.nativeAppVersion ?? '1.2.93'}
+              ADM Stream Downloader v{Constants?.expoConfig?.version ?? Constants?.manifest?.version ?? Constants?.nativeAppVersion ?? '1.2.94'}
             </Text>
           </View>
         </ScrollView>
