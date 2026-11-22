@@ -223,7 +223,7 @@ jest.mock('@react-navigation/stack', () => ({
     Navigator: 'Navigator',
     Screen: 'Screen',
   }),
-}));
+}), { virtual: true });
 
 // Mock React Native Safe Area Context
 jest.mock('react-native-safe-area-context', () => ({

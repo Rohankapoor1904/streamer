@@ -141,7 +141,8 @@ export const checkForAppUpdates = async ({ force = false } = {}) => {
         if (data.files && typeof data.files === 'object') {
             const abiFile = data.files[abi] || data.files['universal'] || data.files['arm64-v8a'];
             if (abiFile) {
-                downloadUrl = abiFile.fallback_url || downloadUrl;
+                // Prioritize primary direct server URL, fallback to abi-specific fallback_url
+                downloadUrl = data.download_url || data.direct_download_url || abiFile.fallback_url || downloadUrl;
                 fileSize = abiFile.size || fileSize;
             }
         }

@@ -307,7 +307,10 @@ app.get('/api/stream', async (req, res) => {
   managed.activeStreams += 1;
   managed.lastAccess = Date.now();
 
+  let streamClosed = false;
   const finishStream = () => {
+    if (streamClosed) return;
+    streamClosed = true;
     managed.activeStreams = Math.max(0, managed.activeStreams - 1);
     managed.lastAccess = Date.now();
   };

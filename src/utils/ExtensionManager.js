@@ -1541,8 +1541,9 @@ export class ExtensionManager {
         // Per-query abort controller: on timeout the sandbox invoke is truly
         // cancelled so the worker + rate-limiter slots are freed immediately.
         const queryController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        let onOuterAbort = null;
         if (queryController && abortSignal) {
-          const onOuterAbort = () => queryController.abort();
+          onOuterAbort = () => queryController.abort();
           abortSignal.addEventListener('abort', onOuterAbort, { once: true });
         }
         try {
@@ -1563,6 +1564,10 @@ export class ExtensionManager {
           }
         } catch (e) {
           lastError = e;
+        } finally {
+          if (onOuterAbort && abortSignal && typeof abortSignal.removeEventListener === 'function') {
+            abortSignal.removeEventListener('abort', onOuterAbort);
+          }
         }
       }
 

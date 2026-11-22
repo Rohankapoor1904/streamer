@@ -112,9 +112,11 @@ const load = async () => {
   }
 };
 
+let writeQueue = Promise.resolve();
+
 const saveAll = async (items) => {
   try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 100)));
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 30)));
   } catch (_) { }
 };
 
@@ -238,7 +240,7 @@ export const getSavedProgress = async ({ id, season, episode, url, title } = {})
   }
 };
 
-export const saveContinuePosition = async ({
+export const saveContinuePosition = ({
   id,
   url = '',
   title,
@@ -263,10 +265,11 @@ export const saveContinuePosition = async ({
   meta,
   silent = false,
 }) => {
-  if (!id) return;
-  try {
-    const current = await load();
-    const now = Date.now();
+  if (!id) return Promise.resolve();
+  writeQueue = writeQueue.then(async () => {
+    try {
+      const current = await load();
+      const now = Date.now();
 
     const isSeries = mediaType === 'series' || (mediaType !== 'movie' && season !== undefined && episode !== undefined);
     const parsedSeason = isSeries && season !== undefined && season !== null ? Number(season) : undefined;
@@ -374,11 +377,13 @@ export const saveContinuePosition = async ({
       updatedAt: now,
     });
 
-    await saveAll(cleaned);
-    if (!silent) {
-      DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
-    }
-  } catch (_) { }
+      await saveAll(cleaned);
+      if (!silent) {
+        DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
+      }
+    } catch (_) { }
+  }).catch(() => {});
+  return writeQueue;
 };
 
 export const resumeContinueWatchingItem = async (item, navigation, { onLoadingChange, onError, customFetchStreams } = {}) => {
