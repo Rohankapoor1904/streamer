@@ -121,7 +121,8 @@ export default function CompletedScreen() {
   };
 
   const handlePlay = (item) => {
-    const playUri = item.contentUri || item.fileUri;
+    // Prefer fileUri (direct file:// path) for reliable VLC local playback, falling back to contentUri
+    const playUri = item.fileUri || item.contentUri;
     if (playUri) {
       navigation.navigate('Player', {
         url: playUri,

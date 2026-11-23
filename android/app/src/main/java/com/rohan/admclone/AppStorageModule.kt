@@ -337,23 +337,32 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
   fun saveToDownloads(sourcePath: String, filename: String, mimeType: String?, promise: Promise) {
     executor.execute {
       try {
-        val cleanPath = if (sourcePath.startsWith("file://")) sourcePath.substring(7) else sourcePath
+        val rawClean = if (sourcePath.startsWith("file://")) sourcePath.substring(7) else sourcePath
+        val cleanPath = try {
+          val decoded = java.net.URLDecoder.decode(rawClean, "UTF-8")
+          if (File(decoded).exists()) decoded else rawClean
+        } catch (_: Exception) {
+          rawClean
+        }
         val sourceFile = File(cleanPath)
         if (!sourceFile.exists() || !sourceFile.canRead()) {
           promise.reject("FILE_NOT_FOUND", "Source file does not exist or cannot be read: $cleanPath")
           return@execute
         }
 
+        // Sanitize filename to prevent Android MediaStore / filesystem IllegalArgumentExceptions on reserved characters
+        val safeFilename = (if (filename.isNotBlank()) filename else "download.mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+
         val resolvedMime = mimeType ?: when {
-          filename.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
-          filename.endsWith(".mkv", ignoreCase = true) -> "video/x-matroska"
-          filename.endsWith(".webm", ignoreCase = true) -> "video/webm"
-          filename.endsWith(".avi", ignoreCase = true) -> "video/x-msvideo"
-          filename.endsWith(".mov", ignoreCase = true) -> "video/quicktime"
-          filename.endsWith(".flv", ignoreCase = true) -> "video/x-flv"
-          filename.endsWith(".wmv", ignoreCase = true) -> "video/x-ms-wmv"
-          filename.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
-          filename.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
+          safeFilename.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
+          safeFilename.endsWith(".mkv", ignoreCase = true) -> "video/x-matroska"
+          safeFilename.endsWith(".webm", ignoreCase = true) -> "video/webm"
+          safeFilename.endsWith(".avi", ignoreCase = true) -> "video/x-msvideo"
+          safeFilename.endsWith(".mov", ignoreCase = true) -> "video/quicktime"
+          safeFilename.endsWith(".flv", ignoreCase = true) -> "video/x-flv"
+          safeFilename.endsWith(".wmv", ignoreCase = true) -> "video/x-ms-wmv"
+          safeFilename.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
+          safeFilename.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
           else -> "video/mp4"
         }
 
@@ -364,7 +373,7 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
           // Android 10+ (API 29+): Use MediaStore.Downloads for Scoped Storage compatibility
           try {
             val values = android.content.ContentValues().apply {
-              put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+              put(MediaStore.MediaColumns.DISPLAY_NAME, safeFilename)
               put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
               // Android MediaStore REQUIRES RELATIVE_PATH to end with a trailing slash ('/')
               put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ADM/")
@@ -406,7 +415,7 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
             if (publicFilePath == null) {
               val publicFile = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "ADM/$filename"
+                "ADM/$safeFilename"
               )
               publicFilePath = publicFile.absolutePath
             }
@@ -429,7 +438,7 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
             if (!downloadsDir.exists()) {
               downloadsDir.mkdirs()
             }
-            val destFile = File(downloadsDir, filename)
+            val destFile = File(downloadsDir, safeFilename)
             sourceFile.copyTo(destFile, overwrite = true)
 
             publicFilePath = destFile.absolutePath
@@ -453,7 +462,7 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
           if (!downloadsDir.exists()) {
             downloadsDir.mkdirs()
           }
-          val destFile = File(downloadsDir, filename)
+          val destFile = File(downloadsDir, safeFilename)
           sourceFile.copyTo(destFile, overwrite = true)
 
           publicFilePath = destFile.absolutePath

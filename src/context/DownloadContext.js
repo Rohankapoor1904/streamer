@@ -1370,13 +1370,17 @@ export const DownloadProvider = ({ children }) => {
         // and indexes with MediaStore.Downloads (API 29+) so it appears in device's phone storage "Downloads".
         if (NativeModules?.AppStorage?.saveToDownloads) {
           try {
-            const cleanPath = (localUri || '').replace(/^file:\/\//, '');
-            const result = await NativeModules.AppStorage.saveToDownloads(cleanPath, filename || 'download.mp4', null);
+            let cleanPath = (localUri || '').replace(/^file:\/\//, '');
+            try {
+              cleanPath = decodeURIComponent(cleanPath);
+            } catch (_) { }
+            const safeName = (filename || 'download.mp4').replace(/[\\/:*?"<>|]/g, '_');
+            const result = await NativeModules.AppStorage.saveToDownloads(cleanPath, safeName, null);
             if (result && (result.filePath || result.fileUri)) {
               return {
                 fileUri: result.fileUri || (result.filePath ? `file://${result.filePath}` : localUri),
                 contentUri: result.contentUri || null,
-                publicPath: result.filePath || filename,
+                publicPath: result.filePath || safeName,
               };
             }
           } catch (nativeErr) {

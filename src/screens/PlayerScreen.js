@@ -1227,7 +1227,12 @@ export default function PlayerScreen() {
         return seasons;
     }, [sortedEpisodes]);
 
-    const [selectedDrawerSeason, setSelectedDrawerSeason] = useState(() => (season !== undefined ? Number(season) : 1));
+    const [selectedDrawerSeason, setSelectedDrawerSeason] = useState(() => {
+        // Prefer currently-playing season, fall back to route param season, then first available, then 1
+        if (currentSeason !== undefined && currentSeason !== null) return Number(currentSeason);
+        if (season !== undefined && season !== null) return Number(season);
+        return availableSeasons.length > 0 ? availableSeasons[0] : 1;
+    });
     const seasonScrollRef = useRef(null);
     const episodeScrollRef = useRef(null);
 
@@ -1269,10 +1274,17 @@ export default function PlayerScreen() {
 
     const drawerEpisodes = useMemo(() => {
         if (!sortedEpisodes.length) return [];
+        // Single-season non-series: show all
         if (availableSeasons.length <= 1 && !isSeries) return sortedEpisodes;
-        const targetSeason = Number(selectedDrawerSeason);
+        // Multi-season OR series: always filter by selected season, never fall back to all
+        const targetSeason = Number(selectedDrawerSeason ?? availableSeasons[0] ?? 1);
         const filtered = sortedEpisodes.filter(ep => Number(ep.season ?? 1) === targetSeason);
-        return filtered.length > 0 ? filtered : sortedEpisodes;
+        // If filter is empty it means selectedDrawerSeason is stale — show first available season
+        if (filtered.length === 0 && availableSeasons.length > 0) {
+            const fallbackSeason = availableSeasons[0];
+            return sortedEpisodes.filter(ep => Number(ep.season ?? 1) === Number(fallbackSeason));
+        }
+        return filtered;
     }, [sortedEpisodes, availableSeasons, isSeries, selectedDrawerSeason]);
 
     const hasEpisodes = isSeries || sortedEpisodes.length > 1;
@@ -5049,7 +5061,7 @@ export default function PlayerScreen() {
         }
     }, [handleSwitchStream]);
 
-    const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle) => {
+    const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle, isAutoNext = false) => {
         if (isClosingRef.current || isResolvingNextEpRef.current) return;
         const targetS = Number(targetSeason ?? 1);
         const targetE = Number(targetEpisode ?? 1);
@@ -5057,7 +5069,12 @@ export default function PlayerScreen() {
         // Immediately mount the full-screen cinematic loading overlay and pause audio/video
         resetInitialLoadState();
         isResolvingNextEpRef.current = true;
-        setIsResolvingNextEp(true);
+        // Only show "Loading next episode…" bottom banner for auto-next / end-of-episode advance.
+        // Manual episode selection (from drawer) already shows the full-screen loading overlay
+        // via resetInitialLoadState(), so the banner would be redundant and confusing.
+        if (isAutoNext) {
+            setIsResolvingNextEp(true);
+        }
         setIsPlaying(false);
         setIsBuffering(true);
         setCurrentSeason(targetS);
@@ -5149,8 +5166,57 @@ export default function PlayerScreen() {
             const currentTargetPostLink = route.params?.targetPostLink;
             const currentTargetPostTitle = route.params?.targetPostTitle;
 
+            // Determine if the user is currently watching via an addon (torrentio, streamer, etc.)
+            // vs a scraper provider.  An addon stream has addonId that does NOT start with 'provider.'
+            const activeStreamObj = streamsList[selectedStreamIndex] || route.params?.stream || route.params?.selectedStream;
+            const isAddonStream = Boolean(
+                activeStreamObj?.addonId && !activeStreamObj.addonId.startsWith('provider.')
+            );
+
+            // 3.0 Fast addon path — if the user is watching via an addon, resolve that addon first
+            // (sub-second) instead of falling through to the slow scraper provider path.
+            let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
+            if (!effectiveStreamId) {
+                const rawId = String(id || meta?.tmdbId || meta?.tmdb_id || '');
+                const numId = meta?.tmdbId || meta?.tmdb_id || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : null));
+                if (numId) {
+                    try {
+                        const extRes = await fetch(`https://api.tmdb.org/3/tv/${numId}/external_ids?api_key=${TMDB_API_KEY}`);
+                        if (extRes.ok) {
+                            const extData = await extRes.json();
+                            if (extData?.imdb_id && typeof extData.imdb_id === 'string' && extData.imdb_id.startsWith('tt')) {
+                                effectiveStreamId = extData.imdb_id;
+                                if (meta) { meta.imdb_id = extData.imdb_id; meta.imdbId = extData.imdb_id; }
+                            }
+                        }
+                    } catch (_) {}
+                }
+            }
+            if (!effectiveStreamId) effectiveStreamId = id;
+
+            if (isAddonStream && foundStreams.length === 0 && (currentTargetAddonId || currentTargetAddonName)) {
+                try {
+                    const matchAddon = (addons || []).find(a =>
+                        (currentTargetAddonId && a.id === currentTargetAddonId) ||
+                        (currentTargetAddonName && a.name === currentTargetAddonName)
+                    );
+                    if (matchAddon) {
+                        const aStreams = await fetchStreamsFromAddon(
+                            matchAddon,
+                            'series',
+                            effectiveStreamId,
+                            targetS,
+                            targetE
+                        );
+                        if (Array.isArray(aStreams) && aStreams.length > 0) {
+                            foundStreams = aStreams;
+                        }
+                    }
+                } catch (_) {}
+            }
+
             // 3.1. Instant in-memory cache hit check (Vega Parity)
-            if (currentTargetProvider) {
+            if (foundStreams.length === 0 && currentTargetProvider) {
                 const cached = extensionManager.getCachedStreams(currentTargetProvider, currentTargetPostLink, targetS, targetE);
                 if (Array.isArray(cached) && cached.length > 0) {
                     foundStreams = cached;
@@ -5171,6 +5237,8 @@ export default function PlayerScreen() {
                             episode: targetE,
                             targetPostLink: currentTargetPostLink,
                             targetPostTitle: currentTargetPostTitle,
+                            // Pass current quality so ExtensionManager sorts matching targets first
+                            preferredQuality: activeStreamObj?.quality || selectedQuality || undefined,
                         },
                         'series',
                         targetS,
@@ -5195,6 +5263,7 @@ export default function PlayerScreen() {
                             season: targetS,
                             episode: targetE,
                             targetPostTitle: currentTargetPostTitle,
+                            preferredQuality: activeStreamObj?.quality || selectedQuality || undefined,
                         },
                         'series',
                         targetS,
@@ -5206,48 +5275,8 @@ export default function PlayerScreen() {
                 } catch (_) {}
             }
 
-            // Try current Addon
-            let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
-            if (!effectiveStreamId) {
-                const rawId = String(id || meta?.tmdbId || meta?.tmdb_id || '');
-                const numId = meta?.tmdbId || meta?.tmdb_id || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : null));
-                if (numId) {
-                    try {
-                        const extRes = await fetch(`https://api.tmdb.org/3/tv/${numId}/external_ids?api_key=${TMDB_API_KEY}`);
-                        if (extRes.ok) {
-                            const extData = await extRes.json();
-                            if (extData?.imdb_id && typeof extData.imdb_id === 'string' && extData.imdb_id.startsWith('tt')) {
-                                effectiveStreamId = extData.imdb_id;
-                                if (meta) { meta.imdb_id = extData.imdb_id; meta.imdbId = extData.imdb_id; }
-                            }
-                        }
-                    } catch (_) {}
-                }
-            }
-            if (!effectiveStreamId) effectiveStreamId = id;
 
-            if (foundStreams.length === 0 && (currentTargetAddonId || currentTargetAddonName)) {
-                try {
-                    const matchAddon = (addons || []).find(a =>
-                        (currentTargetAddonId && a.id === currentTargetAddonId) ||
-                        (currentTargetAddonName && a.name === currentTargetAddonName)
-                    );
-                    if (matchAddon) {
-                        const aStreams = await fetchStreamsFromAddon(
-                            matchAddon,
-                            'series',
-                            effectiveStreamId,
-                            targetS,
-                            targetE
-                        );
-                        if (Array.isArray(aStreams) && aStreams.length > 0) {
-                            foundStreams = aStreams;
-                        }
-                    }
-                } catch (_) {}
-            }
-
-            // Try all active addons
+            // Try all active addons (fallback if neither provider nor target addon matched)
             if (foundStreams.length === 0 && Array.isArray(addons) && addons.length > 0) {
                 try {
                     const allAddonStreams = await searchAllAddons(
@@ -5267,7 +5296,6 @@ export default function PlayerScreen() {
             if (foundStreams.length > 0) {
                 try {
                     // Match the same server, quality, and audio tag (Vega Parity)
-                    const activeStreamObj = streamsList[selectedStreamIndex] || route.params?.stream || route.params?.selectedStream;
                     const topStream = findSameServer(foundStreams, activeStreamObj) || foundStreams[0];
                     const chosenIndex = Math.max(0, foundStreams.indexOf(topStream));
                     let playableNextUrl = null;
@@ -5412,7 +5440,8 @@ export default function PlayerScreen() {
         const epSeason = ep.season ?? 1;
         const epNum = ep.episodeNumber ?? ep.episode ?? 1;
         const epTitle = ep.title || `Episode ${epNum}`;
-        playTargetEpisode(epSeason, epNum, epTitle);
+        // isAutoNext=false → no "Loading next episode…" banner; full-screen overlay handles feedback
+        playTargetEpisode(epSeason, epNum, epTitle, false);
     }, [playTargetEpisode]);
 
     const handlePlayNextEpisode = useCallback(() => {
@@ -5421,7 +5450,8 @@ export default function PlayerScreen() {
         const nextS = nextEpisodeObj.season ?? currentSeason ?? 1;
         const nextE = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
         const nextTitle = nextEpisodeObj.title || `Episode ${nextE}`;
-        playTargetEpisode(nextS, nextE, nextTitle);
+        // isAutoNext=true → show "Loading next episode…" banner (video keeps running)
+        playTargetEpisode(nextS, nextE, nextTitle, true);
     }, [nextEpisodeObj, isResolvingNextEp, nextEpKey, currentSeason, currentEpisode, playTargetEpisode]);
 
     // ── Next Episode Background Prefetch Engine (Vega Parity: useNextEpisodePrefetch) ──
@@ -7389,7 +7419,7 @@ export default function PlayerScreen() {
                                     <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700' }}>Episodes</Text>
                                     <View style={{ backgroundColor: `${accentColor}25`, paddingHorizontal: 10, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous' }}>
                                         <Text style={{ color: accentColor, fontSize: 11, fontWeight: '600' }}>
-                                            {drawerEpisodes.length}
+                                            {sortedEpisodes.length}
                                         </Text>
                                     </View>
                                 </View>

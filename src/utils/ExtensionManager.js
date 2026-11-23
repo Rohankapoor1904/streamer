@@ -2034,6 +2034,17 @@ export class ExtensionManager {
       // (several MB each on leech-heavy sites) and Phase-2 runs for EVERY
       // matched provider at once — 20 targets/provider made a single search
       // pull hundreds of MB (user-reported 50Mbps bursts).
+      //
+      // Quality-first sort: put targets matching the user's current quality at the
+      // front so we return fast on the first match instead of crawling all 10.
+      const preferredQuality = (meta?.preferredQuality || meta?.quality || '').toLowerCase();
+      if (preferredQuality && streamTargets.length > 1) {
+        streamTargets.sort((a, b) => {
+          const aMatch = (a.quality || '').toLowerCase().includes(preferredQuality) ? 0 : 1;
+          const bMatch = (b.quality || '').toLowerCase().includes(preferredQuality) ? 0 : 1;
+          return aMatch - bMatch;
+        });
+      }
       const activeTargets = streamTargets.slice(0, 10);
       const TARGET_CONCURRENCY = 3;
       const targetExecuting = new Set();
