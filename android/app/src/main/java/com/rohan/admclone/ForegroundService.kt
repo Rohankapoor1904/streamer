@@ -25,7 +25,7 @@ class ForegroundService : Service() {
       createChannelIfNeeded()
       val notification = buildNotification(this.applicationContext)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         startForeground(NOTIF_ID, notification, serviceType)
       } else {
         startForeground(NOTIF_ID, notification)

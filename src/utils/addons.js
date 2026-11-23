@@ -345,7 +345,7 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
         // Catalog-only addons (TMDB, TorrentFreaks Top-10, Torrent Catalogs,
         // Streaming Catalogs, ...) never declare a 'stream' resource — their
         // /stream/... endpoints 404 and flooded the logs on every search.
-        if (!isStreamCapableAddon(addon.resources)) {
+        if (!isStreamCapableAddon(addon.resources) || !addon?.baseUrl) {
             return [];
         }
         const baseUrl = addon.baseUrl;

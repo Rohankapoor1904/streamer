@@ -71,28 +71,6 @@ const ActiveDownloadsSync = React.memo(function ActiveDownloadsSync({ onChange }
     return null;
 });
 
-const TabBarCustomButton = React.memo((props) => {
-    const pressScale = React.useRef(new Animated.Value(1)).current;
-    const handlePressIn = (e) => {
-        Animated.spring(pressScale, { toValue: 0.90, tension: 240, friction: 10, useNativeDriver: true }).start();
-        props.onPressIn?.(e);
-    };
-    const handlePressOut = (e) => {
-        Animated.spring(pressScale, { toValue: 1, tension: 160, friction: 7, useNativeDriver: true }).start();
-        props.onPressOut?.(e);
-    };
-
-    return (
-        <TouchableOpacity
-            {...props}
-            activeOpacity={0.88}
-            onPressIn={handlePressIn}
-            onPressOut={handlePressOut}
-            style={[props.style, { transform: [{ scale: pressScale }] }]}
-        />
-    );
-});
-
 const AnimatedTabIcon = React.memo(({ routeName, focused, color }) => {
     const scaleAnim = React.useRef(new Animated.Value(focused ? 1.05 : 1)).current;
     const rotateAnim = React.useRef(new Animated.Value(0)).current;
@@ -179,7 +157,6 @@ const MainTabs = React.memo(function MainTabs() {
             sceneContainerStyle={{ backgroundColor: theme.colors.background }}
             screenOptions={({ route }) => ({
                 animation: 'none',
-                tabBarButton: (props) => <TabBarCustomButton {...props} />,
                 tabBarIcon: ({ focused, color }) => (
                     <AnimatedTabIcon routeName={route.name} focused={focused} color={color} />
                 ),
