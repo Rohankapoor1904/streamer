@@ -140,27 +140,25 @@ const DEFAULT_VLC_USER_AGENT =
 // TV: skip the NDK mediacodec path - it is often blocklisted on Android TV
 // devices and causes VLC to stall silently in decoder init, never firing
 // onProgress. Use the JNI path + avcodec SW fallback which is universally
-// available on TV SoCs. Caching is set to 6000ms for stable streaming without
+// available on TV SoCs. Caching is set to 3000ms for responsive streaming without
 // exhausting TV RAM. Default clock-jitter (5000ms) is preserved.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
     '--network-caching=3000',
     '--live-caching=3000',
     '--file-caching=2000',
-    '--http-reconnect',
     '--drop-late-frames',
     '--skip-frames',
 ];
 
 // Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// 3000ms network caching ensures smooth jitter-free streaming without causing buffer underruns,
+// 3000ms network caching ensures responsive playback without causing buffer underruns,
 // while drop-late-frames and skip-frames maintain audio/video sync on high-bitrate scene spikes.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_jni,mediacodec_ndk,all',
     '--network-caching=3000',
     '--live-caching=3000',
     '--file-caching=2000',
-    '--http-reconnect',
     '--drop-late-frames',
     '--skip-frames',
 ];
@@ -1809,6 +1807,7 @@ export default function PlayerScreen() {
     const seekTimeoutRef = useRef(null);
     const pendingSeekTimerRef = useRef(null);
     const pendingSeekTargetRef = useRef(null);
+    const prematureEndTimerRef = useRef(null);
     // Stores the measured pixel width of the progress bar so the timeline
     // PanResponder callbacks always read a fresh value (avoids stale closure).
     const progressWidthRef = useRef(0);
@@ -1871,6 +1870,10 @@ export default function PlayerScreen() {
             pendingSeekTimerRef.current = null;
         }
         pendingSeekTargetRef.current = null;
+        if (prematureEndTimerRef.current) {
+            clearTimeout(prematureEndTimerRef.current);
+            prematureEndTimerRef.current = null;
+        }
         if (overlayFallbackTimerRef.current) {
             clearTimeout(overlayFallbackTimerRef.current);
             overlayFallbackTimerRef.current = null;
@@ -2443,6 +2446,10 @@ export default function PlayerScreen() {
                 pendingSeekTimerRef.current = null;
             }
             pendingSeekTargetRef.current = null;
+            if (prematureEndTimerRef.current) {
+                clearTimeout(prematureEndTimerRef.current);
+                prematureEndTimerRef.current = null;
+            }
             // Clean up the overlay fallback dismiss timer
             if (overlayFallbackTimerRef.current) { clearTimeout(overlayFallbackTimerRef.current); overlayFallbackTimerRef.current = null; }
             // Clean up the intro dismissal timers (grace + fade safety net)
@@ -3078,8 +3085,8 @@ export default function PlayerScreen() {
             : (savedPositionRef.current || savedPosition || 0);
 
         const effectiveDur = dur > 0 ? dur : getEffectiveDuration();
-        if (!initialSeekDoneRef.current && targetPos > 2 && effectiveDur > 0) {
-            if (effectiveDur <= 0 || targetPos < effectiveDur - 15) {
+        if (!initialSeekDoneRef.current && effectiveDur > 0) {
+            if (targetPos > 2 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 initialSeekDoneRef.current = true;
                 const ratio = clamp(targetPos / effectiveDur, 0, 1);
                 if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
@@ -3089,6 +3096,8 @@ export default function PlayerScreen() {
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcLoad: Seeked to saved progress ${targetPos}s`);
+            } else if (targetPos <= 2) {
+                initialSeekDoneRef.current = true;
             }
         }
         if (meta?.textTracks && Array.isArray(meta.textTracks)) {
@@ -3177,7 +3186,7 @@ export default function PlayerScreen() {
             const targetPos = Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
                 ? effectiveStartTime
                 : (savedPositionRef.current || savedPosition || 0);
-            if (targetPos > 10 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
+            if (targetPos > 2 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 initialSeekDoneRef.current = true;
                 const ratio = clamp(targetPos / effectiveDur, 0, 1);
                 if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
@@ -3187,7 +3196,7 @@ export default function PlayerScreen() {
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcProgress: Seeked to saved progress ${targetPos}s`);
-            } else if (targetPos === 0 && ct > 2) {
+            } else if (targetPos <= 2) {
                 initialSeekDoneRef.current = true;
             }
         }
@@ -3653,6 +3662,10 @@ export default function PlayerScreen() {
         if (resumeStallWatchdogRef.current) {
             clearTimeout(resumeStallWatchdogRef.current);
             resumeStallWatchdogRef.current = null;
+        }
+        if (prematureEndTimerRef.current) {
+            clearTimeout(prematureEndTimerRef.current);
+            prematureEndTimerRef.current = null;
         }
         autoRetryCountRef.current = 0; // manual retry resets auto-retry budget
 
@@ -5587,13 +5600,20 @@ export default function PlayerScreen() {
             }
             // Immediately show buffering spinner so screen never freezes blankly
             setIsBuffering(true);
-            // Seamless auto-reconnect at exact current position
-            savedPositionRef.current = ct > 0 ? ct : (savedPositionRef.current || 0);
-            initialSeekDoneRef.current = false;
-            setRetryKey((k) => k + 1);
+            const resumePos = ct > 2 ? ct : (savedPositionRef.current || 0);
+            savedPositionRef.current = resumePos;
+            initialSeekDoneRef.current = resumePos <= 2;
             if (isLocalGatewayStreamUrl(safeUrl)) {
                 resumeGatewaySession(safeUrl).catch(() => {});
             }
+            if (prematureEndTimerRef.current) {
+                clearTimeout(prematureEndTimerRef.current);
+            }
+            prematureEndTimerRef.current = setTimeout(() => {
+                prematureEndTimerRef.current = null;
+                if (!isMountedRef.current) return;
+                setRetryKey((k) => k + 1);
+            }, 1200);
             return;
         }
 

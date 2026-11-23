@@ -34,9 +34,9 @@ describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smooth
                 ok: true,
                 json: async () => ({
                     update_available: true,
-                    version: '1.3.00',
-                    version_code: 1300,
-                    download_url: 'https://1e4fecb5.glacierhosting.org/apk/streamer_1.3.00.apk',
+                    version: '1.3.01',
+                    version_code: 1301,
+                    download_url: 'https://1e4fecb5.glacierhosting.org/apk/streamer_1.3.01.apk',
                     changelog: '• Smooth tab transitions\n• Auto-update support',
                     file_size: 45000000,
                 }),
@@ -53,9 +53,9 @@ describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smooth
 
             expect(update).not.toBeNull();
             expect(update.hasUpdate).toBe(true);
-            expect(update.version).toBe('1.3.00');
-            expect(update.versionCode).toBe(1300);
-            expect(update.downloadUrl).toBe('https://1e4fecb5.glacierhosting.org/apk/streamer_1.3.00.apk');
+            expect(update.version).toBe('1.3.01');
+            expect(update.versionCode).toBe(1301);
+            expect(update.downloadUrl).toBe('https://1e4fecb5.glacierhosting.org/apk/streamer_1.3.01.apk');
         });
     });
 
