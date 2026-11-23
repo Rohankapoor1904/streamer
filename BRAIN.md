@@ -2,6 +2,37 @@
 
 ---
 
+## 🚀 Release: v1.3.01 (Build 1301) — 2026-11-24
+
+**Type:** Production Feature & Critical Stability Release — Player Episode Drawer Playback Switch, In-App Addon Resolver Architecture & OTA Distribution
+**Focus:**
+1. **Player Episode Drawer Stream Resolution Fix**:
+   - Resolved the issue where tapping another episode from the top-right episode drawer (`albums-outline`) showed the loading overlay but never started playback with 0 network requests.
+   - Eagerly registered `INBUILT_DEFAULT_ADDON` and all alias IDs (`addon.torrentio`, `Torrentio`, `addon.vidsrc`, `VidSrc`, `addon.streamer`, `inapp.streamer.torrentio_seeds`) into `INBUILT_ADDON_REGISTRY` at module evaluation time so resolvers are never missing or stripped.
+   - Updated `fetchStreamsFromAddon` and `searchAllAddons` to execute in-app resolvers when `!addon?.baseUrl` is present, triggering real network requests to Torrentio and VidSrc.
+2. **Native VLC Media Player Remounting & Multi-File Torrent Audio Reset**:
+   - Multi-file torrent (season pack) switching now clears `languageUrls: null` and `languages: null` in route parameters so VLC does not lock onto the previous episode's audio track URL.
+   - Cycles `isReadyToPlay` (`setIsReadyToPlay(false)` -> `setTimeout(() => setIsReadyToPlay(true), 60)`) so the native LibVLC player unmounts and cleanly remounts with the target episode stream.
+   - Pre-warms target torrent streams via `/api/prewarm` before VLC connects.
+3. **Black Screen Freeze Elimination**:
+   - Replaced the broken fallback that faded to black (`exitOpacity: 1`) without closing the Player screen. Resolution failures now gracefully dismiss the loading overlay and show an interactive "Episode Not Found" alert with options to stay or choose a new stream.
+4. **Verification & Quality Assurance**:
+   - 65/65 unit test suites passed (622/622 tests passed).
+   - Strict TypeScript validation: 0 errors (`tsc --noEmit`).
+   - Added unit test suite `__tests__/unit/playerEpisodeSwitchingFix.test.js`.
+5. **OTA & Multi-Architecture APK Release**:
+   - Released to GitHub Releases (`Rohankapoor1904/streamer-releases/releases/tag/v1.3.01`).
+   - Synced OTA update payload to Glacierhosting server (`1e4fecb5.glacierhosting.org`) and updated local bot storage `D:\bot\data\streamer_update.json`.
+   - Verified live OTA check response for older clients (`1.3.00` clients receive `update_available: true`).
+**APK Artifacts (Published on Glacierhosting & GitHub Releases):**
+- `app-arm64-v8a-release.apk` (72.83 MB — SHA256: `2e7347108a48b4ee3319880a795253e1701ca54905b9acc744eda3330d57745a`)
+- `app-armeabi-v7a-release.apk` (78.04 MB — SHA256: `5ab993238fb584134fdbfee44b0042610f64ea2422efda886231d10515ed35b0`)
+- `app-universal-release.apk` (229.18 MB — SHA256: `4f314082736b21030e0d1532b6324c32ffda63c25c9e11bbdcda46e2d98ff28a`)
+- `app-x86-release.apk` (69.39 MB — SHA256: `232db23eb6d80b657ecca5180d2e80faee05a3abf480ac270a75fcb0cb194344`)
+- `app-x86_64-release.apk` (76.16 MB — SHA256: `d870cf5067f51cf12d296addd5266d8d18f95c7d9d078f602edc53c47183b631`)
+
+---
+
 ## 🚀 Release: v1.2.93 (Build 1293) — 2026-11-22
 
 **Type:** Production Feature & UI Polish Release — Button Dot Removal, Pill Continuous Curvature, Fluid Player Seek Physics, OTA Modal Overflow Fix, Theme Glow Elevation & Coming Soon Media Detection

@@ -5132,6 +5132,10 @@ export default function PlayerScreen() {
                     const newUrl = setFileIdxInUrl(safeUrl, matchedIdx);
                     const epLabel = targetTitle || `S${targetS} E${targetE}`;
 
+                    // Unmount and remount native VLC player cleanly
+                    setIsReadyToPlay(false);
+                    setTimeout(() => setIsReadyToPlay(true), 60);
+
                     setActiveStreamUrl(newUrl);
                     navigation.setParams({
                         url: newUrl,
@@ -5139,6 +5143,8 @@ export default function PlayerScreen() {
                         episode: targetE,
                         title: epLabel,
                         startTime: 0,
+                        languageUrls: null,
+                        languages: null,
                     });
                     setCurrentSeason(targetS);
                     setCurrentEpisode(targetE);
@@ -5173,21 +5179,41 @@ export default function PlayerScreen() {
             // 3. Resolve streams from Provider or Addons
             setIsBuffering(true);
             let foundStreams = [];
-            const currentTargetProvider = route.params?.targetProvider;
+            const rawTargetProvider = route.params?.targetProvider;
             const currentTargetAddonId = route.params?.targetAddonId || route.params?.addonId;
             const currentTargetAddonName = route.params?.targetAddonName || route.params?.addonName;
             const currentTargetPostLink = route.params?.targetPostLink;
             const currentTargetPostTitle = route.params?.targetPostTitle;
 
-            // Determine if the user is currently watching via an addon (torrentio, streamer, etc.)
-            // vs a scraper provider.  An addon stream has addonId that does NOT start with 'provider.'
+            // Assemble effective addons with active in-app resolvers
+            const inbuilts = getInbuiltAddons();
+            const userAddons = Array.isArray(addons) && addons.length > 0 ? [...addons] : [];
+            const effectiveAddons = [...userAddons];
+            inbuilts.forEach(ib => {
+                const existingIdx = effectiveAddons.findIndex(a => (a.id && ib.id && a.id === ib.id) || (a.url && ib.url && a.url === ib.url));
+                if (existingIdx !== -1) {
+                    effectiveAddons[existingIdx] = { ...effectiveAddons[existingIdx], ...ib, resolver: ib.resolver };
+                } else {
+                    effectiveAddons.push(ib);
+                }
+            });
+
+            // Clean provider lookup: only treat as provider if installed in ExtensionManager and not an addon ID
+            const isRealProvider = Boolean(
+                rawTargetProvider &&
+                !rawTargetProvider.startsWith('addon.') &&
+                extensionManager.installedProviders?.some(p => p?.value === rawTargetProvider || p?.name === rawTargetProvider)
+            );
+            const currentTargetProvider = isRealProvider ? rawTargetProvider : null;
+
             const activeStreamObj = streamsList[selectedStreamIndex] || route.params?.stream || route.params?.selectedStream;
             const isAddonStream = Boolean(
-                activeStreamObj?.addonId && !activeStreamObj.addonId.startsWith('provider.')
+                (activeStreamObj?.addonId && !activeStreamObj.addonId.startsWith('provider.')) ||
+                currentTargetAddonId ||
+                !isRealProvider
             );
 
-            // 3.0 Fast addon path — if the user is watching via an addon, resolve that addon first
-            // (sub-second) instead of falling through to the slow scraper provider path.
+            // Determine effective IMDb ID for series queries
             let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
             if (!effectiveStreamId) {
                 const rawId = String(id || meta?.tmdbId || meta?.tmdb_id || '');
@@ -5206,13 +5232,26 @@ export default function PlayerScreen() {
                 }
             }
             if (!effectiveStreamId) effectiveStreamId = id;
+            if (effectiveStreamId && String(effectiveStreamId).includes(':')) {
+                effectiveStreamId = String(effectiveStreamId).split(':')[0];
+            }
 
-            if (isAddonStream && foundStreams.length === 0 && (currentTargetAddonId || currentTargetAddonName)) {
+            // 3.0 Fast addon path — if the user is watching via an addon or in-app streamer
+            if (isAddonStream && foundStreams.length === 0) {
                 try {
-                    const matchAddon = (addons || []).find(a =>
+                    let matchAddon = effectiveAddons.find(a =>
                         (currentTargetAddonId && a.id === currentTargetAddonId) ||
                         (currentTargetAddonName && a.name === currentTargetAddonName)
                     );
+                    if (!matchAddon) {
+                        const isTorrentioOrVidSrc =
+                            (currentTargetAddonId && (currentTargetAddonId === 'addon.torrentio' || currentTargetAddonId === 'addon.vidsrc' || currentTargetAddonId.startsWith('inapp.streamer'))) ||
+                            (currentTargetAddonName && (currentTargetAddonName === 'Torrentio' || currentTargetAddonName === 'VidSrc' || currentTargetAddonName === 'Streamer'));
+                        if (isTorrentioOrVidSrc || !currentTargetProvider) {
+                            matchAddon = effectiveAddons.find(a => a.id === 'inapp.streamer') || inbuilts[0];
+                        }
+                    }
+
                     if (matchAddon) {
                         const aStreams = await fetchStreamsFromAddon(
                             matchAddon,
@@ -5288,12 +5327,11 @@ export default function PlayerScreen() {
                 } catch (_) {}
             }
 
-
-            // Try all active addons (fallback if neither provider nor target addon matched)
-            if (foundStreams.length === 0 && Array.isArray(addons) && addons.length > 0) {
+            // 3.3 Try all active addons (fallback if neither targeted addon nor provider matched)
+            if (foundStreams.length === 0 && effectiveAddons.length > 0) {
                 try {
                     const allAddonStreams = await searchAllAddons(
-                        addons,
+                        effectiveAddons,
                         'series',
                         effectiveStreamId,
                         targetS,
@@ -5317,6 +5355,9 @@ export default function PlayerScreen() {
                         const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
                         const target = parseGatewayTarget(storedHost || EMBEDDED_GATEWAY_HOST);
                         playableNextUrl = buildGatewayTorrentUrl(target, topStream.infoHash, topStream.fileIdx, topStream.trackers);
+                        if (playableNextUrl) {
+                            fetch(playableNextUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+                        }
                     } else if (topStream.url || topStream.link) {
                         playableNextUrl = await resolvePlayableUrl(topStream.url || topStream.link);
                     }
@@ -5326,6 +5367,11 @@ export default function PlayerScreen() {
                             destroyGatewaySession(safeUrl);
                         }
                         const epLabel = targetTitle || topStream.title || `S${targetS} E${targetE}`;
+
+                        // Remount native VLC cleanly
+                        setIsReadyToPlay(false);
+                        setTimeout(() => setIsReadyToPlay(true), 60);
+
                         setStreamsList(foundStreams);
                         setActiveStreamUrl(playableNextUrl);
                         setActiveHeaders(topStream.headers || null);
@@ -5338,11 +5384,12 @@ export default function PlayerScreen() {
                             title: epLabel,
                             startTime: 0,
                             languageUrls: topStream.languageUrls || null,
+                            languages: topStream.languages || null,
                             headers: topStream.headers || null,
                             selectedStream: topStream,
                             quality: topStream.quality || topStream.name || null,
                             server: topStream.server || topStream.name || null,
-                            targetProvider: topStream.addonId?.replace('provider.', '') || currentTargetProvider || null,
+                            targetProvider: currentTargetProvider || null,
                             targetAddonId: topStream.addonId || null,
                             targetAddonName: topStream.addonName || null,
                             targetPostLink: currentTargetPostLink || null,
@@ -5381,44 +5428,56 @@ export default function PlayerScreen() {
                 }
             }
 
-            // 4. Fallback: navigate gracefully to StreamList screen with portrait lock
+            // 4. Fallback: dismiss loading overlay gracefully and alert user (never freeze on black screen)
             isResolvingNextEpRef.current = false;
             setIsResolvingNextEp(false);
-            setIsPlaying(false);
-            cancelErrorDebounce();
-            destroyGatewaySession(safeUrl);
+            setIsBuffering(false);
+            setInitialLoadComplete(true);
 
-            setIsExiting(true);
-            Animated.timing(exitOpacity, {
-                toValue: 1,
-                duration: 250,
-                useNativeDriver: true,
-            }).start(async () => {
-                try {
-                    if (!Platform.isTV) {
-                        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
-                    }
-                } catch (_) {}
-
-                setTimeout(() => {
-                    navigation.navigate('MainTabs', {
-                        screen: 'Discover',
-                        params: {
-                            screen: 'StreamList',
-                            params: {
-                                meta: meta,
-                                streamType: 'series',
-                                id: meta?.id || id,
-                                season: targetS,
-                                episode: targetE,
-                                targetProvider: currentTargetProvider || null,
-                                targetAddonId: currentTargetAddonId || null,
-                                targetAddonName: currentTargetAddonName || null,
+            Alert.alert(
+                'Episode Not Found',
+                `Could not find playable streams for Season ${targetS}, Episode ${targetE}.`,
+                [
+                    {
+                        text: 'Stay in Player',
+                        style: 'cancel',
+                        onPress: () => {
+                            setIsPlaying(true);
+                        },
+                    },
+                    {
+                        text: 'Choose Stream',
+                        onPress: async () => {
+                            setIsClosing(true);
+                            isClosingRef.current = true;
+                            cancelErrorDebounce();
+                            destroyGatewaySession(safeUrl);
+                            if (!Platform.isTV) {
+                                try {
+                                    await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+                                } catch (_) {}
                             }
-                        }
-                    });
-                }, 100);
-            });
+                            navigation.goBack();
+                            navigation.navigate('MainTabs', {
+                                screen: 'Discover',
+                                params: {
+                                    screen: 'StreamList',
+                                    params: {
+                                        meta: meta,
+                                        streamType: 'series',
+                                        id: meta?.id || id,
+                                        season: targetS,
+                                        episode: targetE,
+                                        targetProvider: currentTargetProvider || null,
+                                        targetAddonId: currentTargetAddonId || null,
+                                        targetAddonName: currentTargetAddonName || null,
+                                    }
+                                }
+                            });
+                        },
+                    },
+                ]
+            );
         } finally {
             isResolvingNextEpRef.current = false;
             setIsResolvingNextEp(false);
@@ -5508,17 +5567,24 @@ export default function PlayerScreen() {
                 season: targetS,
                 episode: targetE,
             }).catch(() => {});
-        } else if (route.params?.targetAddonId || route.params?.addonId) {
-            const matchAddon = (addons || []).find(a =>
-                (route.params?.targetAddonId && a.id === route.params.targetAddonId) ||
-                (route.params?.addonId && a.id === route.params.addonId) ||
-                (route.params?.targetAddonName && a.name === route.params.targetAddonName)
+        } else if (route.params?.targetAddonId || route.params?.addonId || route.params?.targetAddonName) {
+            const inbuilts = getInbuiltAddons();
+            const effective = [...(Array.isArray(addons) ? addons : []), ...inbuilts];
+            const targetAid = route.params?.targetAddonId || route.params?.addonId;
+            const targetAname = route.params?.targetAddonName;
+            let matchAddon = effective.find(a =>
+                (targetAid && a.id === targetAid) ||
+                (targetAname && a.name === targetAname)
             );
+            if (!matchAddon) {
+                matchAddon = effective.find(a => a.id === 'inapp.streamer') || inbuilts[0];
+            }
             if (matchAddon) {
+                const targetImdbId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
                 fetchStreamsFromAddon(
                     matchAddon,
                     'series',
-                    meta?.imdb_id || meta?.imdbId || id,
+                    targetImdbId || id,
                     targetS,
                     targetE
                 ).catch(() => {});

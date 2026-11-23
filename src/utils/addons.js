@@ -333,9 +333,32 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
     const queryId = type === 'series' && season && episode
         ? `${baseId}:${season}:${episode}`
         : id;
-    const cacheKey = `${addon.id}:${type}:${queryId}`;
+    const cacheKey = `${addon?.id || 'addon'}:${type}:${queryId}`;
     try {
         if (signal?.aborted) return [];
+
+        // Check if this addon has a direct resolver function or matches our in-app registry.
+        // If baseUrl is NOT present, it is an in-app addon/aggregator and MUST run its resolver.
+        let activeResolver = typeof addon?.resolver === 'function' ? addon.resolver : null;
+        if (!activeResolver && !addon?.baseUrl) {
+            if (addon?.id && INBUILT_ADDON_REGISTRY[addon.id]?.resolver) {
+                activeResolver = INBUILT_ADDON_REGISTRY[addon.id].resolver;
+            } else if (addon?.name && INBUILT_ADDON_REGISTRY[addon.name]?.resolver) {
+                activeResolver = INBUILT_ADDON_REGISTRY[addon.name].resolver;
+            }
+        }
+        if (typeof activeResolver === 'function') {
+            const streams = await activeResolver({
+                type,
+                id: baseId,
+                season,
+                episode,
+                gatewayIp: addon?.gatewayIp,
+                signal,
+            });
+            return Array.isArray(streams) ? streams : [];
+        }
+
         // Offline stubs (saved when a manifest fetch failed) have no baseUrl —
         // querying them just builds "undefined/stream/..." and fails every time.
         if (addon?._offlineStub) {
@@ -609,9 +632,12 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
 
                 // If the resolver function is missing (e.g., loaded from AsyncStorage),
                 // look it up in our registry of in-app addons.
-                let activeResolver = addon?.resolver;
+                let activeResolver = typeof addon?.resolver === 'function' ? addon.resolver : null;
                 if (!activeResolver && addon?.id && INBUILT_ADDON_REGISTRY[addon.id]) {
                     activeResolver = INBUILT_ADDON_REGISTRY[addon.id].resolver;
+                }
+                if (!activeResolver && addon?.name && INBUILT_ADDON_REGISTRY[addon.name]) {
+                    activeResolver = INBUILT_ADDON_REGISTRY[addon.name].resolver;
                 }
 
                 if (typeof activeResolver === 'function') {
@@ -771,7 +797,17 @@ const extractDebridProvider = (name) => {
 // ------------------------- In-app (default) addon -------------------------
 // Central registry for all in-app addons that have local resolver functions.
 // AsyncStorage can't store functions, so we look up resolvers from this registry.
-const INBUILT_ADDON_REGISTRY = {};
+export const INBUILT_ADDON_REGISTRY = {};
+
+export const registerInbuiltAddon = (addon) => {
+    if (!addon) return;
+    if (addon.id && typeof addon.resolver === 'function') {
+        INBUILT_ADDON_REGISTRY[addon.id] = addon;
+    }
+    if (addon.name && typeof addon.resolver === 'function') {
+        INBUILT_ADDON_REGISTRY[addon.name] = addon;
+    }
+};
 
 // Fetches streams from sources NOT already covered by the default addon list.
 // Gives users extra choices beyond what the standard installed addons provide.
@@ -1076,16 +1112,25 @@ export const INBUILT_DEFAULT_ADDON = {
     },
 };
 
+// Eagerly register all in-built addons and known aliases at module load time
+registerInbuiltAddon(INBUILT_DEFAULT_ADDON);
+INBUILT_ADDON_REGISTRY['addon.torrentio'] = INBUILT_DEFAULT_ADDON;
+INBUILT_ADDON_REGISTRY['Torrentio'] = INBUILT_DEFAULT_ADDON;
+INBUILT_ADDON_REGISTRY['addon.vidsrc'] = INBUILT_DEFAULT_ADDON;
+INBUILT_ADDON_REGISTRY['VidSrc'] = INBUILT_DEFAULT_ADDON;
+INBUILT_ADDON_REGISTRY['addon.streamer'] = INBUILT_DEFAULT_ADDON;
+INBUILT_ADDON_REGISTRY['inapp.streamer.torrentio_seeds'] = INBUILT_DEFAULT_ADDON;
+INBUILT_ADDON_REGISTRY['inapp.streamer.vidsrc'] = INBUILT_DEFAULT_ADDON;
+
 export const getInbuiltAddons = () => {
     // Dynamically register all in-built addons so their resolvers can be found
     // after being loaded from AsyncStorage (which strips functions).
-    const addons = [INBUILT_DEFAULT_ADDON];
-    addons.forEach(addon => {
-        if (addon.id && typeof addon.resolver === 'function') {
-            INBUILT_ADDON_REGISTRY[addon.id] = addon;
-        }
-    });
-    return addons;
+    registerInbuiltAddon(INBUILT_DEFAULT_ADDON);
+    INBUILT_ADDON_REGISTRY['addon.torrentio'] = INBUILT_DEFAULT_ADDON;
+    INBUILT_ADDON_REGISTRY['Torrentio'] = INBUILT_DEFAULT_ADDON;
+    INBUILT_ADDON_REGISTRY['addon.vidsrc'] = INBUILT_DEFAULT_ADDON;
+    INBUILT_ADDON_REGISTRY['VidSrc'] = INBUILT_DEFAULT_ADDON;
+    return [INBUILT_DEFAULT_ADDON];
 };
 
 
