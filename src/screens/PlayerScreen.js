@@ -2180,7 +2180,6 @@ export default function PlayerScreen() {
                                 try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
                             }
                             setVlcSeek(ratio);
-                            setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
                             setCurrentTime(pos);
                             seekPositionRef.current = pos;
                             console.log(`[PlayerScreen] loadProgress: Immediate seek to saved progress ${pos}s (${Math.round(ratio * 100)}%)`);
@@ -3075,7 +3074,6 @@ export default function PlayerScreen() {
                     try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
                 }
                 setVlcSeek(ratio);
-                setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcLoad: Seeked to saved progress ${targetPos}s`);
@@ -3174,7 +3172,6 @@ export default function PlayerScreen() {
                     try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
                 }
                 setVlcSeek(ratio);
-                setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcProgress: Seeked to saved progress ${targetPos}s`);
@@ -3739,7 +3736,6 @@ export default function PlayerScreen() {
                 try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
             }
             setVlcSeek(ratio);
-            setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
 
             // Give the soft seek nudge 3 seconds; if still stalled, perform Step 2: clean remount
             if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
@@ -3890,7 +3886,9 @@ export default function PlayerScreen() {
     }, [isBoosting, boostToastAnim]);
 
     const seekBy = useCallback((deltaSec, showControls = false, debounceMs = 450) => {
-        const base = pendingSeekTargetRef.current !== null ? pendingSeekTargetRef.current : seekPositionRef.current;
+        const base = pendingSeekTargetRef.current !== null
+            ? pendingSeekTargetRef.current
+            : (seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : (currentTime || 0)));
         const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
         // Critical guard for download-only / progressive streams:
         // react-native-vlc-media-player requires a relative position ratio (0.0 - 1.0).
@@ -3938,11 +3936,6 @@ export default function PlayerScreen() {
                 } catch (_) {}
             }
             setVlcSeek(ratio);
-            setTimeout(() => {
-                if (isMountedRef.current) {
-                    setVlcSeek(undefined);
-                }
-            }, 150);
         };
 
         if (debounceMs > 0) {
@@ -4216,11 +4209,6 @@ export default function PlayerScreen() {
             } catch (_) {}
         }
         setVlcSeek(ratio);
-        setTimeout(() => {
-            if (isMountedRef.current) {
-                setVlcSeek(undefined);
-            }
-        }, 150);
         setCurrentTime(target);
     }, []);
 
@@ -4977,7 +4965,6 @@ export default function PlayerScreen() {
             try { vlcPlayerRef.current.seek(1e-8); } catch (_) {}
         }
         setVlcSeek(1e-8);
-        setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
         seekPositionRef.current = 0;
         setCurrentTime(0);
         navigation.setParams({ startTime: 0 });
@@ -5544,7 +5531,6 @@ export default function PlayerScreen() {
                 try { vlcPlayerRef.current.seek(1e-8); } catch (_) {}
             }
             setVlcSeek(1e-8);
-            setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
             seekPositionRef.current = 0;
             setCurrentTime(0);
             setIsPlaying(true);
@@ -5676,7 +5662,6 @@ export default function PlayerScreen() {
                         paused={!isPlaying}
                         volume={100}
                         muted={muted || volume <= 0.001}
-                        seek={vlcSeek}
                         rate={SPEED_OPTIONS[speedIndex]}
                         textTrack={selectedTextTrack}
                         audioTrack={availableAudioTracks.length > 0 && selectedVlcAudioTrack !== -1 ? selectedVlcAudioTrack : undefined}
