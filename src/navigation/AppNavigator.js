@@ -18,7 +18,7 @@ import OnboardingScreen from '../screens/OnboardingScreen';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { lightTheme, darkTheme } from '../styles/theme';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { DeviceEventEmitter, View, ActivityIndicator, StyleSheet } from 'react-native';
+import { DeviceEventEmitter, View, ActivityIndicator, StyleSheet, Animated, TouchableOpacity } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import ErrorBoundary from '../components/ErrorBoundary';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -71,6 +71,102 @@ const ActiveDownloadsSync = React.memo(function ActiveDownloadsSync({ onChange }
     return null;
 });
 
+const TabBarCustomButton = React.memo((props) => {
+    const pressScale = React.useRef(new Animated.Value(1)).current;
+    const handlePressIn = (e) => {
+        Animated.spring(pressScale, { toValue: 0.90, tension: 240, friction: 10, useNativeDriver: true }).start();
+        props.onPressIn?.(e);
+    };
+    const handlePressOut = (e) => {
+        Animated.spring(pressScale, { toValue: 1, tension: 160, friction: 7, useNativeDriver: true }).start();
+        props.onPressOut?.(e);
+    };
+
+    return (
+        <TouchableOpacity
+            {...props}
+            activeOpacity={0.88}
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
+            style={[props.style, { transform: [{ scale: pressScale }] }]}
+        />
+    );
+});
+
+const AnimatedTabIcon = React.memo(({ routeName, focused, color }) => {
+    const scaleAnim = React.useRef(new Animated.Value(focused ? 1.05 : 1)).current;
+    const rotateAnim = React.useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+        if (focused) {
+            Animated.sequence([
+                Animated.timing(scaleAnim, { toValue: 0.84, duration: 80, useNativeDriver: true }),
+                Animated.spring(scaleAnim, { toValue: 1.15, friction: 4, tension: 160, useNativeDriver: true }),
+                Animated.spring(scaleAnim, { toValue: 1, friction: 6, tension: 120, useNativeDriver: true }),
+            ]).start();
+
+            if (routeName === 'Addons') {
+                rotateAnim.setValue(0);
+                Animated.sequence([
+                    Animated.timing(rotateAnim, { toValue: 1, duration: 110, useNativeDriver: true }),
+                    Animated.timing(rotateAnim, { toValue: -1, duration: 110, useNativeDriver: true }),
+                    Animated.spring(rotateAnim, { toValue: 0, friction: 5, tension: 120, useNativeDriver: true }),
+                ]).start();
+            }
+        } else {
+            Animated.spring(scaleAnim, { toValue: 1, friction: 6, tension: 120, useNativeDriver: true }).start();
+            rotateAnim.setValue(0);
+        }
+    }, [focused, routeName, scaleAnim, rotateAnim]);
+
+    let iconName;
+    if (routeName === 'Discover') {
+        iconName = focused ? 'compass' : 'compass-outline';
+    } else if (routeName === 'Download') {
+        iconName = focused ? 'download' : 'download-outline';
+    } else if (routeName === 'Library') {
+        iconName = focused ? 'film' : 'film-outline';
+    } else if (routeName === 'Addons') {
+        iconName = focused ? 'extension-puzzle' : 'extension-puzzle-outline';
+    } else if (routeName === 'Settings') {
+        iconName = focused ? 'settings-sharp' : 'settings-outline';
+    }
+
+    const spin = rotateAnim.interpolate({
+        inputRange: [-1, 0, 1],
+        outputRange: ['-14deg', '0deg', '14deg'],
+    });
+
+    return (
+        <View style={navStyles.tabItemContainer}>
+            <Animated.View
+                style={[
+                    navStyles.iconPill,
+                    focused && [
+                        navStyles.iconPillActive,
+                        {
+                            backgroundColor: withAlpha(color, 0.14),
+                            borderColor: withAlpha(color, 0.28),
+                        },
+                    ],
+                    {
+                        transform: [
+                            { scale: scaleAnim },
+                            ...(routeName === 'Addons' ? [{ rotate: spin }] : []),
+                        ],
+                    },
+                ]}
+            >
+                <Ionicons
+                    name={iconName}
+                    size={focused ? 21 : 20}
+                    color={color}
+                />
+            </Animated.View>
+        </View>
+    );
+});
+
 const MainTabs = React.memo(function MainTabs() {
     const [activeCount, setActiveCount] = useState(0);
     const { theme, isDark } = useTheme();
@@ -83,44 +179,10 @@ const MainTabs = React.memo(function MainTabs() {
             sceneContainerStyle={{ backgroundColor: theme.colors.background }}
             screenOptions={({ route }) => ({
                 animation: 'none',
-                tabBarIcon: ({ focused, color }) => {
-                    let iconName;
-
-                    if (route.name === 'Discover') {
-                        iconName = focused ? 'compass' : 'compass-outline';
-                    } else if (route.name === 'Download') {
-                        iconName = focused ? 'download' : 'download-outline';
-                    } else if (route.name === 'Library') {
-                        iconName = focused ? 'film' : 'film-outline';
-                    } else if (route.name === 'Addons') {
-                        iconName = focused ? 'extension-puzzle' : 'extension-puzzle-outline';
-                    } else if (route.name === 'Settings') {
-                        iconName = focused ? 'settings-sharp' : 'settings-outline';
-                    }
-
-                    return (
-                        <View style={navStyles.tabItemContainer}>
-                            <View
-                                style={[
-                                    navStyles.iconPill,
-                                    focused && [
-                                        navStyles.iconPillActive,
-                                        {
-                                            backgroundColor: withAlpha(color, 0.12),
-                                            borderColor: withAlpha(color, 0.22),
-                                        },
-                                    ],
-                                ]}
-                            >
-                                <Ionicons
-                                    name={iconName}
-                                    size={focused ? 21 : 20}
-                                    color={color}
-                                />
-                            </View>
-                        </View>
-                    );
-                },
+                tabBarButton: (props) => <TabBarCustomButton {...props} />,
+                tabBarIcon: ({ focused, color }) => (
+                    <AnimatedTabIcon routeName={route.name} focused={focused} color={color} />
+                ),
                 tabBarActiveTintColor: theme.colors.primary,
                 tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.45)',
                 tabBarBackground: () => (

@@ -43,6 +43,45 @@ describe('Player Classic 10s Forward & Rewind Effect (Vega-Parity) Tests', () =>
             expect(amt3).toBe(30);
         });
 
+        it('supports generous 1000ms animation visibility window without reverting to 10s mid-animation', () => {
+            const WINDOW_1000MS = 1000;
+            let doubleTapAmount = SEEK_STEP_S;
+            let lastTap = { side: null, time: 0, isDoubleTap: false };
+
+            const handleTap = (side, now) => {
+                const isChainedDoubleTap = lastTap.side === side && lastTap.isDoubleTap && (now - lastTap.time) < WINDOW_1000MS;
+                const isInitialDoubleTap = lastTap.side === side && !lastTap.isDoubleTap && (now - lastTap.time) < DOUBLE_TAP_DELAY_MS;
+
+                if (isInitialDoubleTap) {
+                    doubleTapAmount = SEEK_STEP_S;
+                    lastTap = { side, time: now, isDoubleTap: true };
+                } else if (isChainedDoubleTap) {
+                    doubleTapAmount += SEEK_STEP_S;
+                    lastTap = { side, time: now, isDoubleTap: true };
+                } else {
+                    lastTap = { side, time: now, isDoubleTap: false };
+                }
+                return doubleTapAmount;
+            };
+
+            // Double tap right side:
+            handleTap('right', 1000); // 1st tap
+            const amt1 = handleTap('right', 1180); // 2nd tap (+180ms)
+            expect(amt1).toBe(10);
+
+            // User sees +10s animation and taps again at +550ms (while animation is showing!)
+            const amt2 = handleTap('right', 1730);
+            expect(amt2).toBe(20); // Successfully chains to 20s instead of resetting to 10s
+
+            // User taps again at +600ms (still within active window)
+            const amt3 = handleTap('right', 2330);
+            expect(amt3).toBe(30); // Successfully chains to 30s
+
+            // User taps again at +450ms
+            const amt4 = handleTap('right', 2780);
+            expect(amt4).toBe(40); // Successfully chains to 40s
+        });
+
         it('resets chained double-tap accumulation if opposite side is tapped or window expires', () => {
             let doubleTapAmount = SEEK_STEP_S;
             let lastTap = { side: 'left', time: 1000, isDoubleTap: true };

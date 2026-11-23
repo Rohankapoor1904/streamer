@@ -920,8 +920,8 @@ export class ExtensionManager {
     } else {
       this.disabledProviders.add(providerValue);
     }
-    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders)));
     this._notifyProvidersUpdated();
+    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders))).catch(() => {});
   }
 
   isProviderDisabled(providerValue) {
@@ -936,8 +936,8 @@ export class ExtensionManager {
 
   async disableAllProviders() {
     this.installedProviders.forEach(p => this.disabledProviders.add(p.value));
-    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders)));
     this._notifyProvidersUpdated();
+    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders))).catch(() => {});
   }
 
   parseTitleDetails(title, targetQuality = null) {

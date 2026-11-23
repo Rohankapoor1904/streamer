@@ -14,18 +14,64 @@ import {
   Platform,
   Switch,
   StatusBar,
+  Animated,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useDownloadApp } from '../context/DownloadContext';
 import AmbientGlow from '../components/AmbientGlow';
+import SmoothToggle from '../components/SmoothToggle';
 import { useTheme } from '../context/ThemeContext';
 import { fetchAddonManifest, RECOMMENDED_ADDONS } from '../utils/addons';
 import { lightTheme, darkTheme } from '../styles/theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { extensionManager } from '../utils/ExtensionManager';
 import EmptyState from '../components/EmptyState';
+
+const AnimatedIconContainer = memo(({ children, style, onPress }) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  const rotate = useRef(new Animated.Value(0)).current;
+
+  const handlePressIn = () => {
+    Animated.spring(scale, { toValue: 0.88, tension: 240, friction: 8, useNativeDriver: true }).start();
+  };
+
+  const handlePressOut = () => {
+    Animated.sequence([
+      Animated.spring(scale, { toValue: 1.12, tension: 160, friction: 4, useNativeDriver: true }),
+      Animated.spring(scale, { toValue: 1, tension: 140, friction: 6, useNativeDriver: true }),
+    ]).start();
+  };
+
+  const handleTap = () => {
+    rotate.setValue(0);
+    Animated.sequence([
+      Animated.timing(rotate, { toValue: 1, duration: 90, useNativeDriver: true }),
+      Animated.timing(rotate, { toValue: -1, duration: 90, useNativeDriver: true }),
+      Animated.spring(rotate, { toValue: 0, friction: 4, tension: 120, useNativeDriver: true }),
+    ]).start();
+    onPress?.();
+  };
+
+  const spin = rotate.interpolate({
+    inputRange: [-1, 0, 1],
+    outputRange: ['-12deg', '0deg', '12deg'],
+  });
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.9}
+      onPress={handleTap}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+    >
+      <Animated.View style={[style, { transform: [{ scale }, { rotate: spin }] }]}>
+        {children}
+      </Animated.View>
+    </TouchableOpacity>
+  );
+});
 
 const AddonLogo = memo(({ uri, isCommunity, theme }) => {
   const [imgError, setImgError] = useState(false);
@@ -60,6 +106,7 @@ export default function AddonsScreen() {
     addons,
     addAddon,
     removeAddon,
+    toggleAddon,
     refreshAddons,
     providers,
     installProvider,
@@ -600,9 +647,9 @@ export default function AddonsScreen() {
                       ]}
                     >
                       <View style={styles.addonHeader}>
-                        <View style={[styles.iconContainer, { backgroundColor: 'rgba(168, 85, 247, 0.14)', borderColor: 'rgba(168, 85, 247, 0.3)' }]}>
+                        <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: 'rgba(168, 85, 247, 0.14)', borderColor: 'rgba(168, 85, 247, 0.3)' }]}>
                           <Ionicons name="cloud-download-outline" size={22} color="#A855F7" />
-                        </View>
+                        </AnimatedIconContainer>
                         <View style={styles.addonTitleBlock}>
                           <View style={styles.addonTitleRow}>
                             <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
@@ -619,12 +666,10 @@ export default function AddonsScreen() {
                             v{prov.version || '1.0'}
                           </Text>
                           {isInstalled && (
-                            <Switch
+                            <SmoothToggle
                               value={isEnabled}
-                              onValueChange={() => toggleProvider(prov.value)}
-                              trackColor={{ false: theme.colors.chipNeutral, true: theme.colors.primary }}
-                              thumbColor="#fff"
-                              style={styles.switchControl}
+                              onValueChange={(val) => toggleProvider(prov.value, val)}
+                              activeColor={theme.colors.primary}
                             />
                           )}
                         </View>
@@ -730,9 +775,9 @@ export default function AddonsScreen() {
                     ]}
                   >
                     <View style={styles.addonHeader}>
-                      <View style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
+                      <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
                         <AddonLogo uri={c.logo} isCommunity={true} theme={theme} />
-                      </View>
+                      </AnimatedIconContainer>
                       <View style={styles.addonTitleBlock}>
                         <View style={styles.addonTitleRow}>
                           <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
@@ -848,9 +893,9 @@ export default function AddonsScreen() {
                     ]}
                   >
                     <View style={styles.addonHeader}>
-                      <View style={[styles.iconContainer, { backgroundColor: 'rgba(168, 85, 247, 0.14)', borderColor: 'rgba(168, 85, 247, 0.3)' }]}>
+                      <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: 'rgba(168, 85, 247, 0.14)', borderColor: 'rgba(168, 85, 247, 0.3)' }]}>
                         <Ionicons name="cloud-download-outline" size={22} color="#A855F7" />
-                      </View>
+                      </AnimatedIconContainer>
                       <View style={styles.addonTitleBlock}>
                         <View style={styles.addonTitleRow}>
                           <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
@@ -866,12 +911,10 @@ export default function AddonsScreen() {
                         <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>
                           v{prov.version || '1.0'}
                         </Text>
-                        <Switch
+                        <SmoothToggle
                           value={isEnabled}
-                          onValueChange={() => toggleProvider(prov.value)}
-                          trackColor={{ false: theme.colors.chipNeutral, true: theme.colors.primary }}
-                          thumbColor="#fff"
-                          style={styles.switchControl}
+                          onValueChange={(val) => toggleProvider(prov.value, val)}
+                          activeColor={theme.colors.primary}
                         />
                       </View>
                     </View>
@@ -911,9 +954,9 @@ export default function AddonsScreen() {
                     ]}
                   >
                     <View style={styles.addonHeader}>
-                      <View style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
+                      <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
                         <AddonLogo uri={addon.logo} isCommunity={false} theme={theme} />
-                      </View>
+                      </AnimatedIconContainer>
                       <View style={styles.addonTitleBlock}>
                         <View style={styles.addonTitleRow}>
                           <Text style={[styles.addonName, { color: theme.colors.text }]} numberOfLines={1}>
@@ -948,9 +991,16 @@ export default function AddonsScreen() {
                         </View>
                         <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>Movies, Series Streams</Text>
                       </View>
-                      <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>
-                        v{addon.version || '1.0.0'}
-                      </Text>
+                      <View style={styles.rightHeaderControls}>
+                        <Text style={[styles.addonVersion, { color: theme.colors.textSecondary }]}>
+                          v{addon.version || '1.0.0'}
+                        </Text>
+                        <SmoothToggle
+                          value={addon.enabled !== false}
+                          onValueChange={(val) => toggleAddon?.(addon.id || addon.url, val)}
+                          activeColor={theme.colors.primary}
+                        />
+                      </View>
                     </View>
 
                     <Text style={[styles.addonDescription, { color: theme.colors.textSecondary }]}>
@@ -1009,9 +1059,9 @@ export default function AddonsScreen() {
             ]}
           >
             <View style={styles.repoHeaderRow}>
-              <View style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+              <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
                 <Ionicons name="star-outline" size={20} color={theme.colors.primary} />
-              </View>
+              </AnimatedIconContainer>
               <View style={styles.addonTitleBlock}>
                 <Text style={[styles.addonName, { color: theme.colors.text }]}>Recommended Addons</Text>
                 <Text style={[styles.addonTypes, { color: theme.colors.textSecondary }]}>

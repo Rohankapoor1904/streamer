@@ -563,7 +563,8 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
 
     if (signal?.aborted) return [];
 
-    const promises = addonList.map(async (addon, index) => {
+    const activeAddonList = (addonList || []).filter(a => a?.enabled !== false);
+    const promises = activeAddonList.map(async (addon, index) => {
         // Per-addon timeout — must cover the worst-case fetch ladder inside
         // fetchStreamsFromAddon (15s attempt + 1s backoff + 15s retry ≈ 32s),
         // otherwise a healthy addon is discarded while its request is still

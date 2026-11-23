@@ -732,7 +732,7 @@ const StreamListScreen = ({ route, navigation }) => {
     const isSingleTargetFlow = hasTargetProv || hasTargetAddn;
 
     const inbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
-    const effectiveAddons = Array.isArray(addons) ? [...addons] : [];
+    const effectiveAddons = (Array.isArray(addons) ? [...addons] : []).filter(a => a?.enabled !== false);
     (Array.isArray(inbuilt) ? inbuilt : []).forEach((ib) => {
       if (!effectiveAddons.some(a => (a.id && ib.id && a.id === ib.id) || (a.url && ib.url && a.url === ib.url))) {
         effectiveAddons.push(ib);

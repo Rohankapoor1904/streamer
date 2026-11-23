@@ -100,7 +100,7 @@ try {
 const CONTROL_HIDE_MS = 3500;
 const SEEK_STEP_S = 10;
 const DOUBLE_TAP_DELAY_MS = 300;
-const DOUBLE_TAP_WINDOW_MS = 450;
+const DOUBLE_TAP_WINDOW_MS = 1000;
 const INDICATOR_HIDE_MS = 1100;
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Progress event throttling: on TV the JS thread is slower so we throttle React state
@@ -1305,12 +1305,16 @@ export default function PlayerScreen() {
         isSleepTimerExpiredRef.current = false;
 
         const sleepCheckInterval = setInterval(() => {
+            // Never pause an actively playing movie! An active movie keeps device awake.
+            if (isPlaying) {
+                lastUserInteractionTimeRef.current = Date.now();
+                return;
+            }
             const idleMs = Date.now() - lastUserInteractionTimeRef.current;
             if (!isSleepTimerExpiredRef.current && idleMs >= INACTIVITY_SLEEP_TIMEOUT_MS) {
-                console.log('[PlayerScreen] 30m inactivity sleep timer fired, allowing device screen to turn off');
+                console.log('[PlayerScreen] 30m paused inactivity sleep timer fired, allowing device screen to turn off');
                 isSleepTimerExpiredRef.current = true;
                 deactivateKeepAwake('streamer-player').catch(() => {});
-                setIsPlaying(false);
             }
         }, 30000);
 
@@ -1318,7 +1322,7 @@ export default function PlayerScreen() {
             clearInterval(sleepCheckInterval);
             deactivateKeepAwake('streamer-player').catch(() => {});
         };
-    }, []);
+    }, [isPlaying]);
 
     const [titleLayoutWidth, setTitleLayoutWidth] = useState(0);
     const [loadProgress, setLoadProgress] = useState(0);
@@ -1720,6 +1724,9 @@ export default function PlayerScreen() {
     const inactivityTimerRef = useRef(null);
     const resumeStallWatchdogRef = useRef(null);
     const resumeWatchdogStartTimeRef = useRef(0);
+    const lastProgressRealTimeMsRef = useRef(Date.now());
+    const lastProgressPositionRef = useRef(0);
+    const isStallBufferingRef = useRef(false);
     const controlHideTimerRef = useRef(null);
     // When true, onVlcProgress ignores stale VLC positions until VLC catches up
     // to seekTargetRef â€” prevents the "seek then snap back" visual glitch.
@@ -2259,7 +2266,8 @@ export default function PlayerScreen() {
         })();
 
         const appSub = AppState.addEventListener('change', (nextState) => {
-            if (appStateRef.current === 'active' && nextState !== 'active') {
+            const isGoingToBackground = nextState === 'background' || (Platform.OS === 'ios' && nextState === 'inactive');
+            if (appStateRef.current === 'active' && isGoingToBackground) {
                 wasPlayingBeforeBackgroundRef.current = isPlaying;
                 setIsPlaying(false);
 
@@ -2912,6 +2920,8 @@ export default function PlayerScreen() {
     const onVlcPlaying = useCallback(() => {
         isFirstFrameRenderedRef.current = true;
         cancelErrorDebounce();
+        isStallBufferingRef.current = false;
+        lastProgressRealTimeMsRef.current = Date.now();
         setIsBuffering(false);
         if (hasLandedAtResumeTarget()) {
             dismissInitialOverlay();
@@ -3048,6 +3058,15 @@ export default function PlayerScreen() {
         const ct = ctMs / 1000;
         const dur = durMs / 1000;
 
+        if (Math.abs(ct - lastProgressPositionRef.current) > 0.05) {
+            lastProgressPositionRef.current = ct;
+            lastProgressRealTimeMsRef.current = Date.now();
+            if (isStallBufferingRef.current) {
+                isStallBufferingRef.current = false;
+                setIsBuffering(false);
+            }
+        }
+
         // Immediate liveness mark: As soon as VLC emits progress (ct > 0 or ticks >= 2),
         // mark hasReceivedProgressRef = true immediately so error handlers know playback is active!
         if (ct > 0 || progressTicksRef.current >= 2) {
@@ -3105,6 +3124,7 @@ export default function PlayerScreen() {
         } else if (ct > lastProgressTimeRef.current + 0.05) {
             // Some VLC builds occasionally miss onBuffer(false). If time is
             // advancing, playback is active, so clear stale buffering UI.
+            isStallBufferingRef.current = false;
             setIsBuffering(false);
             if (resumeStallWatchdogRef.current) {
                 clearTimeout(resumeStallWatchdogRef.current);
@@ -3322,6 +3342,7 @@ export default function PlayerScreen() {
                 effectiveAddons.push(ib);
             }
         });
+        effectiveAddons = effectiveAddons.filter(a => a?.enabled !== false);
 
         if (!provider && !addonId && !addonName && (!effectiveAddons || effectiveAddons.length === 0)) {
             return false;
@@ -3462,6 +3483,7 @@ export default function PlayerScreen() {
 
         if (hasStartedPlayback) {
             console.log('[PlayerScreen] onVlcError: Mid-play error detected, scheduling watchdog debounce');
+            setIsBuffering(true);
             startErrorDebounce();
             return;
         }
@@ -3666,6 +3688,51 @@ export default function PlayerScreen() {
         }, 2800);
     }, [handleResumeStall]);
 
+    // Active playback stall watchdog: monitors playback liveness during active playback.
+    // If VLC halts without firing onBuffering or onError, this immediately displays
+    // the buffering spinner and triggers automatic playback recovery.
+    useEffect(() => {
+        if (!isPlaying || isExiting) return;
+
+        lastProgressRealTimeMsRef.current = Date.now();
+
+        const stallInterval = setInterval(() => {
+            if (
+                !isMountedRef.current ||
+                !overlayDismissedRef.current ||
+                isSeekingRef.current ||
+                isDraggingTimelineRef.current ||
+                isResolvingNextEpRef.current ||
+                trimActiveRef.current ||
+                !isPlaying
+            ) {
+                lastProgressRealTimeMsRef.current = Date.now();
+                return;
+            }
+
+            const stalledDurationMs = Date.now() - lastProgressRealTimeMsRef.current;
+
+            // Stall threshold: if currentTime has not advanced in >= 2500ms
+            if (stalledDurationMs >= 2500) {
+                // 1. Immediately show loading spinner so user knows stream is buffering
+                if (!isStallBufferingRef.current) {
+                    isStallBufferingRef.current = true;
+                    setIsBuffering(true);
+                }
+
+                // 2. After 4.5s of stall: trigger playback recovery (soft seek nudge -> remount)
+                if (stalledDurationMs >= 4500 && !resumeStallWatchdogRef.current) {
+                    resumeWatchdogStartTimeRef.current = Date.now();
+                    handleResumeStall(false);
+                }
+            }
+        }, 1000);
+
+        return () => {
+            clearInterval(stallInterval);
+        };
+    }, [isPlaying, isExiting, handleResumeStall]);
+
     const togglePlayPause = useCallback(() => {
         autoNextCancelRef.current?.();
         if (Platform.OS === 'android') {
@@ -3837,12 +3904,14 @@ export default function PlayerScreen() {
                 if (finished) {
                     setSeekBurst(null);
                     seekBurstCountRef.current = { direction: null, seconds: 0 };
+                    seekBurstTimerRef.current = null;
                 }
             });
-        }, 750);
+        }, 950);
 
         seekBy(-SEEK_STEP_S);
-    }, [rewindBtnScale, rewindBtnRotate, seekBurstAnim, seekBy]);
+        setLastInteraction(Date.now());
+    }, [rewindBtnScale, rewindBtnRotate, seekBurstAnim, seekBy, setLastInteraction]);
 
     const triggerForwardBtnPress = useCallback(() => {
         if (Platform.OS === 'android') {
@@ -3914,12 +3983,14 @@ export default function PlayerScreen() {
                 if (finished) {
                     setSeekBurst(null);
                     seekBurstCountRef.current = { direction: null, seconds: 0 };
+                    seekBurstTimerRef.current = null;
                 }
             });
-        }, 750);
+        }, 950);
 
         seekBy(SEEK_STEP_S);
-    }, [forwardBtnScale, forwardBtnRotate, seekBurstAnim, seekBy]);
+        setLastInteraction(Date.now());
+    }, [forwardBtnScale, forwardBtnRotate, seekBurstAnim, seekBy, setLastInteraction]);
 
     // Android TV remote control event handler. Declared here (after seekBy and
     // togglePlayPause) because its dependency array is evaluated during render.
@@ -4046,7 +4117,7 @@ export default function PlayerScreen() {
     const handleVideoTap = useCallback((side) => {
         const now = Date.now();
         const last = lastTapRef.current;
-        const isChainedDoubleTap = last.side === side && last.isDoubleTap && (now - last.time) < DOUBLE_TAP_WINDOW_MS;
+        const isChainedDoubleTap = last.side === side && (last.isDoubleTap || doubleTapFadeTimerRef.current !== null) && (now - last.time) < DOUBLE_TAP_WINDOW_MS;
         const isInitialDoubleTap = last.side === side && !last.isDoubleTap && (now - last.time) < DOUBLE_TAP_DELAY_MS;
 
         if (isInitialDoubleTap || isChainedDoubleTap) {
@@ -4099,29 +4170,46 @@ export default function PlayerScreen() {
             anim.stopAnimation();
             Animated.timing(anim, {
                 toValue: 1,
-                duration: 120,
-                easing: Easing.out(Easing.ease),
+                duration: 90,
+                easing: Easing.out(Easing.quad),
                 useNativeDriver: true,
             }).start();
 
-            if (doubleTapFadeTimerRef.current) clearTimeout(doubleTapFadeTimerRef.current);
+            if (doubleTapFadeTimerRef.current) {
+                clearTimeout(doubleTapFadeTimerRef.current);
+                doubleTapFadeTimerRef.current = null;
+            }
             doubleTapFadeTimerRef.current = setTimeout(() => {
                 Animated.timing(anim, {
                     toValue: 0,
-                    duration: 280,
+                    duration: 250,
                     easing: Easing.inOut(Easing.ease),
                     useNativeDriver: true,
                 }).start(({ finished }) => {
                     if (finished) {
                         doubleTapAmountRef.current = SEEK_STEP_S;
                         setDoubleTapAmount(SEEK_STEP_S);
+                        lastTapRef.current = { side: null, time: 0, isDoubleTap: false };
+                        doubleTapFadeTimerRef.current = null;
                     }
                 });
-            }, 600);
+            }, 750);
 
             // Retain double-tap state so subsequent taps (triple/quadruple tap) continue seeking without toggling controls
             lastTapRef.current = { side, time: now, isDoubleTap: true };
         } else {
+            // If user taps the opposite side while seek animation was active, clear previous side immediately
+            if (last.side && last.side !== side) {
+                doubleTapLeftAnim.setValue(0);
+                doubleTapRightAnim.setValue(0);
+                if (doubleTapFadeTimerRef.current) {
+                    clearTimeout(doubleTapFadeTimerRef.current);
+                    doubleTapFadeTimerRef.current = null;
+                }
+                doubleTapAmountRef.current = SEEK_STEP_S;
+                setDoubleTapAmount(SEEK_STEP_S);
+            }
+
             lastTapRef.current = { side, time: now, isDoubleTap: false };
 
             // Cancel any previously pending single-tap timer before starting a new one.
@@ -5334,12 +5422,18 @@ export default function PlayerScreen() {
         const isLegitimateEnd = dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90);
 
         if (!isLegitimateEnd) {
-            console.warn(`[PlayerScreen] onVlcEnd ignored: Stream stopped prematurely at ${ct}s of ${dur}s. Treating as stall/disconnect.`);
+            console.warn(`[PlayerScreen] onVlcEnd ignored: Stream stopped prematurely at ${ct}s of ${dur}s. Auto-recovering stream...`);
             if (routeId && ct > 2) {
                 saveCurrentProgress(ct, dur);
             }
-            if (hasReceivedProgressRef.current || progressTicksRef.current >= 4) {
-                startErrorDebounce();
+            // Immediately show buffering spinner so screen never freezes blankly
+            setIsBuffering(true);
+            // Seamless auto-reconnect at exact current position
+            savedPositionRef.current = ct > 0 ? ct : (savedPositionRef.current || 0);
+            initialSeekDoneRef.current = false;
+            setRetryKey((k) => k + 1);
+            if (isLocalGatewayStreamUrl(safeUrl)) {
+                resumeGatewaySession(safeUrl).catch(() => {});
             }
             return;
         }
@@ -5824,7 +5918,20 @@ export default function PlayerScreen() {
                                         <Animated.View
                                             style={[
                                                 styles.classicSeekBurstBadge,
-                                                { opacity: seekBurstAnim, transform: [{ scale: seekBurstAnim }] }
+                                                {
+                                                    opacity: seekBurstAnim.interpolate({
+                                                        inputRange: [0, 1],
+                                                        outputRange: [0, 1],
+                                                        extrapolate: 'clamp',
+                                                    }),
+                                                    transform: [{
+                                                        scale: seekBurstAnim.interpolate({
+                                                            inputRange: [0, 1, 1.18],
+                                                            outputRange: [0.75, 1, 1.18],
+                                                            extrapolate: 'clamp',
+                                                        }),
+                                                    }],
+                                                }
                                             ]}
                                             pointerEvents="none"
                                         >
@@ -5883,7 +5990,20 @@ export default function PlayerScreen() {
                                         <Animated.View
                                             style={[
                                                 styles.classicSeekBurstBadge,
-                                                { opacity: seekBurstAnim, transform: [{ scale: seekBurstAnim }] }
+                                                {
+                                                    opacity: seekBurstAnim.interpolate({
+                                                        inputRange: [0, 1],
+                                                        outputRange: [0, 1],
+                                                        extrapolate: 'clamp',
+                                                    }),
+                                                    transform: [{
+                                                        scale: seekBurstAnim.interpolate({
+                                                            inputRange: [0, 1, 1.18],
+                                                            outputRange: [0.75, 1, 1.18],
+                                                            extrapolate: 'clamp',
+                                                        }),
+                                                    }],
+                                                }
                                             ]}
                                             pointerEvents="none"
                                         >

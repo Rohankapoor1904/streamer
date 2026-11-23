@@ -2069,8 +2069,23 @@ export const DownloadProvider = ({ children }) => {
   };
 
   const toggleProvider = async (providerValue, isEnabled) => {
-    await extensionManager.toggleProvider(providerValue, isEnabled);
+    const promise = extensionManager.toggleProvider(providerValue, isEnabled);
     setProviders([...extensionManager.installedProviders]);
+    await promise;
+  };
+
+  const toggleAddon = async (addonIdentifier, isEnabled) => {
+    setAddons((prevAddons) => {
+      const nextAddons = prevAddons.map(a => {
+        const idMatches = (a.id && a.id === addonIdentifier) || (a.url && a.url === addonIdentifier);
+        if (!idMatches) return a;
+        const currentEnabled = a.enabled !== false;
+        const targetEnabled = isEnabled !== undefined ? Boolean(isEnabled) : !currentEnabled;
+        return { ...a, enabled: targetEnabled };
+      });
+      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(nextAddons.filter(a => !isInbuiltAddon(a)))).catch(() => {});
+      return nextAddons;
+    });
   };
 
   const enableAllProviders = async () => {
@@ -2156,6 +2171,7 @@ export const DownloadProvider = ({ children }) => {
     updateSettings,
     addAddon,
     removeAddon,
+    toggleAddon,
     refreshAddons,
     toggleLikeItem,
     installProvider,

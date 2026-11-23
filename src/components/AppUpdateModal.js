@@ -147,14 +147,26 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                                 updateInfo.changelog.split('\n').map((line, idx) => {
                                     const cleanLine = line.trim();
                                     if (!cleanLine) return null;
-                                    const isBullet = cleanLine.startsWith('-') || cleanLine.startsWith('•') || cleanLine.startsWith('*');
+                                    const isBullet = cleanLine.startsWith('- ') || cleanLine.startsWith('• ') || cleanLine.startsWith('•') || (cleanLine.startsWith('* ') && !cleanLine.startsWith('**'));
+                                    const textWithoutBullet = cleanLine.replace(/^([-•]\s*|\*(?!\*)\s*)/, '');
+                                    const displayText = isBullet ? textWithoutBullet : cleanLine;
+
                                     return (
                                         <View key={idx} style={styles.changelogLineWrap}>
                                             {isBullet ? (
                                                 <View style={[styles.bulletDot, { backgroundColor: accentColor }]} />
                                             ) : null}
                                             <Text style={styles.changelogLineText}>
-                                                {isBullet ? cleanLine.replace(/^[-•*]\s*/, '') : cleanLine}
+                                                {displayText.split(/(\*\*[^*]+\*\*)/g).map((part, pIdx) => {
+                                                    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
+                                                        return (
+                                                            <Text key={pIdx} style={styles.changelogBoldText}>
+                                                                {part.slice(2, -2)}
+                                                            </Text>
+                                                        );
+                                                    }
+                                                    return part;
+                                                })}
                                             </Text>
                                         </View>
                                     );
@@ -343,6 +355,10 @@ const styles = StyleSheet.create({
         lineHeight: 20,
         color: 'rgba(255,255,255,0.88)',
         flexWrap: 'wrap',
+    },
+    changelogBoldText: {
+        fontWeight: '700',
+        color: '#FFFFFF',
     },
     progressContainer: {
         marginBottom: 16,
