@@ -1211,12 +1211,69 @@ export default function PlayerScreen() {
         return list
             .filter(v => v && (v.season !== undefined ? v.season >= 0 : true))
             .sort((a, b) => {
-                const sa = a.season ?? 1, sb = b.season ?? 1;
+                const sa = a.season !== undefined && a.season !== null ? Number(a.season) : 1;
+                const sb = b.season !== undefined && b.season !== null ? Number(b.season) : 1;
                 if (sa !== sb) return sa - sb;
                 const ea = a.episodeNumber ?? a.episode ?? 1, eb = b.episodeNumber ?? b.episode ?? 1;
-                return ea - eb;
+                return Number(ea) - Number(eb);
             });
     }, [episodesList]);
+
+    const availableSeasons = useMemo(() => {
+        if (!Array.isArray(sortedEpisodes) || sortedEpisodes.length === 0) return [];
+        const seasons = [...new Set(sortedEpisodes.map(ep => Number(ep.season ?? 1)))]
+            .filter(s => !isNaN(s) && s >= 0)
+            .sort((a, b) => a - b);
+        return seasons;
+    }, [sortedEpisodes]);
+
+    const [selectedDrawerSeason, setSelectedDrawerSeason] = useState(() => (season !== undefined ? Number(season) : 1));
+    const seasonScrollRef = useRef(null);
+    const episodeScrollRef = useRef(null);
+
+    // Keep drawer season in sync with currently playing season or first available season
+    useEffect(() => {
+        if (episodesModalOpen) {
+            const s = currentSeason !== undefined ? Number(currentSeason) : 1;
+            if (availableSeasons.includes(s)) {
+                setSelectedDrawerSeason(s);
+            } else if (availableSeasons.length > 0) {
+                setSelectedDrawerSeason(availableSeasons[0]);
+            }
+        }
+    }, [episodesModalOpen, currentSeason, availableSeasons]);
+
+    // Auto-scroll the season pill into view when drawer opens
+    useEffect(() => {
+        if (episodesModalOpen && availableSeasons.length > 3 && seasonScrollRef.current) {
+            const seasonIdx = availableSeasons.findIndex(s => Number(s) === Number(selectedDrawerSeason));
+            if (seasonIdx > 0) {
+                const approxX = Math.max(0, (seasonIdx - 1) * 95);
+                setTimeout(() => {
+                    try {
+                        seasonScrollRef.current?.scrollTo({ x: approxX, animated: true });
+                    } catch (_) {}
+                }, 100);
+            }
+        }
+    }, [episodesModalOpen, selectedDrawerSeason, availableSeasons]);
+
+    const handleSelectDrawerSeason = useCallback((s) => {
+        setSelectedDrawerSeason(s);
+        if (episodeScrollRef.current) {
+            try {
+                episodeScrollRef.current.scrollTo({ y: 0, animated: false });
+            } catch (_) {}
+        }
+    }, []);
+
+    const drawerEpisodes = useMemo(() => {
+        if (!sortedEpisodes.length) return [];
+        if (availableSeasons.length <= 1 && !isSeries) return sortedEpisodes;
+        const targetSeason = Number(selectedDrawerSeason);
+        const filtered = sortedEpisodes.filter(ep => Number(ep.season ?? 1) === targetSeason);
+        return filtered.length > 0 ? filtered : sortedEpisodes;
+    }, [sortedEpisodes, availableSeasons, isSeries, selectedDrawerSeason]);
 
     const hasEpisodes = isSeries || sortedEpisodes.length > 1;
     // Read synchronously inside the PanResponder callbacks below; kept in a ref
@@ -1365,6 +1422,11 @@ export default function PlayerScreen() {
         if (savedDurationRef.current > 0) return savedDurationRef.current;
         return 0;
     }, [duration, route.params, currentEpIndex, sortedEpisodes]);
+
+    const getEffectiveDurationRef = useRef(getEffectiveDuration);
+    useEffect(() => {
+        getEffectiveDurationRef.current = getEffectiveDuration;
+    }, [getEffectiveDuration]);
 
     // Seed duration from metadata / runtime for download-only or progressive streams
     // so seeking, remaining time, and scrubber display are available immediately.
@@ -1733,6 +1795,8 @@ export default function PlayerScreen() {
     const isSeekingRef = useRef(false);
     const seekTargetRef = useRef(0);
     const seekTimeoutRef = useRef(null);
+    const pendingSeekTimerRef = useRef(null);
+    const pendingSeekTargetRef = useRef(null);
     // Stores the measured pixel width of the progress bar so the timeline
     // PanResponder callbacks always read a fresh value (avoids stale closure).
     const progressWidthRef = useRef(0);
@@ -1790,6 +1854,11 @@ export default function PlayerScreen() {
         overlayDismissedRef.current = false;
         isResolvingNextEpRef.current = false;
         setIsResolvingNextEp(false);
+        if (pendingSeekTimerRef.current) {
+            clearTimeout(pendingSeekTimerRef.current);
+            pendingSeekTimerRef.current = null;
+        }
+        pendingSeekTargetRef.current = null;
         if (overlayFallbackTimerRef.current) {
             clearTimeout(overlayFallbackTimerRef.current);
             overlayFallbackTimerRef.current = null;
@@ -2107,7 +2176,11 @@ export default function PlayerScreen() {
                             initialSeekDoneRef.current = true;
                             const effectiveDur = vlcDurationRef.current;
                             const ratio = clamp(pos / effectiveDur, 0, 1);
+                            if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+                                try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
+                            }
                             setVlcSeek(ratio);
+                            setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
                             setCurrentTime(pos);
                             seekPositionRef.current = pos;
                             console.log(`[PlayerScreen] loadProgress: Immediate seek to saved progress ${pos}s (${Math.round(ratio * 100)}%)`);
@@ -2354,6 +2427,11 @@ export default function PlayerScreen() {
             if (controlHideTimerRef.current) clearTimeout(controlHideTimerRef.current);
             // FIX[6]: seekTimeoutRef was also never cleaned up
             if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+            if (pendingSeekTimerRef.current) {
+                clearTimeout(pendingSeekTimerRef.current);
+                pendingSeekTimerRef.current = null;
+            }
+            pendingSeekTargetRef.current = null;
             // Clean up the overlay fallback dismiss timer
             if (overlayFallbackTimerRef.current) { clearTimeout(overlayFallbackTimerRef.current); overlayFallbackTimerRef.current = null; }
             // Clean up the intro dismissal timers (grace + fade safety net)
@@ -2992,7 +3070,12 @@ export default function PlayerScreen() {
         if (!initialSeekDoneRef.current && targetPos > 2 && effectiveDur > 0) {
             if (effectiveDur <= 0 || targetPos < effectiveDur - 15) {
                 initialSeekDoneRef.current = true;
-                setVlcSeek(clamp(targetPos / effectiveDur, 0, 1));
+                const ratio = clamp(targetPos / effectiveDur, 0, 1);
+                if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+                    try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
+                }
+                setVlcSeek(ratio);
+                setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcLoad: Seeked to saved progress ${targetPos}s`);
@@ -3061,7 +3144,7 @@ export default function PlayerScreen() {
         if (Math.abs(ct - lastProgressPositionRef.current) > 0.05) {
             lastProgressPositionRef.current = ct;
             lastProgressRealTimeMsRef.current = Date.now();
-            if (isStallBufferingRef.current) {
+            if (isStallBufferingRef.current && !isSeekingRef.current && pendingSeekTimerRef.current === null) {
                 isStallBufferingRef.current = false;
                 setIsBuffering(false);
             }
@@ -3087,7 +3170,11 @@ export default function PlayerScreen() {
             if (targetPos > 10 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 initialSeekDoneRef.current = true;
                 const ratio = clamp(targetPos / effectiveDur, 0, 1);
+                if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+                    try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
+                }
                 setVlcSeek(ratio);
+                setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
                 setCurrentTime(targetPos);
                 seekPositionRef.current = targetPos;
                 console.log(`[PlayerScreen] onVlcProgress: Seeked to saved progress ${targetPos}s`);
@@ -3096,10 +3183,12 @@ export default function PlayerScreen() {
             }
         }
 
-        if (isSeekingRef.current) {
-            // VLC is still catching up — once it arrives within 1.5 s of the
-            // target we accept updates again. Also clear on a safety timeout.
-            if (Math.abs(ct - seekTargetRef.current) <= 1.5) {
+        if (isSeekingRef.current || pendingSeekTimerRef.current !== null) {
+            // VLC is still catching up — once it arrives within 2.0 s of the
+            // target (or passes it) we accept updates again. Also clear on a safety timeout.
+            const target = seekTargetRef.current;
+            const diff = Math.abs(ct - target);
+            if (diff <= 2.0 || (target > 0 && ct >= target - 0.5)) {
                 isSeekingRef.current = false;
                 if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
             } else {
@@ -3646,7 +3735,11 @@ export default function PlayerScreen() {
             // Step 1: Soft seek nudge forces libVLC to open a fresh HTTP Range request socket without remounting surface
             seekSeqRef.current += 1;
             const ratio = clamp(pos / dur + (seekSeqRef.current * 1e-8), 0, 1);
+            if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+                try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
+            }
             setVlcSeek(ratio);
+            setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
 
             // Give the soft seek nudge 3 seconds; if still stalled, perform Step 2: clean remount
             if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
@@ -3701,6 +3794,7 @@ export default function PlayerScreen() {
                 !isMountedRef.current ||
                 !overlayDismissedRef.current ||
                 isSeekingRef.current ||
+                pendingSeekTimerRef.current !== null ||
                 isDraggingTimelineRef.current ||
                 isResolvingNextEpRef.current ||
                 trimActiveRef.current ||
@@ -3795,9 +3889,9 @@ export default function PlayerScreen() {
         Animated.timing(boostToastAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start();
     }, [isBoosting, boostToastAnim]);
 
-    const seekBy = useCallback((deltaSec, showControls = false) => {
-        const base = seekPositionRef.current;
-        const dur = getEffectiveDuration();
+    const seekBy = useCallback((deltaSec, showControls = false, debounceMs = 450) => {
+        const base = pendingSeekTargetRef.current !== null ? pendingSeekTargetRef.current : seekPositionRef.current;
+        const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
         // Critical guard for download-only / progressive streams:
         // react-native-vlc-media-player requires a relative position ratio (0.0 - 1.0).
         // If duration is unknown, calculating ratio yields 0, which would call vlc.seek(0)
@@ -3808,30 +3902,61 @@ export default function PlayerScreen() {
         }
 
         const target = clamp(base + deltaSec, 0, Math.max(0, dur - 0.25));
+        pendingSeekTargetRef.current = target;
         seekPositionRef.current = target;
-        isSeekingRef.current = true;
         seekTargetRef.current = target;
-        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-        seekTimeoutRef.current = setTimeout(() => {
-            isSeekingRef.current = false;
-        }, 400);
-        seekSeqRef.current += 1;
+        isSeekingRef.current = true;
 
-        // Directly dispatch native seek on the VLC view for instant reaction!
-        const ratio = clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
-        if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
-            try {
-                vlcPlayerRef.current.seek(ratio);
-            } catch (_) {}
-        }
-
-        // Keep interactive seeks imperative. Updating the React `seek` prop as
-        // well sends a second native seek and makes rapid taps feel delayed.
         setCurrentTime(target);
         if (showControls) {
             setIsControlsVisible(true);
         }
-    }, [getEffectiveDuration]);
+
+        if (pendingSeekTimerRef.current) {
+            clearTimeout(pendingSeekTimerRef.current);
+            pendingSeekTimerRef.current = null;
+        }
+
+        const executeSeekAction = (targetSec) => {
+            const currentDur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
+            if (currentDur <= 0) return;
+            const finalPos = clamp(targetSec, 0, Math.max(0, currentDur - 0.25));
+            seekPositionRef.current = finalPos;
+            isSeekingRef.current = true;
+            seekTargetRef.current = finalPos;
+
+            if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+            seekTimeoutRef.current = setTimeout(() => {
+                isSeekingRef.current = false;
+            }, 2500);
+
+            seekSeqRef.current += 1;
+            const ratio = clamp(finalPos / currentDur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
+            if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+                try {
+                    vlcPlayerRef.current.seek(ratio);
+                } catch (_) {}
+            }
+            setVlcSeek(ratio);
+            setTimeout(() => {
+                if (isMountedRef.current) {
+                    setVlcSeek(undefined);
+                }
+            }, 150);
+        };
+
+        if (debounceMs > 0) {
+            pendingSeekTimerRef.current = setTimeout(() => {
+                pendingSeekTimerRef.current = null;
+                const finalTarget = pendingSeekTargetRef.current !== null ? pendingSeekTargetRef.current : target;
+                pendingSeekTargetRef.current = null;
+                executeSeekAction(finalTarget);
+            }, debounceMs);
+        } else {
+            pendingSeekTargetRef.current = null;
+            executeSeekAction(target);
+        }
+    }, []);
 
     // Enhanced 10s seek button press triggers with tactile spring physics, dynamic burst accumulator, and haptics
     const triggerRewindBtnPress = useCallback(() => {
@@ -4065,19 +4190,25 @@ export default function PlayerScreen() {
     }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim]);
 
     const seekTo = useCallback((seconds) => {
-        const dur = getEffectiveDuration();
+        if (pendingSeekTimerRef.current) {
+            clearTimeout(pendingSeekTimerRef.current);
+            pendingSeekTimerRef.current = null;
+        }
+        pendingSeekTargetRef.current = null;
+
+        const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
         if (dur <= 0) return;
         const target = clamp(seconds, 0, Math.max(0, dur - 0.25));
         seekPositionRef.current = target;
         isSeekingRef.current = true;
         seekTargetRef.current = target;
+
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
         seekTimeoutRef.current = setTimeout(() => {
             isSeekingRef.current = false;
-        }, 400);
-        seekSeqRef.current += 1;
+        }, 2500);
 
-        // Directly dispatch native seek on the VLC view for instant reaction!
+        seekSeqRef.current += 1;
         const ratio = clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
         if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
             try {
@@ -4085,9 +4216,13 @@ export default function PlayerScreen() {
             } catch (_) {}
         }
         setVlcSeek(ratio);
-
+        setTimeout(() => {
+            if (isMountedRef.current) {
+                setVlcSeek(undefined);
+            }
+        }, 150);
         setCurrentTime(target);
-    }, [getEffectiveDuration]);
+    }, []);
 
     const cycleContentFit = useCallback(() => {
         const next = (CONTENT_FIT_MODES.indexOf(contentFit) + 1) % CONTENT_FIT_MODES.length;
@@ -4838,7 +4973,11 @@ export default function PlayerScreen() {
     }, [seekBy, canSkipMoreIntro, isAnime, currentTime]);
 
     const handlePlayFromBeginning = useCallback(() => {
+        if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+            try { vlcPlayerRef.current.seek(1e-8); } catch (_) {}
+        }
         setVlcSeek(1e-8);
+        setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
         seekPositionRef.current = 0;
         setCurrentTime(0);
         navigation.setParams({ startTime: 0 });
@@ -5401,7 +5540,11 @@ export default function PlayerScreen() {
     const onVlcEnd = useCallback(() => {
         if (isRepeat) {
             // Replay from beginning
+            if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
+                try { vlcPlayerRef.current.seek(1e-8); } catch (_) {}
+            }
             setVlcSeek(1e-8);
+            setTimeout(() => { if (isMountedRef.current) setVlcSeek(undefined); }, 150);
             seekPositionRef.current = 0;
             setCurrentTime(0);
             setIsPlaying(true);
@@ -7261,7 +7404,7 @@ export default function PlayerScreen() {
                                     <Text style={{ color: '#fff', fontSize: 17, fontWeight: '700' }}>Episodes</Text>
                                     <View style={{ backgroundColor: `${accentColor}25`, paddingHorizontal: 10, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous' }}>
                                         <Text style={{ color: accentColor, fontSize: 11, fontWeight: '600' }}>
-                                            {sortedEpisodes.length}
+                                            {drawerEpisodes.length}
                                         </Text>
                                     </View>
                                 </View>
@@ -7269,8 +7412,82 @@ export default function PlayerScreen() {
                                     <Ionicons name="close" size={22} color="#fff" />
                                 </TouchableOpacity>
                             </View>
-                            <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
-                                {sortedEpisodes.length === 0 ? (
+
+                            {/* Season Switcher Pills */}
+                            {(availableSeasons.length > 1 || (isSeries && availableSeasons.length > 0)) && (
+                                <View style={{ marginBottom: 12 }}>
+                                    <ScrollView
+                                        ref={seasonScrollRef}
+                                        horizontal
+                                        showsHorizontalScrollIndicator={false}
+                                        contentContainerStyle={{
+                                            gap: 8,
+                                            paddingHorizontal: 2,
+                                            paddingVertical: 2,
+                                        }}
+                                    >
+                                        {availableSeasons.map((s) => {
+                                            const isSeasonActive = Number(s) === Number(selectedDrawerSeason);
+                                            const seasonEpCount = sortedEpisodes.filter(e => Number(e.season ?? 1) === Number(s)).length;
+                                            return (
+                                                <TouchableOpacity
+                                                    key={`drawer-season-tab-${s}`}
+                                                    onPress={() => handleSelectDrawerSeason(s)}
+                                                    activeOpacity={0.75}
+                                                    style={{
+                                                        flexDirection: 'row',
+                                                        alignItems: 'center',
+                                                        paddingHorizontal: 14,
+                                                        paddingVertical: 7,
+                                                        borderRadius: 20,
+                                                        borderCurve: 'continuous',
+                                                        backgroundColor: isSeasonActive ? accentColor : 'rgba(255, 255, 255, 0.08)',
+                                                        borderWidth: 1,
+                                                        borderColor: isSeasonActive ? accentColor : 'rgba(255, 255, 255, 0.12)',
+                                                    }}
+                                                >
+                                                    <Text
+                                                        style={{
+                                                            color: isSeasonActive ? '#FFFFFF' : 'rgba(255, 255, 255, 0.85)',
+                                                            fontSize: 13,
+                                                            fontWeight: isSeasonActive ? '700' : '600',
+                                                        }}
+                                                    >
+                                                        {s === 0 ? 'Specials' : `Season ${s}`}
+                                                    </Text>
+                                                    <View
+                                                        style={{
+                                                            marginLeft: 6,
+                                                            paddingHorizontal: 6,
+                                                            paddingVertical: 1,
+                                                            borderRadius: 10,
+                                                            backgroundColor: isSeasonActive ? 'rgba(0, 0, 0, 0.25)' : 'rgba(255, 255, 255, 0.12)',
+                                                        }}
+                                                    >
+                                                        <Text
+                                                            style={{
+                                                                color: isSeasonActive ? '#FFFFFF' : 'rgba(255, 255, 255, 0.6)',
+                                                                fontSize: 10.5,
+                                                                fontWeight: '700',
+                                                            }}
+                                                        >
+                                                            {seasonEpCount}
+                                                        </Text>
+                                                    </View>
+                                                </TouchableOpacity>
+                                            );
+                                        })}
+                                    </ScrollView>
+                                </View>
+                            )}
+
+                            <ScrollView
+                                ref={episodeScrollRef}
+                                style={{ flex: 1 }}
+                                keyboardShouldPersistTaps="handled"
+                                showsVerticalScrollIndicator={false}
+                            >
+                                {drawerEpisodes.length === 0 ? (
                                     <View style={{ padding: 32, alignItems: 'center', justifyContent: 'center' }}>
                                         <ActivityIndicator size="small" color={accentColor} />
                                         <Text style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: 13, marginTop: 10 }}>
@@ -7278,13 +7495,15 @@ export default function PlayerScreen() {
                                         </Text>
                                     </View>
                                 ) : (
-                                    sortedEpisodes.map((ep, idx) => {
-                                        const epSeason = ep.season ?? 1;
-                                        const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
-                                        const isActive = epSeason === currentSeason && epNumber === currentEpisode;
+                                    drawerEpisodes.map((ep, idx) => {
+                                        const epSeason = ep.season !== undefined && ep.season !== null ? Number(ep.season) : 1;
+                                        const epNumber = ep.episodeNumber !== undefined && ep.episodeNumber !== null
+                                            ? Number(ep.episodeNumber)
+                                            : (ep.episode !== undefined && ep.episode !== null ? Number(ep.episode) : (idx + 1));
+                                        const isActive = epSeason === Number(currentSeason) && epNumber === Number(currentEpisode);
                                         return (
                                             <PlayerEpisodeItem
-                                                key={`ep-sidebar-${ep.id || idx}`}
+                                                key={`ep-sidebar-${ep.id || `${epSeason}-${epNumber}-${idx}`}`}
                                                 ep={ep}
                                                 idx={idx}
                                                 isActive={isActive}
