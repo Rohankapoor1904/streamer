@@ -571,7 +571,9 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
               }
             }
           } catch (err) {
-            console.warn('[cinemeta] TMDB metadata fallback failed:', err.message);
+            if (err?.name !== 'AbortError' && !/abort/i.test(err?.message || '')) {
+              console.warn('[cinemeta] TMDB metadata fallback failed:', err.message);
+            }
           }
         }
       }

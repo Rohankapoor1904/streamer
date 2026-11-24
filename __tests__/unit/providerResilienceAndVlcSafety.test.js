@@ -1,4 +1,4 @@
-import { DEFAULT_MANIFEST } from '../../src/utils/ExtensionManager';
+import { DEFAULT_MANIFEST, isNetworkOfflineError } from '../../src/utils/ExtensionManager';
 
 describe('Provider Resilience & Manifest Integrity (v1.2.77)', () => {
   it('should have updated versions for major scrapers matching upstream vega-providers', () => {
@@ -42,6 +42,17 @@ describe('Provider Resilience & Manifest Integrity (v1.2.77)', () => {
     expect(offlineRegex.test('Open the Kartoons catalog to link your account before using this provider.')).toBe(true);
     expect(offlineRegex.test('ERR_TLS_CERT_ALTNAME_INVALID')).toBe(true);
     expect(offlineRegex.test('TypeError: Cannot read properties of undefined')).toBe(false);
+  });
+
+  it('should classify Android OkHttp and Airtel ISP block errors via isNetworkOfflineError as unavailable', () => {
+    expect(isNetworkOfflineError(new Error('1CineVood search posts failed: Failed to connect to one.cinevood.business/13.127.247.216:443'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('KatMovies search posts failed: Failed to connect to new.katmoviehd.top/13.127.247.216:443'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('Movies4u search posts failed: Failed to connect to movies4u.tc/13.127.247.216:443'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('DurbinLive search failed: Failed to connect to durbinlive.live/13.127.247.216:443'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('Hostname asianc.id not verified'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('Connection reset'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('Unable to resolve host "example.invalid"'))).toBe(true);
+    expect(isNetworkOfflineError(new Error('TypeError: Cannot read properties of undefined'))).toBe(false);
   });
 });
 

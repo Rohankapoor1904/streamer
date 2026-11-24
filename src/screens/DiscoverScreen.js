@@ -1553,7 +1553,7 @@ const DiscoverScreen = ({ navigation }) => {
 
                     {/* Recent Search History Chips (Phase 5) */}
                     {isSearchFocused && !query.trim() && searchHistory.length > 0 && (
-                        <View style={{ marginHorizontal: 16, marginBottom: 10, padding: 12, borderRadius: 12, backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderWidth: 1, borderColor: theme.colors.glassBorder }}>
+                        <View style={{ marginHorizontal: 0, marginBottom: 2, padding: 14, borderRadius: 16, backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderWidth: 1, borderColor: theme.colors.glassBorder }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                     <Ionicons name="time-outline" size={14} color={theme.colors.textSecondary} />
@@ -2111,8 +2111,8 @@ const styles = StyleSheet.create({
         fontWeight: '500',
     },
     segmentedContainer: {
-        marginHorizontal: 16,
-        marginVertical: 10,
+        marginHorizontal: 0,
+        marginVertical: 2,
     },
     segmentedTab: {
         flex: 1,

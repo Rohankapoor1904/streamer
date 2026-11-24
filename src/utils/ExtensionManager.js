@@ -26,6 +26,16 @@ const PHASE1_POSTS_TIMEOUT_MS = 25000;
 // Phase-1 provider fan-out: 4 providers run concurrently to prevent saturating the single-threaded WebView sandbox queue.
 const PHASE1_CONCURRENCY = 4;
 
+/**
+ * Identifies expected transport, DNS, TLS, ISP-sinkhole, or account-link failures
+ * (including Android OkHttp messages such as "Failed to connect to .../443")
+ * so unreachable providers are reported as unavailable rather than fatal errors.
+ */
+export const isNetworkOfflineError = (error) => {
+  const message = String(error?.message || error || '');
+  return /timeout|timed out|enotfound|unable to resolve host|econnrefused|econnreset|etimedout|network request failed|failed to connect|connection reset|socket closed|broken pipe|not verified|certificate|chain validation|handshake failed|ssl|unreachable|abort|cert|link your account|blocked/i.test(message);
+};
+
 // Providers whose stream modules decode `link` with JSON.parse (module-side
 // decodeLink/encodeLink contract — the meta module returns JSON-encoded
 // linkList entries). Feeding them the raw post-URL fallback crashes with
@@ -1574,12 +1584,12 @@ export class ExtensionManager {
       if (abortSignal?.aborted) return;
       if (!posts.length) {
         if (onProviderStatus) {
-          const isNetworkOffline = lastError && /timeout|enotfound|econnrefused|econnreset|etimedout|network request failed|abort|cert|link your account|blocked/i.test(lastError.message || '');
+          const isNetworkOffline = Boolean(lastError && isNetworkOfflineError(lastError));
           onProviderStatus({
             providerValue: provider.value,
             providerName: provider.display_name,
             status: (lastError && !isNetworkOffline) ? 'error' : 'unavailable',
-            reason: isNetworkOffline ? 'provider offline or no match' : (lastError ? lastError.message : 'no results found'),
+            reason: isNetworkOffline ? 'provider offline or blocked' : (lastError ? lastError.message : 'no results found'),
           });
         }
         return;
@@ -1707,12 +1717,12 @@ export class ExtensionManager {
         .then(() => runProviderPostsOnly(provider))
         .catch(err => {
           if (onProviderStatus) {
-            const isNetworkOffline = /timeout|enotfound|econnrefused|econnreset|etimedout|network request failed|abort|cert|link your account|blocked/i.test(err?.message || String(err));
+            const isNetworkOffline = isNetworkOfflineError(err);
             onProviderStatus({
               providerValue: provider.value,
               providerName: provider.display_name,
               status: isNetworkOffline ? 'unavailable' : 'error',
-              reason: isNetworkOffline ? 'provider offline' : (err?.message || String(err)),
+              reason: isNetworkOffline ? 'provider offline or blocked' : (err?.message || String(err)),
             });
           }
         })

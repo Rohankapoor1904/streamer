@@ -196,7 +196,7 @@ const MainTabs = React.memo(function MainTabs() {
                 tabBarItemStyle: {
                     paddingVertical: 2,
                 },
-                tabBarHideOnKeyboard: true,
+                tabBarHideOnKeyboard: false,
                 tabBarLabelStyle: {
                     fontSize: 10.5,
                     fontWeight: '600',

@@ -90,7 +90,7 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
             } : undefined}
           >
             {seg.icon ? (
-              <Ionicons name={seg.icon} size={15} color={isActive ? '#FFFFFF' : labelColor} />
+              <Ionicons name={seg.icon} size={17} color={isActive ? '#FFFFFF' : labelColor} />
             ) : null}
             <Text style={[styles.label, { color: labelColor }]} numberOfLines={1}>
               {seg.label}
@@ -115,13 +115,13 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderCurve: 'continuous',
     borderWidth: 1,
-    padding: 3,
+    padding: 4,
     position: 'relative',
   },
   thumb: {
     position: 'absolute',
-    top: 3,
-    bottom: 3,
+    top: 4,
+    bottom: 4,
     borderRadius: 999,
     borderCurve: 'continuous',
     shadowColor: '#000',
@@ -135,28 +135,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 8,
+    gap: 8,
+    paddingVertical: 11,
     borderRadius: 999,
     borderCurve: 'continuous',
     zIndex: 2,
   },
   label: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 14.5,
+    fontWeight: '700',
     letterSpacing: 0.1,
   },
   countBadge: {
-    minWidth: 17,
-    height: 17,
+    minWidth: 19,
+    height: 19,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
   },
   countText: {
-    fontSize: 10,
-    fontWeight: '600',
+    fontSize: 11,
+    fontWeight: '700',
   },
 });
 

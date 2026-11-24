@@ -1411,10 +1411,10 @@ const StreamListScreen = ({ route, navigation }) => {
           </ScrollView>
         )}
 
-        <FlashList
-          style={styles.streamsList}
-          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
-          data={displayStreams}
+        <View style={styles.streamsList}>
+          <FlashList
+            contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+            data={displayStreams}
           renderItem={renderItem}
           keyExtractor={(item, index) => `${item.addonId || item.addonName || 'stream'}-${item.url || item.infoHash || ''}-${index}`}
           estimatedItemSize={95}
@@ -1545,7 +1545,8 @@ const StreamListScreen = ({ route, navigation }) => {
             ) : null
           }
           keyboardShouldPersistTaps="handled"
-        />
+          />
+        </View>
       </View>
       {renderDetailsModal()}
     </View>

@@ -19,6 +19,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import InlineStreamList from '../components/InlineStreamList';
 import AnimatedCard from '../components/AnimatedCard';
+import TopActorsSection from '../components/TopActorsSection';
 import { getInbuiltAddons, isStreamCapableAddon } from '../utils/addons';
 import { extensionManager } from '../utils/ExtensionManager';
 import { useDownloadApp } from '../context/DownloadContext';
@@ -1070,6 +1071,21 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   </View>
                 );
               })()}
+
+              {/* Top Actors (TMDB photos + character roles + filmography) */}
+              <TopActorsSection
+                imdbId={meta?.imdb_id || meta?.imdbId || item?.imdb_id || item?.imdbId || (String(itemId || '').startsWith('tt') ? String(itemId).split(':')[0] : '')}
+                tmdbId={meta?.tmdbId || meta?.tmdb_id || item?.tmdbId || item?.tmdb_id || (String(itemId || '').startsWith('tmdb:') ? String(itemId).replace('tmdb:', '') : '')}
+                mediaType={mediaType}
+                title={meta?.name || meta?.title || item?.name || item?.title || ''}
+                year={meta?.year || meta?.releaseInfo || item?.year || ''}
+                fallbackCast={meta?.cast}
+                theme={theme}
+                onSelectTitle={(nextItem, nextType) => {
+                  const navFn = typeof navigation?.push === 'function' ? navigation.push : navigation.navigate;
+                  navFn('MovieDetails', { item: nextItem, type: nextType });
+                }}
+              />
 
               {/* Separator */}
               <View style={[styles.separator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />

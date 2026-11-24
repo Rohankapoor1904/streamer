@@ -2,6 +2,37 @@
 
 ---
 
+## 🚀 Release: v1.3.03 (Build 1303) — 2026-11-25
+
+**Type:** Production Feature, Resilience & UI Polish Release — Top Actors & Filmography Modal, Android ISP-Block Resilience & OTA Distribution
+**Focus:**
+1. **Top Actors & Filmography Modal (`TopActorsSection.js`, `MovieDetailsScreen.js`)**:
+   - Added `TopActorsSection` to `MovieDetailsScreen` resolving cast headshots and character roles via TMDB (`/find/{imdbId}`, `credits`, `aggregate_credits`, and `/search/multi` fallback) with Cinemeta cast initials fallback.
+   - Tapping an actor opens a bio and filmography modal (`/person/{id}?append_to_response=combined_credits`) with tap-to-navigate movie/series cards.
+2. **Android OkHttp & ISP-Block Error Resilience (`ExtensionManager.js`, `ProviderManager.js`, `sandboxBridge.js`, `cinemeta.js`, `logger.js`)**:
+   - Added `isNetworkOfflineError` in `ExtensionManager` to classify Android OkHttp and ISP sinkhole/DNS/TLS errors (`Failed to connect`, `Unable to resolve host`, `not verified`, connection resets) as `unavailable` (`provider offline or blocked`) instead of `error`.
+   - Downgraded expected network/ISP-block failures in `ProviderManager` (`isExpectedNetworkFailure`), `SandboxBridge`, and `cinemeta` abort handlers from error/warn noise, and prevented duplicate console logging in `logger.js` when `metadata?.source === 'console'`.
+   - Verified unit regression tests in `__tests__/unit/providerResilienceAndVlcSafety.test.js`.
+3. **UI & Layout Polish (`SegmentedControl.js`, `DiscoverScreen.js`, `StreamListScreen.js`, `AppNavigator.js`)**:
+   - Increased `SegmentedControl` padding, icon size, bold typography, and badge spacing; tightened `DiscoverScreen` segmented and history container margins.
+   - Wrapped `StreamListScreen` `FlashList` in `<View style={styles.streamsList}>` and set `tabBarHideOnKeyboard: false` in `AppNavigator`.
+4. **Verification & Quality Assurance**:
+   - Type Check: `npm run type-check` (`tsc --noEmit`) — 0 errors.
+   - Lint: `npm run lint` (`eslint .`) — 0 errors.
+   - Unit Tests: `npm test` (`jest --forceExit`) — 65/65 suites passed (623/623 tests passed).
+   - Release APK Build (`./build_release.ps1`): `BUILD SUCCESSFUL`, embedded `assets/index.android.bundle` (4,459,504 bytes) verified in APK, `versionCode 1303` / `versionName "1.3.03"` in `output-metadata.json`.
+5. **GitHub Releases & Glacierhosting OTA Distribution**:
+   - Published GitHub Release `v1.3.03` on `Rohankapoor1904/streamer-releases` with all 5 release APKs and updated `README.md`.
+   - Uploaded `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64` APKs to Glacierhosting (`1e4fecb5.glacierhosting.org`), synced `/api/streamer/update/set` and `D:\bot\data\streamer_update.json`, and pointed `fallback_url` entries to GitHub Release assets so `universal` (218.58 MB, exceeding Cloudflare's 100 MB POST limit) redirects cleanly via HTTP 307 without self-redirecting.
+**APK Artifacts (Published on GitHub Releases & Glacierhosting OTA):**
+- `app-arm64-v8a-release.apk` (69.47 MB / 72,842,939 bytes — SHA256: `cd4ab2b8047e5022dcf40def305020cba8f820dbc5ac5c18372d8ecc43979c88`)
+- `app-armeabi-v7a-release.apk` (74.44 MB / 78,053,437 bytes — SHA256: `d66a1b8ddf0176736a5af4dae7e6e7258b61e2c440743577939180c776647d87`)
+- `app-universal-release.apk` (218.58 MB / 229,196,703 bytes — SHA256: `399835f00f70c3db165718b23435b4e5b92b736af3e89b8a64813e0403a10e30`, GitHub Release redirect)
+- `app-x86-release.apk` (66.19 MB / 69,405,203 bytes — SHA256: `200b7b00120cef669fa3c6710dab8fa3701e53d5e6de96b4d1f3bfef6d53e1d9`)
+- `app-x86_64-release.apk` (72.64 MB / 76,169,735 bytes — SHA256: `dfd3674202a3f191fcb5366f419ba49c7345135bbc75a324d16644f9c3204167`)
+
+---
+
 ## 🚀 Release: v1.3.01 (Build 1301) — 2026-11-24
 
 **Type:** Production Feature & Critical Stability Release — Player Episode Drawer Playback Switch, In-App Addon Resolver Architecture & OTA Distribution

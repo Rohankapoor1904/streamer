@@ -224,14 +224,16 @@ const addLog = async (level, message, metadata = {}) => {
     const isFatal = level === LogLevel.ERROR;
     schedulePersistLogs(logs, isFatal);
 
-    // Also log to console for development
-    const consoleMessage = `[${level}] ${message}`;
-    if (level === LogLevel.ERROR) {
-      console.error(consoleMessage, metadata);
-    } else if (level === LogLevel.WARNING) {
-      console.warn(consoleMessage, metadata);
-    } else {
-      platformConsole.log(consoleMessage, metadata);
+    // Also log to console for development (skip if already originated from console)
+    if (metadata?.source !== 'console') {
+      const consoleMessage = `[${level}] ${message}`;
+      if (level === LogLevel.ERROR) {
+        platformConsole.error(consoleMessage, metadata);
+      } else if (level === LogLevel.WARNING) {
+        platformConsole.warn(consoleMessage, metadata);
+      } else {
+        platformConsole.log(consoleMessage, metadata);
+      }
     }
   } catch (error) {
     platformConsole.error('Failed to add log entry', error);

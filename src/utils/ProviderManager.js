@@ -28,8 +28,19 @@ const isExpectedCancellation = (error) => {
   return /abort|cancel|suppressed|domain.blocked/i.test(message) || error?.name === 'AbortError';
 };
 
+const isExpectedNetworkFailure = (error) => {
+  const message = String(error?.message || error || '');
+  return /failed to connect|connection reset|econnreset|econnrefused|enotfound|etimedout|timeout|network request failed|not verified|certificate|ssl|unreachable/i.test(message);
+};
+
 const logProviderError = (fnLabel, error) => {
   if (isExpectedCancellation(error)) {
+    return;
+  }
+  if (isExpectedNetworkFailure(error)) {
+    // ISP-blocked / offline scrapers are already handled by ExtensionManager as unavailable.
+    // Keep them out of Error Logs so real bugs stay visible.
+    console.log(`[Provider] ${fnLabel} offline/blocked:`, error?.message || error);
     return;
   }
   console.error(`Error in ${fnLabel}:`, error);

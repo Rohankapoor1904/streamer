@@ -131,7 +131,11 @@ class SandboxBridge {
 
       case 'log':
         if (message.level === 'error') {
-          console.error('[provider sandbox]', message.message);
+          if (/failed to connect|connection reset|econnreset|econnrefused|enotfound|etimedout|timeout|network request failed|not verified|certificate|ssl|abort|cancel/i.test(String(message.message || ''))) {
+            console.log('[provider sandbox]', message.message);
+          } else {
+            console.warn('[provider sandbox]', message.message);
+          }
         } else {
           console.log('[provider sandbox]', message.message);
         }
