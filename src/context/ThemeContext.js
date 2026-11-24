@@ -1,14 +1,16 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getTheme, ACCENT_PALETTES, darkTheme } from '../styles/theme';
+import { getTheme, ACCENT_PALETTES } from '../styles/theme';
 
 const THEME_STORAGE_KEY = '@adm_theme_config_v7';
 
+const defaultAppTheme = getTheme({ mode: 'dark', accent: 'violet' });
+
 const ThemeContext = createContext({
-  theme: darkTheme,
+  theme: defaultAppTheme,
   isDark: true,
   themeMode: 'dark', // 'dark' | 'light' | 'pureBlack'
-  accentColor: 'amber',
+  accentColor: 'violet',
   setThemeMode: () => {},
   setAccentColor: () => {},
   accents: ACCENT_PALETTES,
@@ -18,10 +20,10 @@ export const useTheme = () => {
   const context = useContext(ThemeContext);
   if (!context) {
     return {
-      theme: darkTheme,
+      theme: defaultAppTheme,
       isDark: true,
       themeMode: 'dark',
-      accentColor: 'amber',
+      accentColor: 'violet',
       setThemeMode: () => {},
       setAccentColor: () => {},
       accents: ACCENT_PALETTES,
@@ -32,7 +34,7 @@ export const useTheme = () => {
 
 export const ThemeProvider = ({ children }) => {
   const [themeMode, setThemeModeState] = useState('dark');
-  const [accentColor, setAccentColorState] = useState('amber');
+  const [accentColor, setAccentColorState] = useState('violet');
   const [, setIsLoaded] = useState(false);
 
   useEffect(() => {

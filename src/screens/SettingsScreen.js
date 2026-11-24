@@ -426,8 +426,8 @@ export default function SettingsScreen() {
               <Switch
                 value={safeSettings.autoRetry ?? true}
                 onValueChange={(val) => updateSettings?.({ autoRetry: val })}
-                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.16)' }}
-                thumbColor={(safeSettings.autoRetry ?? true) ? (theme?.colors?.primary || '#F59E0B') : '#F4F4F5'}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.20)' }}
+                thumbColor={(safeSettings.autoRetry ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
               />
             </View>
 
@@ -442,8 +442,8 @@ export default function SettingsScreen() {
               <Switch
                 value={safeSettings.wifiOnly ?? false}
                 onValueChange={(val) => updateSettings?.({ wifiOnly: val })}
-                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.16)' }}
-                thumbColor={(safeSettings.wifiOnly ?? false) ? (theme?.colors?.primary || '#F59E0B') : '#F4F4F5'}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.20)' }}
+                thumbColor={(safeSettings.wifiOnly ?? false) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
               />
             </View>
 
@@ -458,8 +458,8 @@ export default function SettingsScreen() {
               <Switch
                 value={safeSettings.lowStorageWarning ?? true}
                 onValueChange={(val) => updateSettings?.({ lowStorageWarning: val })}
-                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.16)' }}
-                thumbColor={(safeSettings.lowStorageWarning ?? true) ? (theme?.colors?.primary || '#F59E0B') : '#F4F4F5'}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.20)' }}
+                thumbColor={(safeSettings.lowStorageWarning ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
               />
             </View>
 
@@ -720,8 +720,8 @@ export default function SettingsScreen() {
           </View>
 
           <View style={[styles.footerWrap, { borderColor: theme?.colors?.border || '#1F2432' }]}>
-            <View style={[styles.footerLogo, { backgroundColor: theme?.colors?.primaryLight || 'rgba(245, 158, 11, 0.14)', borderColor: theme?.colors?.border || 'rgba(255, 255, 255, 0.08)' }]}>
-              <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#F59E0B'} />
+            <View style={[styles.footerLogo, { backgroundColor: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)', borderColor: theme?.colors?.border || 'rgba(255, 255, 255, 0.08)' }]}>
+              <Ionicons name="play-circle" size={16} color={theme?.colors?.primary || '#8B5CF6'} />
             </View>
             <Text style={[styles.footer, { color: theme?.colors?.textSecondary || '#A1A8BA' }]}>
               ADM Stream Downloader v{Constants?.expoConfig?.version ?? Constants?.manifest?.version ?? Constants?.nativeAppVersion ?? '1.2.98'}

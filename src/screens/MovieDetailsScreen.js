@@ -207,7 +207,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   }, [navigation]);
 
   const { settings, addDownload, addons, likedItems, toggleLikeItem } = useDownloadApp();
-  const { theme: contextTheme } = useTheme();
+  const { theme: contextTheme, isDark } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme);
   const mediaType = meta?.type || item?.type || type || 'movie';
   const isSeries = mediaType === 'series' || mediaType === 'tv';
@@ -745,13 +745,13 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
               {/* Top Soft Vignette (protects navigation buttons) */}
               <LinearGradient
-                colors={['rgba(7,9,14,0.75)', 'transparent']}
+                colors={isDark ? (theme.mode === 'pureBlack' ? ['rgba(0,0,0,0.85)', 'transparent'] : ['rgba(7,9,14,0.75)', 'transparent']) : ['rgba(248,250,252,0.75)', 'transparent']}
                 style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 90 }}
               />
 
               {/* Bottom Cinematic Gradient Fade into surface */}
               <LinearGradient
-                colors={['transparent', 'rgba(7,9,14,0.4)', 'rgba(7,9,14,0.85)', theme.colors.background]}
+                colors={theme.colors.heroGradient || ['transparent', 'rgba(7,9,14,0.4)', 'rgba(7,9,14,0.85)', theme.colors.background]}
                 locations={[0, 0.45, 0.8, 1]}
                 style={styles.heroGradient}
               />

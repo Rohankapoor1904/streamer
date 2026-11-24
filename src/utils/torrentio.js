@@ -23,7 +23,15 @@ export const fetchStreams = async (type, id, season, episode) => {
 
         const streamUrl = `${BASE_URL}/stream/${type}/${queryId}.json`;
 
-        const response = await fetch(streamUrl);
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeout = controller ? setTimeout(() => controller.abort(), 8000) : null;
+        const response = await fetch(streamUrl, controller ? { signal: controller.signal } : {});
+        if (timeout) clearTimeout(timeout);
+
+        if (!response.ok) {
+            return [];
+        }
+
         const data = await response.json();
 
         if (!data || !data.streams) {

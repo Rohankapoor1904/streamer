@@ -214,7 +214,7 @@ const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab }) => {
                         }
                     ]} />
                     <LinearGradient
-                        colors={['transparent', 'rgba(7,9,14,0.6)', 'rgba(7,9,14,0.95)']}
+                        colors={theme.colors.heroGradient || ['transparent', 'rgba(7,9,14,0.6)', 'rgba(7,9,14,0.95)']}
                         style={styles.heroGradient}
                     />
                     <View style={styles.heroContent}>

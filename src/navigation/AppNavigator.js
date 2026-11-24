@@ -18,7 +18,7 @@ import OnboardingScreen from '../screens/OnboardingScreen';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { lightTheme, darkTheme } from '../styles/theme';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { DeviceEventEmitter, View, ActivityIndicator, StyleSheet, Animated, TouchableOpacity } from 'react-native';
+import { DeviceEventEmitter, View, ActivityIndicator, StyleSheet, Animated } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import ErrorBoundary from '../components/ErrorBoundary';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -165,8 +165,16 @@ const MainTabs = React.memo(function MainTabs() {
                 tabBarBackground: () => (
                     <LinearGradient
                         colors={isDark
-                            ? ['rgba(11, 13, 20, 0.0)', 'rgba(11, 13, 20, 0.88)', 'rgba(11, 13, 20, 0.98)']
-                            : ['rgba(255, 255, 255, 0.0)', 'rgba(255, 255, 255, 0.88)', 'rgba(255, 255, 255, 0.98)']}
+                            ? [
+                                'transparent',
+                                theme.mode === 'pureBlack' ? 'rgba(0, 0, 0, 0.88)' : 'rgba(7, 9, 14, 0.88)',
+                                theme.mode === 'pureBlack' ? '#000000' : '#07090E',
+                              ]
+                            : [
+                                'rgba(255, 255, 255, 0.0)',
+                                'rgba(255, 255, 255, 0.88)',
+                                'rgba(255, 255, 255, 0.98)',
+                              ]}
                         locations={[0, 0.35, 1]}
                         style={StyleSheet.absoluteFill}
                         pointerEvents="none"

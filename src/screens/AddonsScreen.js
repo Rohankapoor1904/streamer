@@ -12,7 +12,6 @@ import {
   KeyboardAvoidingView,
   Keyboard,
   Platform,
-  Switch,
   StatusBar,
   Animated,
 } from 'react-native';

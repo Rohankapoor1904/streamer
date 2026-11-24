@@ -1398,7 +1398,7 @@ export default function PlayerScreen() {
     const errorMsgRef = useRef('');
     const [duration, setDuration] = useState(0);
     const [currentTime, setCurrentTime] = useState(0);
-    const [vlcSeek, setVlcSeek] = useState(undefined);
+    const [, setVlcSeek] = useState(undefined);
     const [savedPosition, setSavedPosition] = useState(0);
     const [, setSavedDuration] = useState(0);
     const savedPositionRef = useRef(startTime && Number(startTime) > 0 ? Number(startTime) : 0);
@@ -1804,6 +1804,7 @@ export default function PlayerScreen() {
     // to seekTargetRef â€” prevents the "seek then snap back" visual glitch.
     const isSeekingRef = useRef(false);
     const seekTargetRef = useRef(0);
+    const seekStartPosRef = useRef(0);
     const seekTimeoutRef = useRef(null);
     const pendingSeekTimerRef = useRef(null);
     const pendingSeekTargetRef = useRef(null);
@@ -1841,6 +1842,7 @@ export default function PlayerScreen() {
     const overlayShownAtRef = useRef(Date.now());
     const overlayDismissTimerRef = useRef(null);
     const [showInitialLoad, setShowInitialLoad] = useState(true);
+    const setInitialLoadComplete = useCallback((complete) => { setShowInitialLoad(!complete); }, []);
     const overlayOpacity = useRef(new Animated.Value(1)).current;
     // Declared before resetInitialLoadState below, whose dependency array reads
     // it during render (a later declaration would be a TDZ crash).
@@ -1916,6 +1918,7 @@ export default function PlayerScreen() {
     const handleCloseRef = useRef(null);
     // Prevents duplicate goBack calls when users tap back repeatedly.
     const isClosingRef = useRef(false);
+    const setIsClosing = useCallback((closing) => { isClosingRef.current = Boolean(closing); }, []);
 
     // Loading intro animations (pulse + controls — see effects below)
     const stremioPulseAnim = useRef(new Animated.Value(0)).current;
@@ -2145,7 +2148,9 @@ export default function PlayerScreen() {
 
         return () => {
             isMountedRef.current = false;
-            
+            if (!Platform.isTV) {
+                ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+            }
             if (Platform.OS === 'android') {
                 NavigationBar.setVisibilityAsync('visible').catch(() => {});
                 StatusBar.setHidden(false, 'slide');
@@ -3201,12 +3206,23 @@ export default function PlayerScreen() {
             }
         }
 
-        if (isSeekingRef.current || pendingSeekTimerRef.current !== null) {
-            // VLC is still catching up — once it arrives within 2.0 s of the
-            // target (or passes it) we accept updates again. Also clear on a safety timeout.
+        if (pendingSeekTimerRef.current !== null) {
+            // Seek debounce in progress — VLC hasn't received the seek command yet.
+            // Discard progress ticks so UI stays locked at optimistic target.
+            if (dur > 0) { setDuration(dur); vlcDurationRef.current = dur; }
+            return;
+        }
+
+        if (isSeekingRef.current) {
+            // VLC is still catching up to seekTargetRef — once it arrives within
+            // tolerance of the target, we accept updates again. Also clear on a safety timeout.
             const target = seekTargetRef.current;
+            const start = seekStartPosRef.current || 0;
             const diff = Math.abs(ct - target);
-            if (diff <= 2.0 || (target > 0 && ct >= target - 0.5)) {
+            const isForward = target >= start;
+            const hasArrived = diff <= 1.5 || (isForward ? (target > 0 && ct >= target - 0.5) : ct <= target + 0.5);
+
+            if (hasArrived) {
                 isSeekingRef.current = false;
                 if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
             } else {
@@ -3910,10 +3926,10 @@ export default function PlayerScreen() {
         Animated.timing(boostToastAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start();
     }, [isBoosting, boostToastAnim]);
 
-    const seekBy = useCallback((deltaSec, showControls = false, debounceMs = 450) => {
+    const seekBy = useCallback((deltaSec, showControls = false, debounceMs = 280) => {
         const base = pendingSeekTargetRef.current !== null
             ? pendingSeekTargetRef.current
-            : (seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : (currentTime || 0)));
+            : (seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : 0));
         const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
         // Critical guard for download-only / progressive streams:
         // react-native-vlc-media-player requires a relative position ratio (0.0 - 1.0).
@@ -3928,6 +3944,7 @@ export default function PlayerScreen() {
         pendingSeekTargetRef.current = target;
         seekPositionRef.current = target;
         seekTargetRef.current = target;
+        seekStartPosRef.current = base;
         isSeekingRef.current = true;
 
         setCurrentTime(target);
@@ -4193,6 +4210,18 @@ export default function PlayerScreen() {
                 case 'playPause':
                     togglePlayPause();
                     break;
+                case 'play':
+                    setIsPlaying(true);
+                    break;
+                case 'pause':
+                    setIsPlaying(false);
+                    break;
+                case 'fastForward':
+                    seekBy(SEEK_STEP_S, true);
+                    break;
+                case 'rewind':
+                    seekBy(-SEEK_STEP_S, true);
+                    break;
                 case 'back':
                     // Back button when controls are visible hides them
                     setIsControlsVisible(false);
@@ -4217,6 +4246,8 @@ export default function PlayerScreen() {
         const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
         if (dur <= 0) return;
         const target = clamp(seconds, 0, Math.max(0, dur - 0.25));
+        const startPos = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || 0);
+        seekStartPosRef.current = startPos;
         seekPositionRef.current = target;
         isSeekingRef.current = true;
         seekTargetRef.current = target;
@@ -4423,7 +4454,11 @@ export default function PlayerScreen() {
             } catch (_) {}
             
             setTimeout(() => {
-                navigation.goBack();
+                if (navigation.canGoBack()) {
+                    navigation.goBack();
+                } else {
+                    navigation.navigate('MainTabs', { screen: 'Discover' });
+                }
             }, 100);
         });
 
@@ -4726,6 +4761,7 @@ export default function PlayerScreen() {
 
             // Set isSeekingRef so that even the seek-recovery branch in onVlcProgress
             // does not restore the old position while the user is dragging.
+            seekStartPosRef.current = touchStartSeekPosRef.current || 0;
             isSeekingRef.current = true;
             seekTargetRef.current = targetSec;
             seekPositionRef.current = targetSec;
@@ -4937,6 +4973,7 @@ export default function PlayerScreen() {
                     showQuickToast('Picture-in-picture is unavailable in this build', 'warning-outline');
                     return;
                 }
+                setIsControlsVisible(false);
                 pip.enter(activeVideoSize.width || 16, activeVideoSize.height || 9)
                     .then((entered) => {
                         if (!entered) showQuickToast('Picture-in-picture could not start', 'warning-outline');
@@ -5657,7 +5694,10 @@ export default function PlayerScreen() {
         const dur = getEffectiveDuration();
         const ct = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : lastProgressTimeRef.current);
         // A video is truly finished only if duration is valid and playback is near the end (within 30s or past 90%)
-        const isLegitimateEnd = dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90);
+        let isLegitimateEnd = dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90);
+        if (dur > 0 && dur <= 60 && (ct >= Math.max(0, dur - 3) || ct / dur >= 0.90)) {
+            isLegitimateEnd = true;
+        }
 
         if (!isLegitimateEnd) {
             console.warn(`[PlayerScreen] onVlcEnd ignored: Stream stopped prematurely at ${ct}s of ${dur}s. Auto-recovering stream...`);
@@ -5767,7 +5807,7 @@ export default function PlayerScreen() {
                 {isReadyToPlay && (
                     <VlcPlayer
                         ref={vlcPlayerRef}
-                        key={audioUrl + '::' + retryKey}
+                        key={audioUrl + '::' + (externalSubtitleUri || '') + '::' + retryKey}
                         source={{
                             uri: audioUrl,
                             isNetwork: isNetworkStream || isLocalUri,

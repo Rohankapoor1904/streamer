@@ -133,25 +133,16 @@ const deleteTorrentFiles = (torrent) => {
 
   const attemptDeletion = () => {
     filesToDelete.forEach((filePath) => {
-      try {
-        if (fs.existsSync(filePath)) {
-          fs.unlinkSync(filePath);
-          console.log(`[Streamer] manually deleted file: ${filePath}`);
-        }
-      } catch (_) {}
+      fs.unlink(filePath, (err) => {
+        if (!err) console.log(`[Streamer] manually deleted file: ${filePath}`);
+      });
     });
 
     const sortedDirs = [...dirsToDelete].sort((a, b) => b.length - a.length);
     sortedDirs.forEach((dirPath) => {
-      try {
-        if (fs.existsSync(dirPath)) {
-          const files = fs.readdirSync(dirPath);
-          if (files.length === 0) {
-            fs.rmdirSync(dirPath);
-            console.log(`[Streamer] manually deleted empty directory: ${dirPath}`);
-          }
-        }
-      } catch (_) {}
+      fs.rmdir(dirPath, (err) => {
+        if (!err) console.log(`[Streamer] manually deleted empty directory: ${dirPath}`);
+      });
     });
   };
 

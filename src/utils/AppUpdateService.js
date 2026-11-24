@@ -204,7 +204,7 @@ export const downloadAndInstallUpdate = async (updateInfo, onProgress) => {
 
     // Fast-path: check if file is already fully downloaded
     const existing = await FileSystem.getInfoAsync(localApkUri);
-    if (existing.exists && existing.size > 0 && (!updateInfo.fileSize || Math.abs(existing.size - updateInfo.fileSize) < 1024)) {
+    if (existing.exists && updateInfo.fileSize > 0 && Math.abs(existing.size - updateInfo.fileSize) < 1024) {
         onProgress?.(1, existing.size, existing.size);
         await installApk(localApkUri);
         return localApkUri;
