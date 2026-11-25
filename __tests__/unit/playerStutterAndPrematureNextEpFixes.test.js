@@ -1,11 +1,7 @@
-const fs = require('fs');
-const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('PlayerScreen Stutter & Premature Next Episode Bug Fixes (v1.2.79)', () => {
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
 
     describe('Issue 1: Player Stutter / Freezing & Elimination of --http-continuous', () => {
         test('does NOT include --http-continuous which treats VOD movies/series as endless live radio and breaks duration/seeking', () => {

@@ -41,8 +41,8 @@ Whenever assigned a task, bug, or request, follow this workflow:
 
 ### 5. Verification Requirements (Proof Before Done)
 Never claim a task is complete without running available verification tools:
-- **Type Check**: Confirm 0 compiler/type errors (`npm run type-check` in `./streamer`).
-- **Unit Tests**: Confirm all test suites pass (`npm test` in `./streamer`).
+- **Type Check**: Confirm 0 compiler/type errors (`npm run type-check` in `D:\streamer\adm`).
+- **Unit Tests**: Confirm all test suites pass (`npm test` in `D:\streamer\adm`).
 - **Build / Compile**: Confirm build or compile targets succeed without errors.
 
 ---
@@ -59,7 +59,7 @@ Never claim a task is complete without running available verification tools:
 
 ## 🛠️ QUICK CHEATSHEET OF COMMANDS
 
-All commands should be executed inside `d:\rohan\adm\streamer\`:
+All commands should be executed inside `D:\streamer\adm\`:
 
 | Action | Command |
 |---|---|
@@ -67,5 +67,6 @@ All commands should be executed inside `d:\rohan\adm\streamer\`:
 | Run Tests | `npm test` |
 | Native Compile Check | `cd android && .\gradlew.bat compileDebugKotlin` |
 | Release Build | `powershell -ExecutionPolicy Bypass -File .\build_release.ps1` |
-| Device Logs (Logcat) | `& "C:\Users\Deepak\AppData\Local\Android\Sdk\platform-tools\adb.exe" logcat -d -s ReactNativeJS AndroidRuntime VideoTrimmer` |
-| Connected ADB Devices | `& "C:\Users\Deepak\AppData\Local\Android\Sdk\platform-tools\adb.exe" devices -l` |
+| Publish Release | `$env:GITHUB_TOKEN="..."; npm run release` (notes in `release-notes/v<version>.md`, dry run: `npm run release:dry`) |
+| Device Logs (Logcat) | `& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" logcat -d -s ReactNativeJS AndroidRuntime VideoTrimmer` |
+| Connected ADB Devices | `& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" devices -l` |

@@ -1,11 +1,9 @@
 const fs = require('fs');
 const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fixes (v1.2.53)', () => {
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
     const continueWatchingSrc = fs.readFileSync(
         path.join(__dirname, '../../src/utils/continueWatching.js'),
         'utf8'

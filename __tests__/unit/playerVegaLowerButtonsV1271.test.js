@@ -1,11 +1,11 @@
 import fs from 'fs';
 import path from 'path';
+import { readPlayerSource } from '../helpers/readPlayerSource';
 
 describe('Vega Parity & UI Bug Fixes v1.2.71', () => {
-    const playerScreenPath = path.resolve(__dirname, '../../src/screens/PlayerScreen.js');
     const settingsScreenPath = path.resolve(__dirname, '../../src/screens/SettingsScreen.js');
 
-    const playerContent = fs.readFileSync(playerScreenPath, 'utf8');
+    const playerContent = readPlayerSource();
     const settingsContent = fs.readFileSync(settingsScreenPath, 'utf8');
 
     describe('Item 1: Volume & Brightness HUD - Fully Transparent Boxless HUD', () => {

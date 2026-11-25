@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 const {
     isVersionNewer,
     getDeviceAbi,
@@ -60,10 +61,7 @@ describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smooth
     });
 
     describe('2. PlayerScreen Bottom Bar & More Menu Deduplication', () => {
-        const playerScreenSrc = fs.readFileSync(
-            path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-            'utf8'
-        );
+        const playerScreenSrc = readPlayerSource();
 
         test('BottomMenuRow receives responsive bar visibility props in lockstep sync', () => {
             expect(playerScreenSrc).toContain('showFit={isFitOnBar}');

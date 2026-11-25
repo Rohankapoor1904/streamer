@@ -42,6 +42,7 @@ import {
     ScrollView,
     StyleSheet,
     Text,
+    TextInput,
     TouchableOpacity,
     TVEventHandler,
     Vibration,
@@ -73,7 +74,6 @@ import { languageLabels } from '../utils/languages';
 import { useDownloadApp } from '../context/DownloadContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
-import * as DocumentPicker from 'expo-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import VideoTrimModal from '../components/VideoTrimModal';
@@ -86,6 +86,57 @@ import {
     cleanServerTitle,
     findSameServer,
 } from '../utils/playbackQuality';
+import styles from './player/playerStyles';
+import { LiveClockHud, BottomMenuRow, ChipButton, PlayerEpisodeItem } from './player/PlayerSubComponents';
+import {
+    extractQualityFromText,
+    GATEWAY_URL_PATTERN,
+    resolvePlayableUrl,
+    SEEK_STEP_S,
+    parseDurationSeconds,
+    QUALITY_OPTIONS,
+    clamp,
+    INDICATOR_HIDE_MS,
+    extractLangCode,
+    ERROR_DEBOUNCE_MIDPLAY_MS,
+    ERROR_DEBOUNCE_INITIAL_MS,
+    getGatewaySessionFromUrl,
+    cleanTitle,
+    isLocalGatewayStreamUrl,
+    pauseGatewaySession,
+    destroyGatewaySession,
+    resumeGatewaySession,
+    setFileIdxInUrl,
+    CONTROL_HIDE_MS,
+    SPEED_OPTIONS,
+    MIN_OVERLAY_DISPLAY_MS,
+    TV_PROGRESS_THROTTLE_MS,
+    MOBILE_PROGRESS_THROTTLE_MS,
+    BUFFERING_DEBOUNCE_MS,
+    GATEWAY_HOST_KEY,
+    parseGatewayTarget,
+    EMBEDDED_GATEWAY_HOST,
+    buildGatewayTorrentUrl,
+    TV_INTERACTION_DEBOUNCE_MS,
+    CONTENT_FIT_MODES,
+    CONTENT_FIT_LABELS,
+    DOUBLE_TAP_WINDOW_MS,
+    DOUBLE_TAP_DELAY_MS,
+    LOCAL_GATEWAY_HOST_PATTERN,
+    EXTERNAL_PLAYER_PACKAGES,
+    formatBytes,
+    findTorrentFileForEpisode,
+    buildVlcInitOptions,
+    formatTime,
+} from './player/playerHelpers';
+import { SUBTITLE_LANGUAGES } from '../utils/subtitleSearch';
+import { useSleepTimer } from './player/useSleepTimer';
+import { usePlayerSubtitles } from './player/usePlayerSubtitles';
+import { useGatewayDeepScan } from './player/useGatewayDeepScan';
+import {
+    SLEEP_EXTEND_MINUTES,
+    formatSleepPill,
+} from './player/sleepTimer';
 
 // --- VLC Player ----------------------------------------------------------------
 let VlcPlayer = null;
@@ -96,832 +147,7 @@ try {
     VlcPlayer = null;
 }
 
-// --- Constants -----------------------------------------------------------------
-const CONTROL_HIDE_MS = 3500;
-const SEEK_STEP_S = 10;
-const DOUBLE_TAP_DELAY_MS = 300;
-const DOUBLE_TAP_WINDOW_MS = 1000;
-const INDICATOR_HIDE_MS = 1100;
-const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-// Progress event throttling: on TV the JS thread is slower so we throttle React state
-// updates from VLC to 500ms; on Mobile we throttle to 250ms (4x/sec) instead of every raw tick,
-// which prevents flooding the JS thread and starving VLC bridge event handling.
-const TV_PROGRESS_THROTTLE_MS = 500;
-const MOBILE_PROGRESS_THROTTLE_MS = 250;
-const BUFFERING_DEBOUNCE_MS = 250;
-// Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
-// rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
-const TV_INTERACTION_DEBOUNCE_MS = 300;
-const QUALITY_OPTIONS = ['Auto', '4K', '1080p', '720p', '480p'];
-const CONTENT_FIT_MODES = ['contain', 'cover', 'fill', 'cinema'];
-const CONTENT_FIT_LABELS = { contain: 'Fit', cover: 'Fill', fill: 'Stretch', cinema: '2.35:1' };
-const EXTERNAL_PLAYER_PACKAGES = [
-    'org.videolan.vlc',
-    'com.mxtech.videoplayer.pro',
-    'com.mxtech.videoplayer.ad',
-];
-
-// How long to wait before surfacing an error to the user.
-// Initial load gets 10 s (gateway / torrent metadata time).
-// Mid-play errors (stream was already running) get 20 s to self-recover.
-const ERROR_DEBOUNCE_INITIAL_MS = 10000;
-const ERROR_DEBOUNCE_MIDPLAY_MS = 20000;
-
-// The cinematic intro (title/logo wipe over the backdrop) is the first thing
-// the user sees when opening a video. Guarantee it a minimum showcase window (1400ms)
-// before the overlay fades out to reveal playback, while also gating dismissal on
-// first decoded frames and resume target arrival.
-const MIN_OVERLAY_DISPLAY_MS = 1400;
-
-// Default UA used when a stream does not carry its own User-Agent header.
-const DEFAULT_VLC_USER_AGENT =
-    'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
-
-// TV: skip the NDK mediacodec path - it is often blocklisted on Android TV
-// devices and causes VLC to stall silently in decoder init, never firing
-// onProgress. Use the JNI path + avcodec SW fallback which is universally
-// available on TV SoCs. Caching is set to 3000ms for responsive streaming without
-// exhausting TV RAM. Default clock-jitter (5000ms) is preserved.
-const TV_VLC_OPTIONS = [
-    '--codec=mediacodec_jni,avcodec,all',
-    '--network-caching=3000',
-    '--live-caching=3000',
-    '--file-caching=2000',
-    '--drop-late-frames',
-    '--skip-frames',
-];
-
-// Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// 3000ms network caching ensures responsive playback without causing buffer underruns,
-// while drop-late-frames and skip-frames maintain audio/video sync on high-bitrate scene spikes.
-const MOBILE_VLC_OPTIONS = [
-    '--codec=mediacodec_jni,mediacodec_ndk,all',
-    '--network-caching=3000',
-    '--live-caching=3000',
-    '--file-caching=2000',
-    '--drop-late-frames',
-    '--skip-frames',
-];
-
-// react-native-vlc-media-player has no `headers` passthrough, so per-stream HTTP
-// headers must be injected as libVLC init options. Scraper providers commonly
-// gate their CDNs on Referer/User-Agent and return 403 without them.
-const buildVlcInitOptions = (headers, isNetwork = true) => {
-    const h = headers && typeof headers === 'object' ? headers : {};
-    const pick = (...names) => {
-        for (const name of names) {
-            const key = Object.keys(h).find(k => k.toLowerCase() === name);
-            if (key && h[key]) return String(h[key]);
-        }
-        return '';
-    };
-
-    const referer = pick('referer', 'referrer');
-    const userAgent = pick('user-agent', 'useragent') || DEFAULT_VLC_USER_AGENT;
-    const cookie = pick('cookie');
-
-    const options = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
-    if (isNetwork) {
-        if (referer) {
-            options.push('--http-referrer=' + referer);
-        }
-        options.push('--http-user-agent=' + userAgent);
-        if (cookie) {
-            options.push('--http-cookies=' + cookie);
-            options.push('--http-forward-cookies');
-        }
-    }
-
-    // The VLC library has an off-by-one bug (it loops size-1 times) so the real
-    // last option is always dropped. This sacrificial entry keeps every option
-    // above effective without patching the library source.
-    options.push('--verbose=-1');
-    return options;
-};
-
-// --- Duration & String Helpers --------------------------------------------------
-const parseDurationSeconds = (val) => {
-    if (!val) return 0;
-    if (typeof val === 'number') {
-        if (val > 100000) return Math.round(val / 1000); // ms -> s
-        if (val >= 10 && val <= 360) return Math.round(val * 60); // minutes -> s
-        return Math.round(val);
-    }
-    const str = String(val).trim();
-    // Match "1h 45m", "1 hr 45 min", "2h", "1h30m", "45m"
-    const matchH = str.match(/(\d+)\s*(?:h|hr|hrs|hours?)/i);
-    const matchM = str.match(/(\d+)\s*(?:m|min|mins|minutes?)/i);
-    if (matchH || matchM) {
-        const hours = matchH ? Number(matchH[1]) : 0;
-        const mins = matchM ? Number(matchM[1]) : 0;
-        const total = (hours * 3600) + (mins * 60);
-        if (total > 0) return total;
-    }
-    // Match "HH:MM:SS" or "MM:SS"
-    if (str.includes(':')) {
-        const parts = str.split(':').map(Number);
-        if (parts.every(p => !isNaN(p))) {
-            if (parts.length === 3) return (parts[0] * 3600) + (parts[1] * 60) + parts[2];
-            if (parts.length === 2) return (parts[0] * 60) + parts[1];
-        }
-    }
-    const matchMin = str.match(/^(\d+)\s*(?:min|mins|m)?$/i);
-    if (matchMin) {
-        const num = Number(matchMin[1]);
-        if (num >= 10 && num <= 360) return num * 60;
-        return num;
-    }
-    const num = Number(str);
-    if (!isNaN(num) && num > 0) {
-        if (num > 100000) return Math.round(num / 1000);
-        if (num >= 10 && num <= 360) return Math.round(num * 60);
-        return Math.round(num);
-    }
-    return 0;
-};
-
-// --- Helpers -------------------------------------------------------------------
-const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
-
-const cleanTitle = (rawTitle) => {
-    if (!rawTitle) return '';
-    let t = rawTitle;
-    
-    // Strip file extensions first
-    t = t.replace(/\.[a-z0-9]{2,4}$/i, '');
-    
-    // Find year (19xx or 20xx) or resolution or S01E01 pattern, and cut everything after it
-    const cutPatterns = [
-        /\b(19\d{2}|20\d{2})\b/i,
-        /\b(480p|720p|1080p|2160p|4k|8k)\b/i,
-        /\b(s\d{2}e\d{2}|s\d{1,2}\s*e\d{1,2})\b/i,
-        /\b(h264|x264|h265|x265|hevc)\b/i,
-        /\b(bluray|web-dl|webdl|webrip|hdtv|dvdrip|brrip)\b/i
-    ];
-    
-    for (const pattern of cutPatterns) {
-        const match = t.match(pattern);
-        if (match && match.index > 0) {
-            t = t.substring(0, match.index);
-            break;
-        }
-    }
-    
-    // Replace dots, underscores, hyphens with spaces
-    t = t.replace(/[\._\-]/g, ' ');
-    
-    // Remove extra spaces and trim
-    t = t.replace(/\s+/g, ' ').trim();
-    
-    // Capitalize words
-    t = t.replace(/\b\w/g, c => c.toUpperCase());
-    
-    return t || rawTitle;
-};
-
-const extractQualityFromText = (text) => {
-    if (!text || typeof text !== 'string') return null;
-    const match = text.match(/\b(4K|2160p?|1080p?|720p?|480p?|360p?|UHD|FHD|HD|SD)\b/i);
-    if (!match) return null;
-    const raw = match[1].toUpperCase();
-    if (/\b(4K|2160P?|UHD)\b/i.test(raw)) return '4K';
-    if (/\b(1080P?|FHD)\b/i.test(raw)) return '1080p';
-    if (/\b(720P?)\b/i.test(raw)) return '720p';
-    if (/\b(480P?|SD)\b/i.test(raw)) return '480p';
-    if (/\b(360P?)\b/i.test(raw)) return '360p';
-    return raw.toLowerCase();
-};
-
-
-const formatTime = (seconds) => {
-    if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
-    const s = Math.floor(seconds);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = s % 60;
-    if (h > 0) {
-        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
-    }
-    return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
-};
-
-// Extract a 3-letter ISO-639-2 language code from a VLC track name. Tracks are
-// usually labelled "English (AC3 5.1)", "Hindi - HD", "spa", etc. Returns '' if
-// nothing matches.
-const extractLangCode = (name) => {
-    if (!name) return '';
-    const lower = String(name).toLowerCase();
-    // Explicit ISO codes: "eng", "hin", "spa", ...
-    const isoMatch = lower.match(/\b(eng|hin|spa|fre|fra|ger|deu|ita|por|rus|jpn|kor|chi|zho|tam|tel|mal|kan|ara|tha|vie|ind|msa|tur|pol|nld|dut|swe|fin|nor|dan|hun|cze|ces|rum|ron|gre|ell|heb|ukr|bul|hrv|slk|slv|est|lav|lit)\b/);
-    if (isoMatch) return isoMatch[1];
-    // Full names -> codes
-    const dict = {
-        english: 'eng', hindi: 'hin', spanish: 'spa', french: 'fre', german: 'ger',
-        italian: 'ita', portuguese: 'por', russian: 'rus', japanese: 'jpn',
-        korean: 'kor', chinese: 'chi', tamil: 'tam', telugu: 'tel',
-        malayalam: 'mal', kannada: 'kan', arabic: 'ara', thai: 'tha',
-        vietnamese: 'vie', indonesian: 'ind', malay: 'msa', turkish: 'tur',
-    };
-    for (const [word, code] of Object.entries(dict)) {
-        if (lower.includes(word)) return code;
-    }
-    return '';
-};
-
-const formatBytes = (bytes) => {
-    if (bytes == null || bytes <= 0) return '0 B';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-};
-
-const setFileIdxInUrl = (rawUrl, idx) => {
-    if (!rawUrl) return '';
-    try {
-        const separator = rawUrl.includes('?') ? '&' : '?';
-        if (/fileIdx=\d+/i.test(rawUrl)) {
-            return rawUrl.replace(/fileIdx=\d+/i, `fileIdx=${idx}`);
-        } else {
-            return `${rawUrl}${separator}fileIdx=${idx}`;
-        }
-    } catch (_) {
-        return rawUrl;
-    }
-};
-
-const LOCAL_GATEWAY_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
-// Pattern to quickly detect if a URL points to the local torrent gateway.
-const GATEWAY_URL_PATTERN = /^https?:\/\/(127\.0\.0\.1|localhost|::1)[:/]/i;
-// Safe URL parser: some JS engines (Hermes older versions) may not expose
-// the global `URL` constructor in release builds. Use a guarded approach
-// and fall back to a lightweight regex-based extractor for essential fields.
-const safeParseUrl = (raw) => {
-    if (!raw || typeof raw !== 'string') return null;
-    try {
-        if (typeof URL === 'function' || (typeof globalThis !== 'undefined' && typeof globalThis.URL === 'function')) {
-            const p = new URL(raw);
-            return {
-                href: p.href,
-                origin: p.origin,
-                hostname: p.hostname,
-                protocol: p.protocol,
-                port: p.port,
-                searchParams: p.searchParams,
-            };
-        }
-    } catch (_) {
-        // fall through to regex fallback
-    }
-
-    // Fallback: parse origin and query string using regex (best-effort).
-    try {
-        const m = raw.match(/^(https?:)\/\/([^/\s?#]+)(?:[/?#]|$)/i);
-        const origin = m ? (m[1] + '//' + m[2]) : '';
-        const queryMatch = raw.split('?')[1] || '';
-        const params = new Map();
-        if (queryMatch) {
-            const qs = queryMatch.split('#')[0];
-            qs.split('&').forEach((pair) => {
-                const [k, v] = pair.split('=');
-                if (k) params.set(decodeURIComponent(k), decodeURIComponent(v || ''));
-            });
-        }
-        return { href: raw, origin, hostname: (m && m[2]) || '', protocol: (m && m[1]) || '', port: '', searchParams: params };
-    } catch (_) {
-        return null;
-    }
-};
-
-const getGatewaySessionFromUrl = (rawUrl) => {
-    if (!rawUrl || typeof rawUrl !== 'string') return null;
-    try {
-        const parsed = safeParseUrl(rawUrl);
-        if (!parsed) return null;
-        // searchParams may be a URLSearchParams instance or our Map fallback
-        let infoHash = null;
-        let fileIdx = null;
-        if (parsed.searchParams) {
-            if (typeof parsed.searchParams.get === 'function') {
-                infoHash = parsed.searchParams.get('infoHash');
-                fileIdx = parsed.searchParams.get('fileIdx');
-            } else if (parsed.searchParams instanceof Map) {
-                infoHash = parsed.searchParams.get('infoHash');
-                fileIdx = parsed.searchParams.get('fileIdx');
-            }
-        }
-        if (!infoHash) return null;
-        const isGateway = LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname) || rawUrl.includes('/api/stream');
-        if (!isGateway) return null;
-        const origin = parsed.origin && parsed.origin !== 'null'
-            ? parsed.origin
-            : (parsed.protocol + '//' + parsed.hostname + (parsed.port ? (':' + parsed.port) : ''));
-        return { infoHash, fileIdx, origin: String(origin).replace(/\/$/, '') };
-    } catch (_) {
-        return null;
-    }
-};
-
-const pauseGatewaySession = (rawUrl) => {
-    const session = getGatewaySessionFromUrl(rawUrl);
-    if (!session) return;
-    fetch(session.origin + '/api/pause?infoHash=' + encodeURIComponent(session.infoHash)).catch(() => { });
-};
-
-const resumeGatewaySession = async (rawUrl) => {
-    const session = getGatewaySessionFromUrl(rawUrl);
-    if (!session) return null;
-    try {
-        const fileParam = session.fileIdx !== null && session.fileIdx !== undefined
-            ? `&fileIdx=${encodeURIComponent(session.fileIdx)}`
-            : '';
-        const res = await fetch(`${session.origin}/api/resume?infoHash=${encodeURIComponent(session.infoHash)}${fileParam}`);
-        const data = await res.json();
-        return data;
-    } catch (_) {
-        return null;
-    }
-};
-
-const destroyGatewaySession = (rawUrl) => {
-    const session = getGatewaySessionFromUrl(rawUrl);
-    if (!session) return;
-    fetch(session.origin + '/api/destroy?infoHash=' + encodeURIComponent(session.infoHash)).catch(() => { });
-};
-
-const isLocalGatewayStreamUrl = (rawUrl) => Boolean(getGatewaySessionFromUrl(rawUrl));
-
-const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
-const EMBEDDED_GATEWAY_HOST = '127.0.0.1:3045';
-
-const parseGatewayTarget = (value) => {
-    if (!value || typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    try {
-        const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-        const parsed = new URL(withScheme);
-        if (!parsed.hostname) return null;
-        const port = Number(parsed.port);
-        return { host: parsed.hostname, port: Number.isInteger(port) && port > 0 ? port : 3045 };
-    } catch (_) {
-        const cleaned = trimmed.replace(/^https?:\/\//i, '').split('/')[0];
-        const [host, rawPort] = cleaned.split(':');
-        const port = Number(rawPort);
-        if (!host) return null;
-        return { host, port: Number.isInteger(port) && port > 0 ? port : 3045 };
-    }
-};
-
-const buildGatewayTorrentUrl = (target, infoHash, fileIdx, trackers = []) => {
-    if (!target || !target.host || !infoHash) return '';
-    const queryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
-    if (fileIdx !== undefined && fileIdx !== null && `${fileIdx}` !== '') {
-        queryParts.push(`fileIdx=${encodeURIComponent(String(fileIdx))}`);
-    }
-    if (Array.isArray(trackers)) {
-        trackers.forEach((t) => {
-            if (t) queryParts.push(`tr=${encodeURIComponent(t)}`);
-        });
-    }
-    return `http://${target.host}:${target.port}/api/stream?${queryParts.join('&')}`;
-};
-
-const findTorrentFileForEpisode = (files, seasonNum, episodeNum) => {
-    if (!Array.isArray(files) || files.length === 0) return -1;
-    const sNum = Number(seasonNum);
-    const eNum = Number(episodeNum);
-
-    const validVideoFiles = files.map((file, originalIdx) => ({ file, originalIdx }))
-        .filter(({ file }) => {
-            const name = (file?.name || '').toLowerCase();
-            if (name.includes('sample') || name.includes('.nfo') || name.includes('.txt') || name.includes('.srt')) {
-                return false;
-            }
-            if (/\.(mkv|mp4|avi|webm|mov|m4v|ts)$/i.test(name)) return true;
-            return (file?.length || 0) > 50 * 1024 * 1024;
-        });
-
-    if (validVideoFiles.length === 0) return -1;
-
-    // 1. Precise match: S01E02, S1E2, 1x02, or S01 - E02
-    const seRegex = new RegExp(`(?:s0?${sNum}[._\\s-]*e0?${eNum}|${sNum}x0?${eNum})\\b`, 'i');
-    let match = validVideoFiles.find(({ file }) => seRegex.test(file.name));
-    if (match) return match.originalIdx;
-
-    // 2. Explicit episode marker: E02, EP02, Episode 02, Ep. 02
-    const epRegex = new RegExp(`(?:\\bep?\\.?|episode|part)[._\\s-]*0?${eNum}\\b`, 'i');
-    match = validVideoFiles.find(({ file }) => epRegex.test(file.name));
-    if (match) return match.originalIdx;
-
-    // 3. Isolated episode number, e.g. " - 02 ", "[02]", ".02."
-    const isolatedRegex = new RegExp(`(?:[._\\s-\\[(])0?${eNum}(?:[._\\s-\\])])`, 'i');
-    match = validVideoFiles.find(({ file }) => isolatedRegex.test(file.name));
-    if (match) return match.originalIdx;
-
-    return -1;
-};
-
-const normalizeGatewayHost = (value) => {
-    if (!value || typeof value !== 'string') return '';
-    return value.trim().replace(/^https?:\/\//i, '').split('/')[0];
-};
-
-const resolvePlayableUrl = async (rawUrl) => {
-    if (!rawUrl) return rawUrl;
-    try {
-        const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
-        const normalizedHost = normalizeGatewayHost(storedHost || '');
-        if (normalizedHost) {
-            return rawUrl.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost|::1)([:/])/i, `$1${normalizedHost}$3`);
-        }
-        const parsed = (() => { try { return new URL(rawUrl); } catch (_) { return null; } })();
-        if (parsed && LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname)) {
-            try {
-                const ipInfo = await Network.getIpAddressAsync();
-                if (ipInfo && ipInfo !== '0.0.0.0' && ipInfo !== '127.0.0.1') {
-                    parsed.hostname = ipInfo;
-                    return parsed.toString();
-                }
-            } catch (_) {}
-        }
-        return rawUrl;
-    } catch (_) { return rawUrl; }
-};
-
-// --- Sub-components -----------------------------------------------------------
-const ChipButton = React.memo(({ icon, label, onPress, accent = false, family = 'ionicons' }) => (
-    <TouchableOpacity
-        style={[styles.chipButton, accent && styles.chipButtonAccent]}
-        onPress={onPress}
-        activeOpacity={0.82}
-        hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
-        accessibilityRole="button"
-    >
-        {family === 'material'
-            ? <MaterialIcons name={icon} size={16} color={accent ? '#001019' : '#fff'} />
-            : <Ionicons name={icon} size={16} color={accent ? '#001019' : '#fff'} />}
-        <Text style={[styles.chipLabel, accent && styles.chipLabelAccent]}>{label}</Text>
-    </TouchableOpacity>
-));
-
-
-// LiveClockHud is extracted as an isolated React.memo component with its own 10s timer
-// so that the clock update never triggers a root re-render of PlayerScreen.
-const LiveClockHud = React.memo(({ clockMode, endsAtText, onCycleClockMode }) => {
-    const [clockTime, setClockTime] = useState(() => {
-        const d = new Date();
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    });
-    useEffect(() => {
-        const timer = setInterval(() => {
-            const d = new Date();
-            setClockTime(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-        }, 10000);
-        return () => clearInterval(timer);
-    }, []);
-
-    return (
-        <TouchableOpacity
-            style={styles.clockPill}
-            onPress={onCycleClockMode}
-            activeOpacity={0.75}
-            accessibilityLabel="Toggle clock display"
-        >
-            <Ionicons name="time-outline" size={12} color="rgba(255, 255, 255, 0.7)" />
-            <Text style={styles.clockPillText}>
-                {clockMode === 'clock'
-                    ? clockTime
-                    : clockMode === 'ends' && endsAtText
-                        ? endsAtText
-                        : `${clockTime}${endsAtText ? ` • ${endsAtText}` : ''}`}
-            </Text>
-        </TouchableOpacity>
-    );
-});
-
-// BottomMenuRow is extracted as a React.memo component so it never re-renders
-// on every VLC progress tick (currentTime changes). On Android TV the JS thread
-// is slower; without memoization the ScrollView inside re-measured and re-laid
-// out every ~250ms which was one of the main causes of player unresponsiveness.
-const BottomMenuRow = React.memo(({
-    torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
-    contentFit = 'contain', _muted = false, _isExternalLoading = false,
-    _isSeries = false, _hasEpisodes = false, _onEpisodesOpen,
-    _nextEpisodeObj = null, _onNextEpisode,
-    onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
-    onCycleContentFit, _onExternalPlay, _onTrimOpen,
-    audioLabel, activeQualityLabel, activeVideoHeight = 0,
-    accentColor = '#3B82F6',
-    sleepTimerMinutes = null,
-    _sleepRemainingSec = null,
-    _onSleepOpen,
-    _isRepeat = false,
-    _onToggleRepeat,
-    onTakeSnapshot,
-    availableAudioTracksCount = 0,
-    selectedAudioTrack = -1,
-    _streamsCount = 0,
-    _onStreamsOpen,
-    onMoreOpen,
-    onPip,
-    showFit: propShowFit,
-    showSpeed: propShowSpeed,
-    showPip: propShowPip,
-    showSnapshot: propShowSnapshot,
-    showFiles: propShowFiles,
-}) => {
-    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-    const isPortrait = windowWidth < windowHeight;
-    const availableWidth = isPortrait ? windowWidth : Math.max(windowWidth, windowHeight);
-
-    // Responsive single-line overflow control:
-    // Core controls (Audio, Subtitles, Quality, More) always stay on the main bar in one line.
-    // Additional buttons are progressively displayed when screen width allows.
-    // Overflow/leftover buttons are cleanly accessible in the "More" options modal.
-    const showFit = typeof propShowFit === 'boolean' ? propShowFit : (availableWidth >= 460); // showFit = availableWidth >= 460
-    const showSpeed = typeof propShowSpeed === 'boolean' ? propShowSpeed : (availableWidth >= 560); // showSpeed = availableWidth >= 560
-    const showPip = typeof propShowPip === 'boolean' ? propShowPip : (availableWidth >= 670); // showPip = availableWidth >= 670
-    const showSnapshot = typeof propShowSnapshot === 'boolean' ? propShowSnapshot : (availableWidth >= 780); // showSnapshot = availableWidth >= 780
-    const showFiles = typeof propShowFiles === 'boolean' ? propShowFiles : (availableWidth >= 880 && torrentFilesCount > 1);
-
-    const subtitleLabel = selectedTextTrack === -1
-        ? 'None'
-        : (() => {
-            const found = availableTextTracks.find(t => t.id === selectedTextTrack);
-            const name = found?.name;
-            if (!name) return `Track ${selectedTextTrack}`;
-            const lower = name.toLowerCase();
-            if (lower.includes('hindi') || lower === 'hi' || lower === 'hin') return 'Hindi';
-            if (lower.includes('english') || lower === 'en' || lower === 'eng') return 'English';
-            if (lower.includes('spanish') || lower === 'es' || lower === 'esp' || lower === 'spa') return 'Spanish';
-            if (lower.includes('french') || lower === 'fr' || lower === 'fra') return 'French';
-            if (lower.includes('german') || lower === 'de' || lower === 'ger') return 'German';
-            if (lower.includes('tamil') || lower === 'ta' || lower === 'tam') return 'Tamil';
-            if (lower.includes('telugu') || lower === 'te' || lower === 'tel') return 'Telugu';
-            if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'Korean';
-            if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'Japanese';
-            return name.length > 10 ? name.slice(0, 10) : name;
-        })();
-
-    const isQualityCustom = QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0;
-    const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
-    const isAspectCustom = contentFit !== 'contain';
-    const isAudioActive = selectedAudioTrack !== -1 || availableAudioTracksCount > 1 || (Boolean(audioLabel) && !audioLabel.includes('Default') && !audioLabel.includes('AUD'));
-    const isMoreActive = Boolean(sleepTimerMinutes);
-    const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
-
-    return (
-        <View style={styles.bottomMenuScroll}>
-            <View style={styles.bottomMenuRow}>
-                {/* 1. Audio Track */}
-                <TouchableOpacity
-                    style={styles.menuButton}
-                    onPress={onAudioOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel="Audio Track"
-                >
-                    <MaterialCommunityIcons
-                        name="waveform"
-                        size={18}
-                        color={isAudioActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                    />
-                    <Text style={[styles.menuButtonText, isAudioActive && { color: accentColor }]} numberOfLines={1}>
-                        {displayAudioLabel}
-                    </Text>
-                </TouchableOpacity>
-
-                {/* 2. Subtitles Track */}
-                <TouchableOpacity
-                    style={styles.menuButton}
-                    onPress={onSubtitleOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel="Subtitles"
-                >
-                    <MaterialCommunityIcons
-                        name="subtitles-outline"
-                        size={18}
-                        color={selectedTextTrack !== -1 ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                    />
-                    <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]} numberOfLines={1}>
-                        {subtitleLabel}
-                    </Text>
-                </TouchableOpacity>
-
-                {/* 3. Playback Speed (conditionally visible on bar, always in More) */}
-                {showSpeed && (
-                    <TouchableOpacity
-                        style={styles.menuButton}
-                        onPress={onSpeedOpen}
-                        activeOpacity={0.7}
-                        accessibilityLabel="Playback Speed"
-                    >
-                        <Ionicons
-                            name="speedometer-outline"
-                            size={16}
-                            color={isSpeedCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                        />
-                        <Text style={[styles.menuButtonText, isSpeedCustom && { color: accentColor }]} numberOfLines={1}>
-                            {`${SPEED_OPTIONS[speedIndex]}x`}
-                        </Text>
-                    </TouchableOpacity>
-                )}
-
-                {/* 4. Picture in Picture (conditionally visible on bar, always in More) */}
-                {showPip && (
-                    <TouchableOpacity
-                        style={styles.menuButton}
-                        onPress={onPip}
-                        activeOpacity={0.7}
-                        accessibilityLabel="Picture in Picture"
-                    >
-                        <MaterialCommunityIcons
-                            name="picture-in-picture-bottom-right-outline"
-                            size={18}
-                            color="rgba(255, 255, 255, 0.85)"
-                        />
-                        <Text style={styles.menuButtonText} numberOfLines={1}>PIP</Text>
-                    </TouchableOpacity>
-                )}
-
-                {/* 5. Quality / Resolution (always on bar) */}
-                <TouchableOpacity
-                    style={styles.menuButton}
-                    onPress={onQualityOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel="Quality"
-                >
-                    <MaterialCommunityIcons
-                        name="high-definition"
-                        size={19}
-                        color={isQualityCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                    />
-                    <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]} numberOfLines={1}>
-                        {activeQualityLabel}
-                    </Text>
-                </TouchableOpacity>
-
-                {/* 6. Aspect Ratio / Content Fit (conditionally visible on bar, always in More) */}
-                {showFit && (
-                    <TouchableOpacity
-                        style={styles.menuButton}
-                        onPress={onCycleContentFit}
-                        activeOpacity={0.7}
-                        accessibilityLabel="Aspect Ratio"
-                    >
-                        <MaterialCommunityIcons
-                            name="fit-to-screen-outline"
-                            size={18}
-                            color={isAspectCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                        />
-                        <Text style={[styles.menuButtonText, isAspectCustom && { color: accentColor }]} numberOfLines={1}>
-                            {CONTENT_FIT_LABELS[contentFit]}
-                        </Text>
-                    </TouchableOpacity>
-                )}
-
-                {/* 7. Quick snapshot action (conditionally visible on bar, always in More) */}
-                {showSnapshot && (
-                    <TouchableOpacity
-                        style={styles.menuButton}
-                        onPress={onTakeSnapshot}
-                        activeOpacity={0.7}
-                        accessibilityLabel="Take Snapshot"
-                    >
-                        <Ionicons name="camera-outline" size={17} color="rgba(255, 255, 255, 0.85)" />
-                        <Text style={styles.menuButtonText} numberOfLines={1}>Snapshot</Text>
-                    </TouchableOpacity>
-                )}
-
-                {/* 8. Torrent Files (if multi-file torrent and wide screen; always in More) */}
-                {showFiles && (
-                    <TouchableOpacity
-                        style={styles.menuButton}
-                        onPress={onFilesOpen}
-                        activeOpacity={0.7}
-                        accessibilityLabel={`Files (${torrentFilesCount})`}
-                    >
-                        <Ionicons name="list-outline" size={16} color={accentColor} />
-                        <Text style={[styles.menuButtonText, { color: accentColor }]} numberOfLines={1}>
-                            {`Files (${torrentFilesCount})`}
-                        </Text>
-                    </TouchableOpacity>
-                )}
-
-                {/* 9. More Options / Quick Settings (Always present at the end of the line) */}
-                <TouchableOpacity
-                    style={styles.menuButton}
-                    onPress={onMoreOpen}
-                    activeOpacity={0.7}
-                    accessibilityLabel="More Options"
-                >
-                    <Ionicons
-                        name="ellipsis-horizontal-circle-outline"
-                        size={16}
-                        color={isMoreActive ? accentColor : 'rgba(255, 255, 255, 0.85)'}
-                    />
-                    <Text style={[styles.menuButtonText, isMoreActive && { color: accentColor }]} numberOfLines={1}>
-                        More
-                    </Text>
-                    {isMoreActive && (
-                        <View style={[styles.activeDotIndicator, { backgroundColor: accentColor }]} />
-                    )}
-                </TouchableOpacity>
-            </View>
-        </View>
-    );
-});
-
-// --- Memoized Episode List Row (Vega Parity) -----------------------------------
-const PlayerEpisodeItem = React.memo(({
-    ep,
-    idx,
-    isActive,
-    fallbackUri,
-    imdbId,
-    onSelect,
-    accentColor = '#3B82F6',
-}) => {
-    const [imgError, setImgError] = useState(false);
-    if (!ep) return null;
-    const epSeason = ep.season ?? 1;
-    const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
-
-    let rawThumb = ep.thumbnail || ep.still_path || ep.image || ep.poster || null;
-    if (rawThumb && typeof rawThumb === 'string') {
-        rawThumb = rawThumb.trim();
-        if (rawThumb.startsWith('//')) {
-            rawThumb = `https:${rawThumb}`;
-        } else if (/^http:\/\//i.test(rawThumb)) {
-            rawThumb = rawThumb.replace(/^http:\/\//i, 'https://');
-        } else if (!rawThumb.startsWith('http://') && !rawThumb.startsWith('https://')) {
-            rawThumb = `https://image.tmdb.org/t/p/w300/${rawThumb.replace(/^\/+/, '')}`;
-        }
-    } else {
-        rawThumb = null;
-    }
-
-    // High-resolution CDN Episode Still via Metahub (covers all IMDb series)
-    const metahubEpisodeStill = (imdbId && /^tt\d+/.test(imdbId))
-        ? `https://episodes.metahub.space/${imdbId}/${epSeason}/${epNumber}/w300.jpg`
-        : null;
-
-    const secureFallback = fallbackUri && typeof fallbackUri === 'string'
-        ? (fallbackUri.startsWith('//') ? `https:${fallbackUri}` : (/^http:\/\//i.test(fallbackUri) ? fallbackUri.replace(/^http:\/\//i, 'https://') : fallbackUri))
-        : null;
-
-    const primaryUri = rawThumb || metahubEpisodeStill;
-    const finalUri = (!imgError && primaryUri) ? primaryUri : secureFallback;
-
-    return (
-        <TouchableOpacity
-            style={[
-                styles.trackButton,
-                { marginVertical: 4, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
-                isActive && styles.trackButtonActive
-            ]}
-            onPress={() => onSelect({ season: epSeason, episode: epNumber, title: ep.title || ep.name })}
-            activeOpacity={0.75}
-        >
-            <View style={styles.episodeThumbWrapper}>
-                {finalUri ? (
-                    <Image
-                        source={{ uri: finalUri }}
-                        recyclingKey={finalUri}
-                        style={styles.episodeThumb}
-                        contentFit="cover"
-                        cachePolicy="memory-disk"
-                        onError={() => {
-                            if (!imgError && secureFallback && finalUri !== secureFallback) {
-                                setImgError(true);
-                            }
-                        }}
-                    />
-                ) : (
-                    <View style={styles.episodeThumb}>
-                        <Ionicons name="film-outline" size={16} color="rgba(255,255,255,0.4)" />
-                    </View>
-                )}
-                <View style={styles.episodeThumbPill}>
-                    <Text style={styles.episodeThumbPillText}>{`E${epNumber}`}</Text>
-                </View>
-            </View>
-            <View style={{ flex: 1 }}>
-                <Text style={[styles.trackButtonText, { marginLeft: 0, fontSize: 13 }, isActive && styles.trackButtonTextActive]} numberOfLines={1}>
-                    {`S${epSeason} E${epNumber} • ${ep.title || ep.name || `Episode ${epNumber}`}`}
-                </Text>
-                {ep.overview || ep.description ? (
-                    <Text style={[styles.fileSizeText, { fontSize: 11, marginTop: 2 }, isActive && styles.fileSizeTextActive]} numberOfLines={2}>
-                        {ep.overview || ep.description}
-                    </Text>
-                ) : null}
-            </View>
-            {isActive && (
-                <Ionicons name="play-circle" size={22} color={accentColor || '#3B82F6'} />
-            )}
-        </TouchableOpacity>
-    );
-});
+// --- Constants, helpers, sub-components & styles live in ./player/ ------------
 
 // --- Main PlayerScreen --------------------------------------------------------
 export default function PlayerScreen() {
@@ -1526,9 +752,40 @@ export default function PlayerScreen() {
     const [contentFit, setContentFit] = useState('cover');
     // Tap-to-toggle: 'elapsed' shows currentTime; 'remaining' shows duration - currentTime.
     const [timeMode, setTimeMode] = useState('elapsed');
-    // External subtitle file picked from device storage (SRT/VTT/TTML).
-    const [externalSubtitleUri, setExternalSubtitleUri] = useState(null);
-    const [externalSubtitleName, setExternalSubtitleName] = useState('');
+    const showQuickToastRef = useRef(null);
+    const showQuickToastProxy = useCallback((msg, icon) => showQuickToastRef.current?.(msg, icon), []);
+    const {
+        externalSubtitleUri,
+        externalSubtitleName,
+        selectedTextTrack,
+        setSelectedTextTrack,
+        subtitleMenuOpen,
+        setSubtitleMenuOpen,
+        availableTextTracks,
+        setAvailableTextTracks,
+        pickExternalSubtitle,
+        clearExternalSubtitle,
+        onlineSubOpen,
+        setOnlineSubOpen,
+        onlineSubQuery,
+        setOnlineSubQuery,
+        onlineSubLang,
+        setOnlineSubLang,
+        onlineSubResults,
+        onlineSubLoading,
+        onlineSubError,
+        downloadingSubId,
+        runOnlineSubtitleSearch,
+        applyOnlineSubtitle,
+        openOnlineSubtitleSearch,
+    } = usePlayerSubtitles({
+        imdbId,
+        defaultQuery: mediaTitle || cleanTitle(title) || '',
+        isSeries,
+        season: currentSeason,
+        episode: currentEpisode,
+        showQuickToast: showQuickToastProxy,
+    });
     // Preferred audio language code from settings - "eng", "hin", "jpn" etc.
     // Used to auto-pick an embedded audio track on load.
     const preferredAudioLangRef = useRef(null);
@@ -1556,13 +813,7 @@ export default function PlayerScreen() {
     const [lastInteraction, setLastInteraction] = useState(0);
 
     // Torrent Files list (Deep Scan)
-    const [torrentFiles, setTorrentFiles] = useState([]);
-    const [filesModalOpen, setFilesModalOpen] = useState(false);
-
-    // Subtitles track selection
-    const [selectedTextTrack, setSelectedTextTrack] = useState(-1);
-    const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false);
-    const [availableTextTracks, setAvailableTextTracks] = useState([]);
+    const { torrentFiles, filesModalOpen, setFilesModalOpen } = useGatewayDeepScan(safeUrl);
 
     // Embedded Audio track selection
     const [selectedVlcAudioTrack, setSelectedVlcAudioTrack] = useState(-1);
@@ -1994,41 +1245,6 @@ export default function PlayerScreen() {
             unlockHideTimerRef.current = null;
         }
         setIsControlsVisible(true);
-    }, []);
-
-    // Let the user attach an external SRT/VTT/TTML file as a subtitle track.
-    const pickExternalSubtitle = useCallback(async () => {
-        try {
-            const result = await DocumentPicker.getDocumentAsync({
-                type: [
-                    'text/plain',
-                    'text/vtt',
-                    'application/x-subrip',
-                    'text/srt',
-                    'application/ttml+xml',
-                ],
-                copyToCacheDirectory: true,
-                multiple: false,
-            });
-            if (result.canceled || !result.assets || result.assets.length === 0) return;
-            const asset = result.assets[0];
-            const name = asset.name || '';
-            const lower = name.toLowerCase();
-            if (!/\.(srt|vtt|ttml|dfxp|xml|ass|ssa|sub)$/i.test(lower)) {
-                Alert.alert('Unsupported file', 'Please pick a .srt, .vtt or .ttml subtitle file.');
-                return;
-            }
-            setExternalSubtitleUri(asset.uri);
-            setExternalSubtitleName(name);
-            Alert.alert('Subtitle added', name);
-        } catch (e) {
-            console.warn('[PlayerScreen] pickExternalSubtitle error:', e?.message || e);
-        }
-    }, []);
-
-    const clearExternalSubtitle = useCallback(() => {
-        setExternalSubtitleUri(null);
-        setExternalSubtitleName('');
     }, []);
 
     // Persist the most recent embedded track id and the language code derived
@@ -2512,43 +1728,6 @@ export default function PlayerScreen() {
         };
     }, [isPlaying, isBuffering, url, trimModalOpen, trimActive, safeUrl]);
 
-    // Deep Scan effect to query files within torrent gateway
-    useEffect(() => {
-        const session = getGatewaySessionFromUrl(safeUrl);
-        if (!session) {
-            setTorrentFiles([]);
-            return;
-        }
-        let active = true;
-        let pollTimer = null;
-
-        const fetchStatus = async () => {
-            try {
-                const res = await fetch(`${session.origin}/api/status?infoHash=${encodeURIComponent(session.infoHash)}`);
-                if (!active) return;
-                const data = await res.json();
-                if (data && data.status === 'ok' && data.files && data.files.length > 0) {
-                    setTorrentFiles(data.files);
-                    if (data.ready) {
-                        return; // stop polling
-                    }
-                }
-            } catch (err) {
-                console.warn('[PlayerScreen] Deep Scan fetch failed:', err);
-            }
-            if (active) {
-                pollTimer = setTimeout(fetchStatus, 3000);
-            }
-        };
-
-        fetchStatus();
-
-        return () => {
-            active = false;
-            if (pollTimer) clearTimeout(pollTimer);
-        };
-    }, [safeUrl]);
-
     const selectFile = useCallback((index) => {
         streamRefreshRequestRef.current += 1;
         const newUrl = setFileIdxInUrl(safeUrl, index);
@@ -2671,6 +1850,7 @@ export default function PlayerScreen() {
             });
         }, 1800);
     }, [quickToastAnim]);
+    showQuickToastRef.current = showQuickToast;
 
     // Snapshot camera flash animation & trigger
     const snapshotFlashAnim = useRef(new Animated.Value(0)).current;
@@ -2726,58 +1906,37 @@ export default function PlayerScreen() {
         });
     }, [showQuickToast]);
 
-    // Sleep Timer (Off, 15m, 30m, 45m, 60m, 90m, 'end')
-    const [sleepTimerMinutes, setSleepTimerMinutes] = useState(null);
-    const [sleepRemainingSec, setSleepRemainingSec] = useState(null);
-    const [sleepModalOpen, setSleepModalOpen] = useState(false);
-    const sleepTimerIntervalRef = useRef(null);
+    // Sleep Timer (Off, 15m, 30m, 45m, 60m, 90m, 'end').
+    const sleepExpireRef = useRef(null);
 
-    const handleSetSleepTimer = useCallback((min) => {
-        setSleepModalOpen(false);
-        if (sleepTimerIntervalRef.current) {
-            clearInterval(sleepTimerIntervalRef.current);
-            sleepTimerIntervalRef.current = null;
+    // Pause exactly like a manual pause (incl. saving the resume position) so a
+    // viewer who fell asleep finds Continue Watching at the right spot, and
+    // cancel any pending auto-next countdown.
+    sleepExpireRef.current = () => {
+        autoNextCancelRef.current?.();
+        const pos = seekPositionRef.current;
+        const dur = vlcDurationRef.current;
+        setIsPlaying(false);
+        setIsControlsVisible(true);
+        if (routeId && pos > 5) {
+            void saveCurrentProgress(pos, dur);
         }
-        if (!min) {
-            setSleepTimerMinutes(null);
-            setSleepRemainingSec(null);
-            showQuickToast('Sleep timer turned off', 'moon-outline');
-            return;
-        }
-        if (min === 'end') {
-            setSleepTimerMinutes('end');
-            setSleepRemainingSec('end');
-            showQuickToast('Sleep timer: End of video', 'moon');
-            return;
-        }
-        const totalSec = min * 60;
-        setSleepTimerMinutes(min);
-        setSleepRemainingSec(totalSec);
-        showQuickToast(`Sleep timer: ${min} min`, 'moon');
+        showQuickToast('Sleep timer: Playback paused', 'bed-outline');
+    };
 
-        sleepTimerIntervalRef.current = setInterval(() => {
-            setSleepRemainingSec((prev) => {
-                if (typeof prev !== 'number' || prev <= 1) {
-                    if (sleepTimerIntervalRef.current) {
-                        clearInterval(sleepTimerIntervalRef.current);
-                        sleepTimerIntervalRef.current = null;
-                    }
-                    setIsPlaying(false);
-                    setSleepTimerMinutes(null);
-                    showQuickToast('Sleep timer: Playback paused', 'bed-outline');
-                    return null;
-                }
-                return prev - 1;
-            });
-        }, 1000);
-    }, [showQuickToast]);
+    const {
+        sleepTimerMinutes,
+        setSleepTimerMinutes,
+        sleepRemainingSec,
+        setSleepRemainingSec,
+        sleepModalOpen,
+        setSleepModalOpen,
+        handleSetSleepTimer,
+        handleExtendSleepTimer,
+    } = useSleepTimer({ onExpireRef: sleepExpireRef, showQuickToast });
 
     useEffect(() => {
         return () => {
-            if (sleepTimerIntervalRef.current) {
-                clearInterval(sleepTimerIntervalRef.current);
-                sleepTimerIntervalRef.current = null;
-            }
             if (quickToastTimerRef.current) {
                 clearTimeout(quickToastTimerRef.current);
                 quickToastTimerRef.current = null;
@@ -5037,16 +4196,6 @@ export default function PlayerScreen() {
         return Array.isArray(streamsList) && streamsList.length > 1 && selectedStreamIndex >= 0 && selectedStreamIndex < streamsList.length - 1;
     }, [streamsList, selectedStreamIndex]);
 
-    const handleTryNextSource = useCallback(() => {
-        if (!canTryNextSource) return;
-        const nextIdx = selectedStreamIndex + 1;
-        const nextStream = streamsList[nextIdx];
-        if (nextStream) {
-            setErrorMsg('');
-            handleSwitchStream(nextStream, nextIdx);
-        }
-    }, [canTryNextSource, selectedStreamIndex, streamsList, handleSwitchStream]);
-
     const handleSwitchStream = useCallback(async (newStream, idx) => {
         streamRefreshRequestRef.current += 1;
         let streamUrl = newStream.url || newStream.link || null;
@@ -5095,6 +4244,16 @@ export default function PlayerScreen() {
         setIsBuffering(true);
         setRetryKey(k => k + 1);
     }, [resetInitialLoadState, safeUrl, currentTime, navigation]);
+
+    const handleTryNextSource = useCallback(() => {
+        if (!canTryNextSource) return;
+        const nextIdx = selectedStreamIndex + 1;
+        const nextStream = streamsList[nextIdx];
+        if (nextStream) {
+            setErrorMsg('');
+            handleSwitchStream(nextStream, nextIdx);
+        }
+    }, [canTryNextSource, selectedStreamIndex, streamsList, handleSwitchStream]);
 
     const handleSelectQualityOption = useCallback(async (option) => {
         if (option.isStreamSwitch && option.stream) {
@@ -5671,7 +4830,8 @@ export default function PlayerScreen() {
     // Natural end of playback: handle repeat mode, sleep timer at end,
     // drop finished episode from Continue Watching, and auto-advance.
     const onVlcEnd = useCallback(() => {
-        if (isRepeat) {
+        // "End of Video" sleep timer wins over repeat mode (otherwise it loops all night).
+        if (isRepeat && sleepTimerMinutes !== 'end') {
             // Replay from beginning
             if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
                 try { vlcPlayerRef.current.seek(1e-8); } catch (_) {}
@@ -5683,14 +4843,6 @@ export default function PlayerScreen() {
             showQuickToast('Replaying video (Repeat mode)', 'repeat');
             return;
         }
-        if (sleepTimerMinutes === 'end') {
-            setIsPlaying(false);
-            setSleepTimerMinutes(null);
-            setSleepRemainingSec(null);
-            showQuickToast('Sleep timer: End of video reached', 'bed-outline');
-            return;
-        }
-
         const dur = getEffectiveDuration();
         const ct = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : lastProgressTimeRef.current);
         // A video is truly finished only if duration is valid and playback is near the end (within 30s or past 90%)
@@ -5731,10 +4883,19 @@ export default function PlayerScreen() {
                 void ContinueWatching.markWatched(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
             }
         } catch (_) {}
+        // "End of Video" sleep timer: checked only after the premature-end guard
+        // above, so a mid-episode stream hiccup is recovered instead of pausing,
+        // and it stops before auto-advancing to the next episode.
+        if (sleepTimerMinutes === 'end') {
+            setSleepTimerMinutes(null);
+            setSleepRemainingSec(null);
+            showQuickToast('Sleep timer: End of video reached', 'bed-outline');
+            return;
+        }
         if (isSeries && nextEpisodeObj) {
             beginAutoNext();
         }
-    }, [isRepeat, sleepTimerMinutes, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast, getEffectiveDuration, currentTime, saveCurrentProgress, startErrorDebounce]);
+    }, [isRepeat, sleepTimerMinutes, setSleepTimerMinutes, setSleepRemainingSec, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast, getEffectiveDuration, currentTime, saveCurrentProgress, startErrorDebounce]);
 
     // No URL guard
     if (!url) {
@@ -6135,7 +5296,7 @@ export default function PlayerScreen() {
                                     >
                                         <Ionicons name="moon" size={11} color={accentColor} />
                                         <Text style={[styles.clockPillText, { color: accentColor }]}>
-                                            {sleepTimerMinutes === 'end' ? 'End of Video' : `${Math.ceil(sleepRemainingSec / 60)}m`}
+                                            {formatSleepPill(sleepRemainingSec)}
                                         </Text>
                                     </TouchableOpacity>
                                 )}
@@ -6487,6 +5648,7 @@ export default function PlayerScreen() {
                                 activeVideoHeight={activeVideoHeight}
                                 accentColor={accentColor}
                                 isRepeat={isRepeat}
+                                sleepTimerMinutes={sleepTimerMinutes}
                                 sleepRemainingSec={sleepRemainingSec}
                                 onSleepOpen={() => setSleepModalOpen(true)}
                                 onTakeSnapshot={handleTakeSnapshot}
@@ -7445,8 +6607,15 @@ export default function PlayerScreen() {
                             >
                                 <Ionicons name="document-attach-outline" size={18} color={accentColor} />
                                 <Text style={styles.externalSubBtnText}>
-                                    {externalSubtitleUri ? 'Replace file' : 'Load .srt / .vtt file'}
+                                    {externalSubtitleUri ? 'Replace file' : 'Load .srt / .vtt'}
                                 </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={styles.externalSubBtn}
+                                onPress={openOnlineSubtitleSearch}
+                            >
+                                <Ionicons name="cloud-download-outline" size={18} color={accentColor} />
+                                <Text style={styles.externalSubBtnText}>Search Online</Text>
                             </TouchableOpacity>
                             {externalSubtitleUri ? (
                                 <TouchableOpacity
@@ -7513,6 +6682,101 @@ export default function PlayerScreen() {
                     </Pressable>
                 </Pressable>
             </Modal>
+
+            {/* Online Subtitles Search Modal (OpenSubtitles) */}
+            {onlineSubOpen && (
+                <Modal visible={onlineSubOpen} transparent animationType="fade" onRequestClose={() => setOnlineSubOpen(false)}>
+                    <Pressable style={styles.modalBackdrop} onPress={() => setOnlineSubOpen(false)}>
+                        <Pressable style={styles.modalCard} onPress={() => { }}>
+                            <Text style={styles.modalTitle}>Search Subtitles Online</Text>
+                            <View style={styles.modalHeaderBar} />
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                                <TextInput
+                                    value={onlineSubQuery}
+                                    onChangeText={setOnlineSubQuery}
+                                    placeholder="Movie or series title..."
+                                    placeholderTextColor="rgba(255,255,255,0.4)"
+                                    onSubmitEditing={() => runOnlineSubtitleSearch()}
+                                    style={{
+                                        flex: 1,
+                                        backgroundColor: 'rgba(255,255,255,0.08)',
+                                        color: '#fff',
+                                        borderRadius: 10,
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 8,
+                                        fontSize: 13,
+                                    }}
+                                />
+                                <TouchableOpacity
+                                    style={[styles.externalSubBtn, { flex: 0, paddingHorizontal: 14 }]}
+                                    onPress={() => runOnlineSubtitleSearch()}
+                                >
+                                    <Ionicons name="search" size={18} color={accentColor} />
+                                </TouchableOpacity>
+                            </View>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 36, marginBottom: 10 }}>
+                                <View style={{ flexDirection: 'row', gap: 6 }}>
+                                    {SUBTITLE_LANGUAGES.map((l) => {
+                                        const active = onlineSubLang === l.id;
+                                        return (
+                                            <TouchableOpacity
+                                                key={l.id}
+                                                onPress={() => { setOnlineSubLang(l.id); void runOnlineSubtitleSearch(l.id); }}
+                                                style={{
+                                                    paddingHorizontal: 10,
+                                                    paddingVertical: 5,
+                                                    borderRadius: 14,
+                                                    backgroundColor: active ? accentColor : 'rgba(255,255,255,0.08)',
+                                                }}
+                                            >
+                                                <Text style={{ color: '#fff', fontSize: 12, fontWeight: active ? '700' : '500' }}>
+                                                    {l.label}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+                            </ScrollView>
+                            {onlineSubError ? (
+                                <Text style={{ color: '#ff8a8a', fontSize: 12, marginBottom: 8 }}>{onlineSubError}</Text>
+                            ) : null}
+                            <ScrollView style={{ maxHeight: 220 }} keyboardShouldPersistTaps="handled">
+                                {onlineSubLoading ? (
+                                    <ActivityIndicator size="small" color={accentColor} style={{ marginVertical: 20 }} />
+                                ) : onlineSubResults.length === 0 ? (
+                                    <Text style={styles.noTracksText}>Tap search to fetch OpenSubtitles results.</Text>
+                                ) : (
+                                    onlineSubResults.map((subItem) => {
+                                        const isDownloading = downloadingSubId === subItem.id;
+                                        return (
+                                            <TouchableOpacity
+                                                key={subItem.id}
+                                                style={styles.trackButton}
+                                                onPress={() => applyOnlineSubtitle(subItem)}
+                                                disabled={Boolean(downloadingSubId)}
+                                            >
+                                                <Ionicons name="document-text-outline" size={18} color={accentColor} />
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.trackButtonText} numberOfLines={1}>
+                                                        {subItem.title}
+                                                    </Text>
+                                                    <Text style={{ color: 'rgba(255,255,255,0.55)', fontSize: 11 }} numberOfLines={1}>
+                                                        {subItem.language.toUpperCase()} • {subItem.detail}
+                                                    </Text>
+                                                </View>
+                                                {isDownloading && <ActivityIndicator size="small" color={accentColor} />}
+                                            </TouchableOpacity>
+                                        );
+                                    })
+                                )}
+                            </ScrollView>
+                            <TouchableOpacity style={styles.closeSettingsBtn} onPress={() => setOnlineSubOpen(false)}>
+                                <Text style={styles.closeSettingsText}>Close</Text>
+                            </TouchableOpacity>
+                        </Pressable>
+                    </Pressable>
+                </Modal>
+            )}
 
             {/* Series Episodes Drawer (Vega Parity Slide-In from Right) */}
             {episodesModalOpen && (
@@ -7694,6 +6958,7 @@ export default function PlayerScreen() {
                         <View style={styles.modalHeaderBar} />
                         <Text style={styles.modalDescription}>
                             Automatically pause video playback and let the screen sleep.
+                            {typeof sleepRemainingSec === 'number' ? ` Pausing in ${formatSleepPill(sleepRemainingSec)}.` : ''}
                         </Text>
                         <View style={styles.chipGrid}>
                             <ChipButton
@@ -7717,6 +6982,13 @@ export default function PlayerScreen() {
                                 accent={sleepTimerMinutes === 'end'}
                                 onPress={() => handleSetSleepTimer('end')}
                             />
+                            {typeof sleepTimerMinutes === 'number' && (
+                                <ChipButton
+                                    icon="add-circle-outline"
+                                    label={`+${SLEEP_EXTEND_MINUTES} min`}
+                                    onPress={handleExtendSleepTimer}
+                                />
+                            )}
                         </View>
                     </Pressable>
                 </Pressable>
@@ -7778,1121 +7050,3 @@ export default function PlayerScreen() {
     );
 }
 
-const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: '#000000' },
-    controlsOverlay: { zIndex: 10, elevation: 10 },
-    videoWrap: { flex: 1 },
-    videoWrapCover: { transform: [{ scale: 1.35 }] },
-    videoWrapFill: { transform: [{ scaleX: 1.6 }, { scaleY: 1.15 }] },
-    videoWrapCinema: { transform: [{ scaleX: 1.32 }, { scaleY: 0.88 }] },
-    video: { width: '100%', height: '100%' },
-    lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },
-    lockBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
-    lockBadgeText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-    classicRippleContainer: {
-        position: 'absolute',
-        top: 0,
-        right: 0,
-        bottom: 0,
-        left: 0,
-        width: '100%',
-        height: '100%',
-        zIndex: 999,
-        overflow: 'hidden',
-    },
-    classicRippleArc: {
-        position: 'absolute',
-        top: '-20%',
-        width: '90%',
-        height: '140%',
-        backgroundColor: '#000000',
-        borderRadius: 9999,
-        opacity: 0.32,
-    },
-    classicRippleArcLeft: {
-        left: '-48%',
-    },
-    classicRippleArcRight: {
-        right: '-48%',
-    },
-    classicRippleContent: {
-        position: 'absolute',
-        top: '50%',
-        marginTop: -32,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 6,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-    },
-    classicRippleContentLeft: {
-        left: '18%',
-    },
-    classicRippleContentRight: {
-        right: '18%',
-    },
-    classicRippleText: {
-        color: '#FFFFFF',
-        fontSize: 20,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-        letterSpacing: 0.4,
-    },
-    classicSeekBurstBadge: {
-        position: 'absolute',
-        top: -30,
-        backgroundColor: 'rgba(0, 0, 0, 0.75)',
-        paddingHorizontal: 8,
-        paddingVertical: 3,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.18)',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 10,
-    },
-    classicSeekBurstText: {
-        color: '#FFFFFF',
-        fontSize: 12,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-    },
-    boostToast: {
-        position: 'absolute',
-        top: 84,
-        alignSelf: 'center',
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        backgroundColor: 'rgba(12, 12, 18, 0.9)',
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-    },
-    boostToastText: { color: '#fff', fontSize: 13, fontWeight: '700' },
-    unlockHint: {
-        position: 'absolute',
-        top: 0, left: 0, right: 0, bottom: 0,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    unlockBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        paddingHorizontal: 18,
-        paddingVertical: 12,
-        backgroundColor: 'rgba(12, 12, 18, 0.9)',
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-    },
-    unlockBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
-    lockedScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: '#000' },
-    lockBadgePill: {
-        position: 'absolute',
-        top: 16,
-        right: 16,
-        width: 28,
-        height: 28,
-        borderRadius: 14,
-        backgroundColor: 'rgba(139, 92, 246, 0.85)',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    topBar: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        paddingHorizontal: 24,
-        paddingTop: Platform.OS === 'ios' ? 44 : 24,
-        paddingBottom: 24,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-    },
-    topLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 },
-    headerBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        paddingVertical: 8,
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        backgroundColor: 'rgba(10, 12, 20, 0.5)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.12)',
-    },
-    headerCircleBtn: {
-        width: 38,
-        height: 38,
-        borderRadius: 19,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: 'rgba(255, 255, 255, 0.10)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-    },
-    clockPill: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 5,
-        paddingVertical: 5,
-        paddingHorizontal: 12,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-    },
-    clockPillText: {
-        color: 'rgba(255, 255, 255, 0.85)',
-        fontSize: 12,
-        fontWeight: '600',
-        fontVariant: ['tabular-nums'],
-        letterSpacing: 0.3,
-    },
-    titleWrap: { flex: 1, minWidth: 0 },
-    title: { color: '#fff', fontSize: 16, fontWeight: '700', letterSpacing: 0.2 },
-    metaChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'nowrap', overflow: 'hidden' },
-    metaChip: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        paddingHorizontal: 10,
-        paddingVertical: 3.5,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-    },
-    metaChipText: { color: 'rgba(255, 255, 255, 0.85)', fontSize: 11, fontWeight: '600', letterSpacing: 0.2 },
-    metaChipClean: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        marginTop: 3,
-    },
-    metaChipTextClean: {
-        color: 'rgba(255, 255, 255, 0.75)',
-        fontSize: 12,
-        fontWeight: '600',
-        letterSpacing: 0.3,
-    },
-    metaChipDot: {
-        color: 'rgba(255, 255, 255, 0.4)',
-        fontSize: 12,
-    },
-    centerControls: { position: 'absolute', top: '44%', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-    centerBtnPrimary: {
-        width: 72,
-        height: 72,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    centerBtnSecondary: {
-        width: 52,
-        height: 52,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginHorizontal: 32,
-    },
-    floatingScrubBubble: {
-        position: 'absolute',
-        top: -46,
-        alignItems: 'center',
-        width: 104,
-        zIndex: 50,
-    },
-    floatingScrubInner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 6,
-        paddingHorizontal: 12,
-        paddingVertical: 5,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.20)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.5,
-        shadowRadius: 10,
-        elevation: 8,
-    },
-    floatingScrubTime: {
-        color: '#FFFFFF',
-        fontSize: 13,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-        letterSpacing: 0.3,
-    },
-    floatingScrubDelta: {
-        fontSize: 11,
-        fontWeight: '600',
-        fontVariant: ['tabular-nums'],
-    },
-    floatingScrubCaret: {
-        width: 0,
-        height: 0,
-        backgroundColor: 'transparent',
-        borderStyle: 'solid',
-        borderLeftWidth: 5,
-        borderRightWidth: 5,
-        borderTopWidth: 5,
-        borderLeftColor: 'transparent',
-        borderRightColor: 'transparent',
-        borderTopColor: 'rgba(10, 12, 22, 0.98)',
-        alignSelf: 'center',
-    },
-    sheetDragHandle: {
-        width: 38,
-        height: 4,
-        borderRadius: 2,
-        backgroundColor: 'rgba(255, 255, 255, 0.28)',
-        alignSelf: 'center',
-        marginBottom: 12,
-    },
-    moreSectionTitle: {
-        color: 'rgba(255, 255, 255, 0.45)',
-        fontSize: 11,
-        fontWeight: '600',
-        letterSpacing: 0.5,
-        textTransform: 'uppercase',
-        marginTop: 8,
-        marginBottom: 4,
-        paddingHorizontal: 4,
-    },
-    bottomDock: {
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        paddingHorizontal: 24,
-        paddingTop: 32,
-        paddingBottom: Platform.OS === 'ios' ? 24 : 12,
-    },
-    trackRow: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 10, gap: 14 },
-    trackCenter: { flex: 1, justifyContent: 'center', paddingVertical: 10 },
-    timeText: { color: 'rgba(255, 255, 255, 0.88)', fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.3 },
-    // During scrub the left time label turns cyan to signal drag mode
-    timeTextDragging: { color: '#fff', fontWeight: '700', fontSize: 13.5 },
-    progressHitArea: { height: 44, justifyContent: 'center', width: '100%', overflow: 'visible' },
-    // Taller hit area during drag so fast finger movements still register
-    progressHitAreaDragging: { height: 56 },
-    progressTrack: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255, 255, 255, 0.18)', overflow: 'hidden', width: '100%' },
-    progressTrackFocused: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255, 255, 255, 0.32)' },
-    // Track becomes brighter and taller during scrub for visual affordance
-    progressTrackDragging: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255, 255, 255, 0.28)' },
-    progressBuffer: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255, 255, 255, 0.38)', borderRadius: 999 },
-    progressFill: { height: '100%', borderRadius: 999, backgroundColor: '#3B82F6' },
-    progressDot: {
-        position: 'absolute',
-        top: 15,
-        width: 14,
-        height: 14,
-        borderRadius: 7,
-        backgroundColor: '#FFFFFF',
-        borderWidth: 2,
-        borderColor: 'rgba(255, 255, 255, 0.5)',
-        elevation: 4,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.3,
-        shadowRadius: 2,
-    },
-    progressDotFocused: {
-        top: 14,
-        width: 16,
-        height: 16,
-        borderRadius: 8,
-        backgroundColor: '#FFFFFF',
-        borderWidth: 2,
-        borderColor: '#fff',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.4,
-        shadowRadius: 3,
-        elevation: 4,
-    },
-    // Dot grows cleanly during scrub
-    progressDotDragging: {
-        top: 13,
-        width: 18,
-        height: 18,
-        borderRadius: 9,
-        backgroundColor: '#FFFFFF',
-        borderWidth: 2.5,
-        borderColor: '#3B82F6',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.4,
-        shadowRadius: 4,
-        elevation: 4,
-    },
-    bottomMenuRow: {
-        flexDirection: 'row',
-        flexWrap: 'nowrap',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        width: '100%',
-        paddingHorizontal: 4,
-        paddingBottom: 6,
-    },
-    bottomMenuScroll: {
-        width: '100%',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-
-    menuButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 5,
-        minWidth: 0,
-        minHeight: 36,
-        paddingVertical: 7,
-        paddingHorizontal: 6,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        borderColor: 'transparent',
-        borderRadius: 0,
-    },
-    menuButtonActive: {
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        borderColor: 'transparent',
-    },
-    menuButtonMuted: {
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        borderColor: 'transparent',
-    },
-    menuButtonText: {
-        color: 'rgba(255, 255, 255, 0.85)',
-        fontSize: 12,
-        fontWeight: '500',
-        letterSpacing: 0.1,
-    },
-    activeDotIndicator: {
-        width: 5.5,
-        height: 5.5,
-        borderRadius: 3,
-        marginLeft: 3,
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.8,
-        shadowRadius: 3,
-        elevation: 2,
-    },
-
-    moreOptionsCard: {
-        width: 480,
-        maxWidth: '92%',
-        backgroundColor: 'rgba(14, 16, 24, 0.96)',
-        borderRadius: 20,
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-        padding: 20,
-        elevation: 20,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
-    },
-    moreOptionsHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: 16,
-        paddingBottom: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: 'rgba(255, 255, 255, 0.08)',
-    },
-    moreOptionsGrid: {
-        gap: 10,
-    },
-    moreOptionItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 14,
-        paddingVertical: 10,
-        paddingHorizontal: 12,
-        borderRadius: 12,
-        backgroundColor: 'rgba(255, 255, 255, 0.05)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.08)',
-    },
-    moreOptionIconWrap: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    moreOptionLabel: {
-        color: '#FFFFFF',
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    sourceMenuTabBar: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        borderRadius: 14,
-        padding: 4,
-        marginTop: 10,
-        marginBottom: 12,
-        gap: 6,
-    },
-    sourceMenuTab: {
-        flex: 1,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingVertical: 9,
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        gap: 6,
-    },
-    sourceMenuTabActive: {
-        backgroundColor: '#3B82F6',
-    },
-    sourceMenuTabText: {
-        fontSize: 13,
-        fontWeight: '600',
-        color: 'rgba(255, 255, 255, 0.65)',
-    },
-    sourceMenuTabTextActive: {
-        color: '#FFFFFF',
-        fontWeight: '600',
-    },
-    moreOptionValue: {
-        color: 'rgba(255, 255, 255, 0.6)',
-        fontSize: 12,
-        marginTop: 1,
-    },
-    stremioLoaderContainer: {
-        ...StyleSheet.absoluteFillObject,
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 5,
-    },
-    midPlayBufferContainer: {
-        ...StyleSheet.absoluteFillObject,
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 4,
-    },
-    loadingBackButton: {
-        position: 'absolute',
-        width: 46,
-        height: 46,
-        borderRadius: 23,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: 'rgba(10, 12, 18, 0.55)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-        zIndex: 15,
-    },
-    stremioTextProgressContainer: {
-        position: 'relative',
-        alignSelf: 'center',
-        alignItems: 'center',
-        justifyContent: 'center',
-        maxWidth: '85%',
-        paddingVertical: 12,
-    },
-    stremioLoadTitleBase: {
-        color: 'rgba(255, 255, 255, 0.25)', // Muted base text
-        fontSize: 26,
-        fontWeight: '700',
-        letterSpacing: -0.3,
-        textAlign: 'center',
-    },
-    stremioLoadTitleFillContainer: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        bottom: 0,
-        overflow: 'hidden',
-        alignItems: 'flex-start',
-        justifyContent: 'center',
-    },
-    stremioLoadTitleFill: {
-        color: '#FFFFFF',
-        fontSize: 26,
-        fontWeight: '700',
-        letterSpacing: -0.3,
-        textAlign: 'center',
-    },
-    errorCard: { width: '88%', borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 16, paddingVertical: 18, alignItems: 'center' },
-    errorTitle: { color: '#fff', fontSize: 18, fontWeight: '700', marginTop: 8 },
-    errorText: { color: '#FFD6D6', textAlign: 'center', marginTop: 10, fontSize: 12, lineHeight: 18 },
-    retryButton: { marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, borderCurve: 'continuous', backgroundColor: '#3B82F6', paddingHorizontal: 20, paddingVertical: 10 },
-    retryLabel: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-    indicatorContainer: {
-        position: 'absolute',
-        top: 26,
-        alignSelf: 'center',
-        borderRadius: 999,
-        backgroundColor: 'rgba(12, 14, 24, 0.88)',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.14)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.45,
-        shadowRadius: 16,
-        elevation: 12,
-        overflow: 'hidden',
-        zIndex: 999,
-    },
-    indicatorHudInner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 7,
-        gap: 10,
-    },
-    indicatorIconWrap: {
-        width: 30,
-        height: 30,
-        borderRadius: 15,
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    indicatorBar: {
-        width: 110,
-        height: 5,
-        borderRadius: 2.5,
-        overflow: 'hidden',
-        backgroundColor: 'rgba(255, 255, 255, 0.16)',
-    },
-    indicatorFill: {
-        height: '100%',
-        borderRadius: 2.5,
-    },
-    indicatorPercentage: {
-        color: '#FFFFFF',
-        fontSize: 12,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-        minWidth: 36,
-        textAlign: 'right',
-    },
-    indicatorText: {
-        color: '#FFFFFF',
-        fontSize: 12,
-        fontWeight: '600',
-    },
-    seekCenterContainer: {
-        position: 'absolute',
-        top: 32,
-        alignSelf: 'center',
-        borderRadius: 999,
-        backgroundColor: 'rgba(12, 14, 24, 0.92)',
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
-        elevation: 14,
-        overflow: 'hidden',
-        zIndex: 999,
-    },
-    classicControlOverlayLeft: {
-        position: 'absolute',
-        left: 28,
-        top: '50%',
-        marginTop: -98,
-        width: 52,
-        paddingHorizontal: 8,
-        paddingVertical: 14,
-        alignItems: 'center',
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        borderColor: 'transparent',
-        shadowOpacity: 0,
-        elevation: 0,
-        zIndex: 1000,
-    },
-    classicControlOverlayRight: {
-        position: 'absolute',
-        right: 28,
-        top: '50%',
-        marginTop: -98,
-        width: 52,
-        paddingHorizontal: 8,
-        paddingVertical: 14,
-        alignItems: 'center',
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        borderColor: 'transparent',
-        shadowOpacity: 0,
-        elevation: 0,
-        zIndex: 1000,
-    },
-    classicHudPercent: {
-        color: '#FFFFFF',
-        fontSize: 13,
-        fontWeight: '700',
-        marginBottom: 9,
-        fontVariant: ['tabular-nums'],
-        textAlign: 'center',
-        textShadowColor: 'rgba(0, 0, 0, 0.90)',
-        textShadowOffset: { width: 0, height: 1 },
-        textShadowRadius: 4,
-    },
-    classicHudTrack: {
-        width: 6,
-        height: 120,
-        borderRadius: 3,
-        backgroundColor: 'rgba(255, 255, 255, 0.28)',
-        overflow: 'hidden',
-        justifyContent: 'flex-end',
-    },
-    classicHudFill: {
-        width: '100%',
-        borderRadius: 3,
-        backgroundColor: '#FFFFFF',
-    },
-    classicHudIconWrap: {
-        marginTop: 10,
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 26,
-        height: 26,
-    },
-    quickToastPill: {
-        position: 'absolute',
-        top: 28,
-        alignSelf: 'center',
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 7,
-        paddingHorizontal: 16,
-        paddingVertical: 8,
-        backgroundColor: 'rgba(14, 16, 26, 0.94)',
-        borderRadius: 999,
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.20)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.5,
-        shadowRadius: 16,
-        elevation: 16,
-        zIndex: 99999,
-    },
-    quickToastText: {
-        color: '#FFFFFF',
-        fontSize: 13,
-        fontWeight: '700',
-        letterSpacing: 0.2,
-    },
-    seekHudInner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        gap: 10,
-    },
-    seekHudTextWrap: {
-        alignItems: 'center',
-    },
-    seekHudTime: {
-        color: '#FFFFFF',
-        fontSize: 14,
-        fontWeight: '700',
-        fontVariant: ['tabular-nums'],
-    },
-    seekHudDelta: {
-        color: '#38BDF8',
-        fontSize: 12,
-        fontWeight: '600',
-        marginTop: 1,
-    },
-    modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 12 },
-    modalCard: {
-        width: '100%',
-        maxWidth: 580,
-        maxHeight: '85%',
-        flexShrink: 1,
-        borderRadius: 20,
-        borderCurve: 'continuous',
-        backgroundColor: 'rgba(14, 15, 22, 0.96)',
-        paddingHorizontal: 20,
-        paddingVertical: 18,
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.08)',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 12 },
-        shadowOpacity: 0.6,
-        shadowRadius: 24,
-        elevation: 10,
-    },
-    modalTitle: { color: '#fff', fontSize: 18, fontWeight: '700', marginBottom: 4, letterSpacing: 0.2 },
-    modalHeaderBar: { width: 44, height: 3, borderRadius: 999, backgroundColor: '#3B82F6', marginBottom: 12 },
-    chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, marginBottom: 6 },
-    externalSubRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
-    externalSubBtn: {
-        flex: 1,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        paddingVertical: 10,
-        paddingHorizontal: 14,
-        backgroundColor: 'rgba(59, 130, 246, 0.12)',
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: 'rgba(59, 130, 246, 0.30)',
-    },
-    externalSubBtnText: { color: '#fff', fontSize: 13, fontWeight: '600' },
-    externalSubName: { color: '#9DB6CC', fontSize: 11, marginTop: 6, fontStyle: 'italic' },
-    modalSectionHeader: { color: '#9DB6CC', fontSize: 11, fontWeight: '600', marginTop: 14, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5 },
-    optionRow: { marginBottom: 14, paddingBottom: 12 },
-    optionHeader: { marginBottom: 8 },
-    optionTitle: { color: '#fff', fontSize: 14, fontWeight: '700' },
-    optionSubtitle: { color: '#9DB6CC', fontSize: 11, marginTop: 2 },
-    optionActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    chipButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        backgroundColor: 'rgba(255, 255, 255, 0.06)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.12)',
-    },
-    chipButtonAccent: { backgroundColor: '#3B82F6', borderColor: '#3B82F6' },
-    chipLabel: { color: '#fff', fontSize: 12, fontWeight: '600' },
-    chipLabelAccent: { color: '#FFFFFF' },
-    closeSettingsBtn: { alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, borderCurve: 'continuous', backgroundColor: '#3B82F6' },
-    closeSettingsText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-    trackButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingVertical: 12,
-        paddingHorizontal: 16,
-        borderRadius: 14,
-        borderCurve: 'continuous',
-        marginBottom: 8,
-        backgroundColor: 'rgba(255, 255, 255, 0.04)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.04)',
-    },
-    trackButtonActive: {
-        backgroundColor: 'rgba(139, 92, 246, 0.16)',
-        borderWidth: 1,
-        borderColor: '#8B5CF6',
-    },
-    trackButtonText: { color: '#fff', fontSize: 15, fontWeight: '600', marginLeft: 12 },
-    trackButtonTextActive: { color: '#C4B5FD', fontWeight: '700' },
-    fileSizeText: { color: '#9DB6CC', fontSize: 12, marginTop: 2 },
-    fileSizeTextActive: { color: '#38BDF8' },
-    modalDescription: { color: '#9DB6CC', fontSize: 13, lineHeight: 18, marginBottom: 12 },
-    noTracksText: { color: '#9DB6CC', fontSize: 13, textAlign: 'center', marginVertical: 24, fontWeight: '500' },
-    nextEpisodeCard: {
-        position: 'absolute',
-        right: 20,
-        width: 290,
-        maxWidth: '82%',
-        backgroundColor: 'rgba(14, 18, 30, 0.94)',
-        borderRadius: 16,
-        borderWidth: 1.2,
-        borderColor: 'rgba(255, 255, 255, 0.16)',
-        padding: 12,
-        elevation: 12,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.55,
-        shadowRadius: 14,
-        zIndex: 100,
-    },
-    nextEpisodeCardHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: 8,
-    },
-    nextEpisodeTagRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 5,
-    },
-    nextEpisodeTagText: {
-        fontSize: 11,
-        fontWeight: '600',
-        letterSpacing: 0.4,
-        textTransform: 'uppercase',
-    },
-    nextEpisodeCloseBtn: {
-        padding: 2,
-    },
-    nextEpisodeBodyRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-        marginBottom: 10,
-    },
-    nextEpisodeThumbnail: {
-        width: 68,
-        height: 42,
-        borderRadius: 6,
-        backgroundColor: 'rgba(255, 255, 255, 0.06)',
-    },
-    nextEpisodeThumbPlaceholder: {
-        width: 68,
-        height: 42,
-        borderRadius: 6,
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    nextEpisodeInfoCol: {
-        flex: 1,
-        justifyContent: 'center',
-    },
-    nextEpisodeTitleText: {
-        color: '#FFFFFF',
-        fontSize: 13,
-        fontWeight: '700',
-        letterSpacing: 0.2,
-    },
-    nextEpisodeStatusText: {
-        color: 'rgba(255, 255, 255, 0.65)',
-        fontSize: 11.5,
-        marginTop: 2,
-        fontWeight: '500',
-    },
-    nextEpisodePlayBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 6,
-        paddingVertical: 7.5,
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        elevation: 4,
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.4,
-        shadowRadius: 6,
-    },
-    nextEpisodePlayBtnText: {
-        color: '#FFFFFF',
-        fontSize: 12.5,
-        fontWeight: '700',
-        letterSpacing: 0.3,
-    },
-    nextEpisodeProgressTrack: {
-        height: 3,
-        backgroundColor: 'rgba(255, 255, 255, 0.12)',
-        borderRadius: 1.5,
-        marginTop: 8,
-        overflow: 'hidden',
-    },
-    nextEpisodeProgressFill: {
-        height: '100%',
-        borderRadius: 1.5,
-    },
-    // Persistent loading banner shown while playTargetEpisode() is running
-    resolvingNextEpBanner: {
-        position: 'absolute',
-        bottom: 36,
-        alignSelf: 'center',
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: 'rgba(10, 10, 20, 0.88)',
-        paddingHorizontal: 20,
-        paddingVertical: 10,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: 'rgba(59, 130, 246, 0.40)',
-        elevation: 12,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.5,
-        shadowRadius: 8,
-        zIndex: 200,
-    },
-    resolvingNextEpBannerText: {
-        color: '#FFFFFF',
-        fontSize: 14,
-        fontWeight: '600',
-        letterSpacing: 0.2,
-    },
-    autoNextBanner: {
-        position: 'absolute',
-        alignSelf: 'center',
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        backgroundColor: 'rgba(10, 10, 20, 0.88)',
-        paddingHorizontal: 16,
-        paddingVertical: 9,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: 'rgba(59, 130, 246, 0.40)',
-        elevation: 12,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.5,
-        shadowRadius: 8,
-        zIndex: 200,
-    },
-    autoNextBannerText: {
-        color: '#FFFFFF',
-        fontSize: 13.5,
-        fontWeight: '600',
-        letterSpacing: 0.2,
-    },
-    autoNextCancelBtn: {
-        backgroundColor: 'rgba(255, 255, 255, 0.10)',
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.18)',
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        paddingHorizontal: 12,
-        paddingVertical: 4,
-    },
-    autoNextCancelText: {
-        color: 'rgba(255, 255, 255, 0.85)',
-        fontSize: 12,
-        fontWeight: '600',
-    },
-    loadingEpBadge: {
-        backgroundColor: 'rgba(139, 92, 246, 0.18)',
-        borderWidth: 1,
-        borderColor: 'rgba(139, 92, 246, 0.38)',
-        paddingHorizontal: 12,
-        paddingVertical: 4,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        marginBottom: 14,
-    },
-    loadingEpBadgeText: {
-        color: '#C4B5FD',
-        fontSize: 11,
-        fontWeight: '600',
-        letterSpacing: 0.5,
-    },
-    loadingFeedbackBox: {
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginTop: 18,
-    },
-    loadingProgressBarTrack: {
-        width: 220,
-        height: 4,
-        borderRadius: 999,
-        backgroundColor: 'rgba(255, 255, 255, 0.12)',
-        overflow: 'hidden',
-    },
-    loadingProgressBarFill: {
-        height: 4,
-        borderRadius: 999,
-        backgroundColor: '#3B82F6',
-    },
-    loadingStatusText: {
-        color: 'rgba(255, 255, 255, 0.75)',
-        fontSize: 13,
-        fontWeight: '600',
-        letterSpacing: 0.3,
-        marginTop: 10,
-    },
-    skipIntroBtn: {
-        position: 'absolute',
-        bottom: 90,
-        left: 24,
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: 'rgba(10, 12, 20, 0.75)',
-        borderColor: 'rgba(255, 255, 255, 0.18)',
-        borderWidth: 1,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-        paddingVertical: 9,
-        paddingHorizontal: 18,
-        gap: 8,
-        zIndex: 55,
-        elevation: 8,
-    },
-    skipIntroText: {
-        color: '#FFFFFF',
-        fontSize: 13,
-        fontWeight: '600',
-        letterSpacing: 0.3,
-    },
-    episodeSidebarHandle: {
-        position: 'absolute',
-        right: 0,
-        top: '48%',
-        transform: [{ translateY: -24 }],
-        backgroundColor: 'rgba(14, 14, 18, 0.88)',
-        borderColor: 'rgba(255, 255, 255, 0.12)',
-        borderWidth: 1,
-        borderRightWidth: 0,
-        borderTopLeftRadius: 14,
-        borderBottomLeftRadius: 14,
-        paddingVertical: 10,
-        paddingHorizontal: 6,
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 60,
-        elevation: 10,
-    },
-    episodeThumbWrapper: {
-        width: 66,
-        height: 42,
-        borderRadius: 6,
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginRight: 10,
-        overflow: 'hidden',
-        position: 'relative',
-    },
-    episodeThumb: {
-        width: '100%',
-        height: '100%',
-        borderRadius: 10,
-        borderCurve: 'continuous',
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    episodeThumbPill: {
-        position: 'absolute',
-        bottom: 3,
-        right: 3,
-        backgroundColor: 'rgba(0, 0, 0, 0.75)',
-        paddingHorizontal: 6,
-        paddingVertical: 2,
-        borderRadius: 999,
-        borderCurve: 'continuous',
-    },
-    episodeThumbPillText: {
-        color: '#FFFFFF',
-        fontSize: 9,
-        fontWeight: '700',
-    },
-});

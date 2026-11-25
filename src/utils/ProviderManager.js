@@ -47,6 +47,51 @@ const logProviderError = (fnLabel, error) => {
 };
 
 export class ProviderManager {
+  // Provider sources whose code may run in-process when the WebView sandbox
+  // cannot start (e.g. some armv7a Android TV boxes). Everything else must run
+  // inside the sandbox.
+  static TRUSTED_INPROCESS_AUTHORS = new Set(['vega-org']);
+
+  // The author name alone is just a string anyone can type into a source
+  // record, so trust is also bound to the official repository URL.
+  static TRUSTED_INPROCESS_SOURCE_URLS = new Map([
+    ['vega-org', 'https://raw.githubusercontent.com/vega-org/vega-providers/main'],
+  ]);
+
+  static normalizeSourceUrl(url) {
+    return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+  }
+
+  // url === null means no user-added source record exists for this author
+  // (built-in default source).
+  static isTrustedInProcessSource(author, url) {
+    if (ProviderManager.allowUntrustedInProcess) return true;
+    if (!ProviderManager.isTrustedInProcessAuthor(author)) return false;
+    if (url === null || url === undefined) return true;
+    const expected = ProviderManager.TRUSTED_INPROCESS_SOURCE_URLS.get(String(author).trim().toLowerCase());
+    return Boolean(expected) && ProviderManager.normalizeSourceUrl(url) === ProviderManager.normalizeSourceUrl(expected);
+  }
+
+  static resolveSourceUrl(author) {
+    const sources = Array.isArray(extensionManager.sources) ? extensionManager.sources : [];
+    const match = sources.find((s) => s && s.author === author)
+      || (extensionManager.activeSource && extensionManager.activeSource.author === author ? extensionManager.activeSource : null);
+    return match ? (match.url || '') : null;
+  }
+
+  // Explicit user opt-in to run ANY source in-process (off by default).
+  static allowUntrustedInProcess = false;
+
+  static isTrustedInProcessAuthor(author) {
+    if (ProviderManager.allowUntrustedInProcess) return true;
+    const normalized = String(author || '').trim().toLowerCase();
+    if (!normalized) return false;
+    for (const trusted of ProviderManager.TRUSTED_INPROCESS_AUTHORS) {
+      if (String(trusted).toLowerCase() === normalized) return true;
+    }
+    return false;
+  }
+
   constructor() {
     this.providerState = new Map();
 
@@ -128,6 +173,19 @@ export class ProviderManager {
         /failed to start|unavailable|torn down|timed out|not ready/i.test(msg) ||
         !sandboxBridge.ready;
       if (isSandboxFailure) {
+        // Security: the in-process runner is NOT a real sandbox — provider code
+        // can reach the host JS realm through constructor chains. Only allow it
+        // for trusted provider sources (default vega-org repo) unless the user
+        // explicitly opted in via ProviderManager.allowUntrustedInProcess.
+        if (!ProviderManager.isTrustedInProcessSource(resolvedAuthor, ProviderManager.resolveSourceUrl(resolvedAuthor))) {
+          console.warn(`[ProviderManager] Sandbox unavailable and source "${resolvedAuthor}" is not trusted for in-process execution; skipping ${providerValue}`);
+          const blocked = new Error(
+            `Provider sandbox unavailable; in-process fallback is disabled for untrusted source "${resolvedAuthor}"`,
+          );
+          blocked.code = 'UNTRUSTED_INPROCESS_BLOCKED';
+          blocked.cause = sandboxErr;
+          throw blocked;
+        }
         console.warn(`[ProviderManager] Sandbox unavailable (${msg}), executing in-process fallback for ${providerValue}`);
         return await this.executeModuleInProcess(
           moduleCode,

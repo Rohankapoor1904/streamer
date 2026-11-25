@@ -1,15 +1,13 @@
 const fs = require('fs');
 const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Downloaded Movie Storage & Local Playback Verification', () => {
   const downloadContextSrc = fs.readFileSync(
     path.join(__dirname, '../../src/context/DownloadContext.js'),
     'utf8'
   );
-  const playerScreenSrc = fs.readFileSync(
-    path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-    'utf8'
-  );
+  const playerScreenSrc = readPlayerSource();
   const completedScreenSrc = fs.readFileSync(
     path.join(__dirname, '../../src/screens/CompletedScreen.js'),
     'utf8'

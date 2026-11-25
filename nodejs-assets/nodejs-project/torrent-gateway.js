@@ -46,6 +46,29 @@ const inflightCreates = new Map();
 // prevent OOM and ANR on lower-memory Android TV SoCs.
 let IS_TV_DEVICE = process.env.IS_TV_DEVICE === 'true' || process.env.IS_TV_DEVICE === '1';
 
+// Upload (seeding) cap in KB/s. Without a cap WebTorrent seeds at full speed,
+// which burns mobile data and competes with the download on weak uplinks.
+// -1 = unlimited, 0 = no upload. Overridable at runtime via setDeviceConfig.
+const DEFAULT_UPLOAD_LIMIT_KBPS = { mobile: 768, tv: 512 };
+const parseUploadLimitKBps = (value) => {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return n < 0 ? -1 : Math.floor(n);
+};
+let uploadLimitOverrideKBps = parseUploadLimitKBps(process.env.TORRENT_UPLOAD_LIMIT_KBPS);
+const getUploadLimitBytes = () => {
+  const kbps = uploadLimitOverrideKBps !== null
+    ? uploadLimitOverrideKBps
+    : (IS_TV_DEVICE ? DEFAULT_UPLOAD_LIMIT_KBPS.tv : DEFAULT_UPLOAD_LIMIT_KBPS.mobile);
+  return kbps < 0 ? -1 : kbps * 1024;
+};
+const applyUploadLimit = () => {
+  if (client && typeof client.throttleUpload === 'function') {
+    try { client.throttleUpload(getUploadLimitBytes()); } catch (_) { }
+  }
+};
+
 // Clean up legacy downloads directory in App Data to free up space
 try {
   const legacyDir = path.join(__dirname, 'downloads');
@@ -66,13 +89,78 @@ const log = (line) => {
   }
 };
 
-const withCors = (headers = {}) => ({
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Range,Content-Type',
-  'Access-Control-Allow-Methods': 'GET,OPTIONS',
-  'Access-Control-Expose-Headers': 'Content-Range,Accept-Ranges,Content-Length,Content-Type',
-  ...headers,
-});
+// ─── Security: loopback-only access ──────────────────────────────────────────
+// The gateway used to bind 0.0.0.0 with `Access-Control-Allow-Origin: *`, which
+// let any device on the same Wi-Fi (and any web page via the browser) drive the
+// torrent engine, list the cache and wipe it. It now binds loopback only and
+// rejects browser-originated cross-site requests. LAN exposure can be re-enabled
+// explicitly for debugging with ADM_GATEWAY_ALLOW_LAN=1.
+const ALLOW_LAN = process.env.ADM_GATEWAY_ALLOW_LAN === '1';
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+const hostnameOf = (value) => {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    return end > 0 ? raw.slice(0, end + 1) : raw;
+  }
+  return raw.split(':')[0];
+};
+
+const isLoopbackOrigin = (origin) => {
+  if (!origin || origin === 'null') return false;
+  try {
+    const parsed = new URL(origin);
+    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  } catch (_) {
+    return false;
+  }
+};
+
+let currentRequestOrigin = '';
+
+const withCors = (headers = {}) => {
+  const cors = {
+    'Access-Control-Allow-Headers': 'Range,Content-Type',
+    'Access-Control-Allow-Methods': 'GET,OPTIONS',
+    'Access-Control-Expose-Headers': 'Content-Range,Accept-Ranges,Content-Length,Content-Type',
+    Vary: 'Origin',
+  };
+  // Only reflect loopback origins; never a wildcard.
+  if (isLoopbackOrigin(currentRequestOrigin)) {
+    cors['Access-Control-Allow-Origin'] = currentRequestOrigin;
+  }
+  return { ...cors, ...headers };
+};
+
+/**
+ * Returns a rejection reason when a request must not be served, else null.
+ * - Host header must be loopback (blocks DNS-rebinding attacks).
+ * - Browser requests carrying a non-loopback Origin, or marked cross-site via
+ *   Sec-Fetch-Site, are refused (blocks CSRF from web pages / WebViews).
+ * Native clients (RN fetch/OkHttp, ExoPlayer, VLC) send neither header.
+ */
+const getRequestRejection = (req) => {
+  if (ALLOW_LAN) return null;
+  const headers = req.headers || {};
+  const host = hostnameOf(headers.host);
+  if (host && !LOOPBACK_HOSTNAMES.has(host)) return 'FORBIDDEN_HOST';
+  const origin = headers.origin;
+  if (origin && !isLoopbackOrigin(origin)) return 'FORBIDDEN_ORIGIN';
+  const fetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite === 'cross-site' && !isLoopbackOrigin(origin)) return 'FORBIDDEN_CROSS_SITE';
+  return null;
+};
+
+// Torrent payloads may only be written inside the gateway cache directory.
+const resolveSafeDownloadDir = (requested) => {
+  if (!requested) return DOWNLOADS_DIR;
+  const base = path.resolve(DOWNLOADS_DIR);
+  const candidate = path.resolve(base, String(requested));
+  if (candidate === base || candidate.startsWith(base + path.sep)) return candidate;
+  return null;
+};
 
 const sendJson = (res, status, payload) => {
   const body = JSON.stringify(payload);
@@ -644,7 +732,11 @@ const handleDownloadRequest = async (req, res, urlObj) => {
   }
 
   const trackers = parseTrackers(urlObj);
-  const downloadDir = urlObj.searchParams.get('downloadDir') || DOWNLOADS_DIR;
+  const downloadDir = resolveSafeDownloadDir(urlObj.searchParams.get('downloadDir'));
+  if (!downloadDir) {
+    sendJson(res, 400, { error: 'INVALID_DOWNLOAD_DIR' });
+    return;
+  }
   const fileIdx = urlObj.searchParams.get('fileIdx');
 
   try {
@@ -768,6 +860,16 @@ const handleDownloadsList = (req, res) => {
 };
 
 const requestHandler = async (req, res) => {
+  const rejection = getRequestRejection(req);
+  if (rejection) {
+    currentRequestOrigin = '';
+    log(`[Gateway] rejected ${req.method} ${String(req.url || '').split('?')[0]} (${rejection})`);
+    sendJson(res, 403, { error: rejection });
+    return;
+  }
+  const reqOrigin = req.headers && req.headers.origin;
+  currentRequestOrigin = isLoopbackOrigin(reqOrigin) ? reqOrigin : '';
+
   // ExoPlayer sends HEAD /api/stream?infoHash=... to probe Accept-Ranges before
   // opening the actual stream.  We MUST respond immediately — if we block waiting
   // for torrent metadata ExoPlayer will time-out and then report a misleading
@@ -1035,6 +1137,7 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
         tracker: true,
         utp: true,
         lsd: false,
+        uploadLimit: getUploadLimitBytes(),
       });
 
       client.on('error', (error) => {
@@ -1052,8 +1155,10 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
     server.headersTimeout = 610000;
     server.requestTimeout = 0;
 
-    // Make sure serverHost allows connections from localhost/device network natively
-    const bindHost = serverHost === '127.0.0.1' ? '0.0.0.0' : serverHost;
+    // Bind loopback only. Every in-app consumer (RN fetch, ExoPlayer, VLC,
+    // external players on the same phone) reaches the gateway via 127.0.0.1.
+    // LAN exposure is opt-in for debugging only (ADM_GATEWAY_ALLOW_LAN=1).
+    const bindHost = ALLOW_LAN ? '0.0.0.0' : serverHost;
 
     const basePort = serverPort;
     let attemptPort = basePort;
@@ -1127,12 +1232,21 @@ const getGatewayState = () => ({
   host: serverHost,
   port: serverPort,
   torrents: sessions.size,
+  uploadLimitKBps: getUploadLimitBytes() < 0 ? -1 : Math.round(getUploadLimitBytes() / 1024),
 });
 
-const setDeviceConfig = ({ isTV } = {}) => {
+const setDeviceConfig = ({ isTV, uploadLimitKBps } = {}) => {
   if (isTV !== undefined) {
     IS_TV_DEVICE = Boolean(isTV);
     log(`[Gateway] Device config updated: IS_TV_DEVICE=${IS_TV_DEVICE}`);
+  }
+  if (uploadLimitKBps !== undefined) {
+    uploadLimitOverrideKBps = parseUploadLimitKBps(uploadLimitKBps);
+  }
+  if (isTV !== undefined || uploadLimitKBps !== undefined) {
+    applyUploadLimit();
+    const bytes = getUploadLimitBytes();
+    log(`[Gateway] Upload limit: ${bytes < 0 ? 'unlimited' : `${Math.round(bytes / 1024)} KB/s`}`);
   }
 };
 
@@ -1147,3 +1261,6 @@ module.exports = {
 module.exports._getInternalClientForTests = () => client;
 module.exports._chooseStreamFileForTests = chooseStreamFile;
 module.exports._parseFileIndexForTests = parseFileIndex;
+module.exports._getRequestRejectionForTests = getRequestRejection;
+module.exports._resolveSafeDownloadDirForTests = resolveSafeDownloadDir;
+module.exports._getDownloadsDirForTests = () => DOWNLOADS_DIR;

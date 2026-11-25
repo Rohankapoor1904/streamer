@@ -1,13 +1,9 @@
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Player Enhancements v1.2.70 Tests', () => {
     describe('Issue 1: Volume & Brightness HUD Seamless Styling (Vega Parity)', () => {
         it('ensures classicControlOverlayLeft and Right have no boxy outline or border', () => {
-            const fs = require('fs');
-            const path = require('path');
-            const fileContent = fs.readFileSync(
-                path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-                'utf8'
-            );
+            const fileContent = readPlayerSource();
 
             // classicControlOverlayLeft must have borderWidth: 0 and borderColor: 'transparent'
             expect(fileContent).toContain('classicControlOverlayLeft: {');
@@ -25,12 +21,7 @@ describe('Player Enhancements v1.2.70 Tests', () => {
 
     describe('Issue 2: Player Seek Latency & Hold/Buffering Elimination', () => {
         it('ensures seeking does not artificially mute audio or force buffering spinner', () => {
-            const fs = require('fs');
-            const path = require('path');
-            const fileContent = fs.readFileSync(
-                path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-                'utf8'
-            );
+            const fileContent = readPlayerSource();
 
             // Extract seekBy function body
             const seekByMatch = fileContent.match(/const seekBy = useCallback\([\s\S]*?\n    \}, \[\]\);/);
@@ -59,12 +50,7 @@ describe('Player Enhancements v1.2.70 Tests', () => {
 
     describe('Issue 3: CPU & UI Render Optimization (Lag Fix)', () => {
         it('ensures episodes drawer modal does not mount children when closed', () => {
-            const fs = require('fs');
-            const path = require('path');
-            const fileContent = fs.readFileSync(
-                path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-                'utf8'
-            );
+            const fileContent = readPlayerSource();
 
             // Should be wrapped in conditional {episodesModalOpen && (...)}
             expect(fileContent).toContain('{episodesModalOpen && (');
@@ -72,12 +58,7 @@ describe('Player Enhancements v1.2.70 Tests', () => {
         });
 
         it('ensures onVlcProgress does not queue redundant setErrorMsg state updates on every tick', () => {
-            const fs = require('fs');
-            const path = require('path');
-            const fileContent = fs.readFileSync(
-                path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-                'utf8'
-            );
+            const fileContent = readPlayerSource();
 
             // The old redundant setErrorMsg((prev) => prev ? '' : prev) must be gone
             expect(fileContent).not.toContain("setErrorMsg((prev) => prev ? '' : prev)");
@@ -128,12 +109,7 @@ describe('Player Enhancements v1.2.70 Tests', () => {
         });
 
         it('ensures PlayerEpisodeItem is defined and used in PlayerScreen', () => {
-            const fs = require('fs');
-            const path = require('path');
-            const fileContent = fs.readFileSync(
-                path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-                'utf8'
-            );
+            const fileContent = readPlayerSource();
 
             expect(fileContent).toContain('const PlayerEpisodeItem = React.memo(');
             expect(fileContent).toContain('<PlayerEpisodeItem');

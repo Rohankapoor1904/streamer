@@ -9,4 +9,13 @@ import { installGlobalErrorCapture } from './src/utils/errorCapture';
 // captured separately by MainApplication's Kotlin handler.
 installGlobalErrorCapture();
 
+// Release builds: drop verbose console.log/info/debug output (≈50 call sites
+// across the app). console.warn/error are kept — they feed the Error Logs.
+if (typeof __DEV__ !== 'undefined' && !__DEV__) {
+  const noop = () => {};
+  console.log = noop;
+  console.info = noop;
+  console.debug = noop;
+}
+
 registerRootComponent(App);

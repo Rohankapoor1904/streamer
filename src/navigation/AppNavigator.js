@@ -25,6 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { navigationRef } from './navigationRef';
 import AppUpdateModal from '../components/AppUpdateModal';
 import { checkForAppUpdates } from '../utils/AppUpdateService';
+import { useTranslation } from '../utils/i18n';
 
 const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
 
@@ -148,6 +149,7 @@ const AnimatedTabIcon = React.memo(({ routeName, focused, color }) => {
 const MainTabs = React.memo(function MainTabs() {
     const [activeCount, setActiveCount] = useState(0);
     const { theme, isDark } = useTheme();
+    const { t } = useTranslation();
     const insets = useSafeAreaInsets();
 
     return (
@@ -209,6 +211,7 @@ const MainTabs = React.memo(function MainTabs() {
             <Tab.Screen
                 name="Discover"
                 component={DiscoverStack}
+                options={{ title: t('tabDiscover') }}
                 listeners={({ navigation }) => ({
                     tabPress: (e) => {
                         e.preventDefault();
@@ -221,6 +224,7 @@ const MainTabs = React.memo(function MainTabs() {
                 name="Download"
                 component={HomeScreen}
                 options={{
+                    title: t('tabDownloads'),
                     tabBarBadge: activeCount > 0 ? activeCount : undefined,
                     tabBarBadgeStyle: {
                         backgroundColor: theme.colors.primary,
@@ -236,9 +240,9 @@ const MainTabs = React.memo(function MainTabs() {
                     },
                 }}
             />
-            <Tab.Screen name="Library" component={LibraryScreen} />
-            <Tab.Screen name="Addons" component={AddonsScreen} />
-            <Tab.Screen name="Settings" component={SettingsScreen} />
+            <Tab.Screen name="Library" component={LibraryScreen} options={{ title: t('tabLibrary') }} />
+            <Tab.Screen name="Addons" component={AddonsScreen} options={{ title: t('tabAddons') }} />
+            <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: t('tabSettings') }} />
             </Tab.Navigator>
         </>
     );

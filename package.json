@@ -1,6 +1,6 @@
 {
   "name": "adm",
-  "version": "1.3.03",
+  "version": "1.3.04",
   "main": "index.js",
   "scripts": {
     "start": "expo start --tunnel",
@@ -25,6 +25,9 @@
     "build:ios:local": "cd ios && xcodebuild -workspace ADM.xcworkspace -scheme ADM -configuration Release && cd ..",
     "analyze:bundle": "npx react-native-bundle-visualizer",
     "analyze:size": "node scripts/analyze-bundle-size.js",
+    "release": "node scripts/publish_release.js",
+    "release:ota": "node scripts/publish_release.js --ota-only",
+    "release:dry": "node scripts/publish_release.js --dry-run",
     "optimize:images": "node scripts/optimize-images.js",
     "prebuild": "npm run lint && npm run test",
     "clean": "npm run clean:android && npm run clean:ios && npm run clean:cache",
@@ -102,7 +105,6 @@
   },
   "private": true,
   "workspaces": [
-    "torrentio_addon",
-    "vega-app-main"
+    "torrentio_addon"
   ]
 }

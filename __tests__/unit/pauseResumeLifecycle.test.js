@@ -3,6 +3,7 @@
  * Validates that streams paused for 5-8 minutes preserve sessions,
  * re-select pieces on unpause, and properly manage buffering state.
  */
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Pause-Resume Stream Lifecycle & Gateway Integrity', () => {
   test('Gateway eviction timeouts should safely accommodate 5-10 minute user pauses', () => {
@@ -45,12 +46,7 @@ describe('Pause-Resume Stream Lifecycle & Gateway Integrity', () => {
   });
 
   test('PlayerScreen parses fileIdx and includes resume watchdog safeguards', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const playerScreenSrc = fs.readFileSync(
-      path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-      'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
 
     // Ensure getGatewaySessionFromUrl parses fileIdx
     expect(playerScreenSrc).toContain('fileIdx');

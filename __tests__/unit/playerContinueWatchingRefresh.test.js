@@ -1,11 +1,9 @@
 const fs = require('fs');
 const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Player Continue Watching & Stream Refresh Safeguards', () => {
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
     const discoverScreenSrc = fs.readFileSync(
         path.join(__dirname, '../../src/screens/DiscoverScreen.js'),
         'utf8'

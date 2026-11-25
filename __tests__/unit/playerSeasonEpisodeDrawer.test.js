@@ -1,11 +1,7 @@
-const fs = require('fs');
-const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('PlayerScreen Season-Wise Episode Drawer Logic', () => {
-    const fileContent = fs.readFileSync(
-        path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const fileContent = readPlayerSource();
 
     it('contains availableSeasons and selectedDrawerSeason state logic', () => {
         expect(fileContent).toContain('const availableSeasons = useMemo(');

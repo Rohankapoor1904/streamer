@@ -76,11 +76,14 @@ rnBridge.channel.on('message', async (raw) => {
       // Allow the React Native side to push device capability flags (e.g. isTV)
       // so the gateway can tune its connection and caching limits accordingly
       // without requiring a full process restart.
-      if (msg.isTV !== undefined) {
+      if (msg.isTV !== undefined || msg.uploadLimitKBps !== undefined) {
         try {
           const gw = require('./torrent-gateway');
           if (typeof gw.setDeviceConfig === 'function') {
-            gw.setDeviceConfig({ isTV: Boolean(msg.isTV) });
+            gw.setDeviceConfig({
+              isTV: msg.isTV !== undefined ? Boolean(msg.isTV) : undefined,
+              uploadLimitKBps: msg.uploadLimitKBps,
+            });
           }
         } catch (_) {}
       }

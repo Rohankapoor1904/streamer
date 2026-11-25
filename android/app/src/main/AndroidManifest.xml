@@ -59,15 +59,6 @@
       </intent-filter>
       <intent-filter data-generated="true">
         <action android:name="android.intent.action.VIEW"/>
-        <data android:scheme="http" android:host="127.0.0.1" android:pathPrefix="/"/>
-        <data android:scheme="http" android:host="localhost" android:pathPrefix="/"/>
-        <data android:scheme="https" android:host="127.0.0.1" android:pathPrefix="/"/>
-        <data android:scheme="https" android:host="localhost" android:pathPrefix="/"/>
-        <category android:name="android.intent.category.BROWSABLE"/>
-        <category android:name="android.intent.category.DEFAULT"/>
-      </intent-filter>
-      <intent-filter data-generated="true">
-        <action android:name="android.intent.action.VIEW"/>
         <data android:scheme="http" android:mimeType="video/*"/>
         <data android:scheme="https" android:mimeType="video/*"/>
         <category android:name="android.intent.category.BROWSABLE"/>

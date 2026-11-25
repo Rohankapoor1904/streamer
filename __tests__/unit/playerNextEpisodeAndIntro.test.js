@@ -1,11 +1,7 @@
-const fs = require('fs');
-const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('PlayerScreen Next Episode & Intro Logic', () => {
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
 
     describe('findTorrentFileForEpisode helper logic', () => {
         // Evaluate the helper pattern extracted from PlayerScreen.js

@@ -12,6 +12,7 @@ import { logError, logWarning } from '../utils/logger';
 import { cleanupStaleStorageKeys } from '../utils/storageMaintenance';
 import { extensionManager } from '../utils/ExtensionManager';
 import { updateProvidersService } from '../utils/UpdateProviders';
+import { isWithinDownloadWindow, formatScheduleWindow } from '../utils/downloadScheduler';
 
 // Split into two contexts so a download progress tick (several per second)
 // only re-renders screens that display live progress. The app context carries
@@ -28,6 +29,13 @@ export const useDownloads = () => {
   const { downloads } = useContext(DownloadDataContext);
   const app = useContext(DownloadAppContext);
   return useMemo(() => ({ ...(app || {}), downloads }), [app, downloads]);
+};
+
+// Persistence failures (full storage, quota, corrupt DB) used to be swallowed by
+// `.catch(() => {})`, silently losing downloads/settings/addons. They now reach
+// console.warn, which errorCapture routes into the in-app Error Logs.
+const warnPersistFailure = (error) => {
+  console.warn('[DownloadContext] Failed to persist state:', error?.message || error);
 };
 
 const STORAGE_KEY = '@adm_downloads_v1';
@@ -404,6 +412,10 @@ const defaultSettings = {
   audioLanguage: 'None',
   wifiOnly: false,
   lowStorageWarning: true,
+  downloadScheduleEnabled: false,
+  downloadScheduleStart: 23,
+  downloadScheduleEnd: 7,
+  episodeAlerts: true,
 };
 
 export const DownloadProvider = ({ children }) => {
@@ -519,7 +531,7 @@ export const DownloadProvider = ({ children }) => {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloadsRef.current)).catch(() => {});
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloadsRef.current)).catch(warnPersistFailure);
   }, []);
 
 
@@ -696,9 +708,9 @@ export const DownloadProvider = ({ children }) => {
             const trimmed = userAddons.filter(a => !a?.url || !legacySet.has(a.url));
             if (trimmed.length !== userAddons.length) {
               userAddons = trimmed;
-              AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(userAddons)).catch(() => { });
+              AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(userAddons)).catch(warnPersistFailure);
             }
-            AsyncStorage.setItem(ADDON_PRESETS_MIGRATION_KEY, 'true').catch(() => { });
+            AsyncStorage.setItem(ADDON_PRESETS_MIGRATION_KEY, 'true').catch(warnPersistFailure);
           }
 
           // Inject inbuilt addons immediately so the UI is never blank while manifests load
@@ -742,7 +754,7 @@ export const DownloadProvider = ({ children }) => {
                   const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
                   const finalAddons = [...combined, ...freshInbuilt.filter(i => !combined.some(c => c.id === i.id))];
                   setAddons(finalAddons);
-                  AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(() => { });
+                  AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(warnPersistFailure);
                 }
               } catch (_) { }
             })();
@@ -862,11 +874,11 @@ export const DownloadProvider = ({ children }) => {
           _offlineStub: true,
         };
         toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), stub];
-        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(() => {});
+        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(warnPersistFailure);
         result = { success: true, partial: true, reason: 'fetch_failed_saved_stub' };
       } else {
         toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), manifest];
-        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(() => {});
+        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(warnPersistFailure);
       }
       return [...toPersist, ...prevAddons.filter(a => isInbuiltAddon(a))];
     });
@@ -877,7 +889,7 @@ export const DownloadProvider = ({ children }) => {
   const removeAddon = async (manifestUrl) => {
     setAddons((prevAddons) => {
       const newAddons = prevAddons.filter(a => a.url !== manifestUrl);
-      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(newAddons.filter(a => !isInbuiltAddon(a)))).catch(() => {});
+      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(newAddons.filter(a => !isInbuiltAddon(a)))).catch(warnPersistFailure);
       return newAddons;
     });
   };
@@ -912,7 +924,7 @@ export const DownloadProvider = ({ children }) => {
 
     setAddons(() => {
       const finalAddons = [...combined, ...inbuilt.filter(i => !combined.some(c => c.id === i.id))];
-      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(() => {});
+      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(warnPersistFailure);
       return finalAddons;
     });
 
@@ -922,7 +934,7 @@ export const DownloadProvider = ({ children }) => {
   const updateSettings = async (newSettings) => {
     setSettings((prevSettings) => {
       const updated = { ...prevSettings, ...newSettings };
-      AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(updated)).catch(() => {});
+      AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(updated)).catch(warnPersistFailure);
       return updated;
     });
   };
@@ -1307,7 +1319,7 @@ export const DownloadProvider = ({ children }) => {
       const nextHost = resolvedParsed.hostname;
       if (nextHost !== discoveredHostRef.current) {
         discoveredHostRef.current = nextHost;
-        AsyncStorage.setItem(DISCOVERED_STREMIO_HOST_KEY, nextHost).catch(() => { });
+        AsyncStorage.setItem(DISCOVERED_STREMIO_HOST_KEY, nextHost).catch(warnPersistFailure);
       }
     }
 
@@ -1709,7 +1721,18 @@ export const DownloadProvider = ({ children }) => {
 
   const startDownload = async (downloadItem) => {
     try {
-      // Route torrent gateway downloads differently â€” can't use FileSystem on a live stream
+      if (!isWithinDownloadWindow(settings)) {
+        const windowLabel = formatScheduleWindow(settings);
+        Alert.alert('Download Scheduled', `"${downloadItem.filename}" paused: scheduled for ${windowLabel}.`);
+        setDownloads((prev) => prev.map((d) => (
+          d.id === downloadItem.id
+            ? { ...d, status: 'Paused', failureReason: `Scheduled (${windowLabel})` }
+            : d
+        )));
+        return;
+      }
+
+      // Route torrent gateway downloads differently — can't use FileSystem on a live stream
       const isGatewayStream = downloadItem.url &&
         (downloadItem.url.includes(':3045') || downloadItem.url.includes('/api/stream'));
       if (isGatewayStream) {
@@ -2017,7 +2040,7 @@ export const DownloadProvider = ({ children }) => {
   const clearCompleted = () => {
     setDownloads((prev) => {
       const remaining = prev.filter((d) => d.status !== 'Completed');
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(remaining)).catch(() => {});
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(remaining)).catch(warnPersistFailure);
       return remaining;
     });
   };
@@ -2057,7 +2080,7 @@ export const DownloadProvider = ({ children }) => {
         };
         updated = [cleanItem, ...prev];
       }
-      AsyncStorage.setItem('@adm_likes_v1', JSON.stringify(updated)).catch(() => {});
+      AsyncStorage.setItem('@adm_likes_v1', JSON.stringify(updated)).catch(warnPersistFailure);
       return updated;
     });
   };
@@ -2087,7 +2110,7 @@ export const DownloadProvider = ({ children }) => {
         const targetEnabled = isEnabled !== undefined ? Boolean(isEnabled) : !currentEnabled;
         return { ...a, enabled: targetEnabled };
       });
-      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(nextAddons.filter(a => !isInbuiltAddon(a)))).catch(() => {});
+      AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(nextAddons.filter(a => !isInbuiltAddon(a)))).catch(warnPersistFailure);
       return nextAddons;
     });
   };
@@ -2131,7 +2154,7 @@ export const DownloadProvider = ({ children }) => {
       const next = [newDownload, ...prev];
       // Persist immediately with the updated array (the throttled save can lag
       // up to 1.5 s, and a clip must be durable as soon as it is created)
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(warnPersistFailure);
       return next;
     });
 
@@ -2141,7 +2164,7 @@ export const DownloadProvider = ({ children }) => {
   const reorderDownloads = (newOrder) => {
     if (!Array.isArray(newOrder)) return;
     setDownloads(newOrder);
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newOrder)).catch(() => {});
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newOrder)).catch(warnPersistFailure);
   };
 
   const moveQueueItem = (id, direction) => {
@@ -2153,7 +2176,7 @@ export const DownloadProvider = ({ children }) => {
       const next = [...prev];
       const [moved] = next.splice(idx, 1);
       next.splice(targetIdx, 0, moved);
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(warnPersistFailure);
       return next;
     });
   };

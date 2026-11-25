@@ -8,6 +8,10 @@ import ErrorBoundary from './src/components/ErrorBoundary';
 import WafWebViewDialog from './src/components/WafWebViewDialog';
 import ProviderSandboxHost from './src/components/ProviderSandboxHost';
 import { markGatewayReady, startGatewayHealthPolling, verifyAndRestartPolling, stopGatewayHealthPolling } from './src/utils/GatewayReady';
+import { readSavedUploadLimit } from './src/utils/gatewayConfig';
+import { checkNewEpisodesForLikedSeries } from './src/utils/episodeNotifications';
+import { hydrateUiLanguage } from './src/utils/i18n';
+import { hydrateProfiles } from './src/utils/profiles';
 import { useFonts } from 'expo-font';
 import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
 import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
@@ -103,6 +107,9 @@ export default function App() {
       startNodeGateway().catch((err) => {
         console.warn('[Gateway] unhandled startup error:', err?.message || err);
       });
+      void hydrateUiLanguage();
+      void hydrateProfiles();
+      void checkNewEpisodesForLikedSeries();
     });
 
     return () => {
@@ -215,7 +222,9 @@ export default function App() {
     // tune its WebTorrent connection limits for lower-memory TV SoCs.
     if (node.channel) {
       try {
-        node.channel.send(JSON.stringify({ type: 'setDeviceConfig', isTV: Boolean(Platform.isTV) }));
+        // Also restore the torrent upload (seeding) limit chosen in Settings.
+        const uploadLimitKBps = await readSavedUploadLimit();
+        node.channel.send(JSON.stringify({ type: 'setDeviceConfig', isTV: Boolean(Platform.isTV), uploadLimitKBps }));
       } catch (_) { }
     }
     // Listen for explicit gatewayStop messages coming from JS or native

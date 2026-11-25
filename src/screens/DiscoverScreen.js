@@ -41,6 +41,7 @@ import AnimatedCard from '../components/AnimatedCard';
 import AmbientGlow from '../components/AmbientGlow';
 import EmptyState from '../components/EmptyState';
 import { FlashList } from '@shopify/flash-list';
+import { useProfiles, isKidsSafeItem } from '../utils/profiles';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 const HERO_HEIGHT = 320;
@@ -517,6 +518,7 @@ const DiscoverScreen = ({ navigation }) => {
     }, [windowWidth]);
 
     const [activeTab, setActiveTab] = useState('movie');
+    const { activeProfile } = useProfiles();
     const [activeGenre, setActiveGenre] = useState('All');
     const [sortBy, setSortBy] = useState('Default'); // 'Default' | 'Rating' | 'Newest' | 'Oldest'
     const [isFilterModalVisible, setIsFilterModalVisible] = useState(false);
@@ -1119,9 +1121,12 @@ const DiscoverScreen = ({ navigation }) => {
 
     const sortedCatalogData = useMemo(() => {
         if (!catalogData || catalogData.length === 0) return [];
-        if (sortBy === 'Default') return catalogData;
+        const base = activeProfile?.isKids
+            ? catalogData.filter((item) => isKidsSafeItem(item, activeProfile))
+            : catalogData;
+        if (sortBy === 'Default') return base;
 
-        return [...catalogData].sort((a, b) => {
+        return [...base].sort((a, b) => {
             if (sortBy === 'Rating') {
                 const rA = parseFloat(a.imdbRating || a.rating || 0) || 0;
                 const rB = parseFloat(b.imdbRating || b.rating || 0) || 0;
@@ -1135,7 +1140,7 @@ const DiscoverScreen = ({ navigation }) => {
                 return yrA - yrB;
             }
         });
-    }, [catalogData, sortBy]);
+    }, [catalogData, sortBy, activeProfile]);
 
     const renderGridItem = useCallback(({ item }) => (
         <AnimatedCard

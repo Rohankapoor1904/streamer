@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
+import { Alert, BackHandler, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -13,6 +13,11 @@ import * as FileSystem from 'expo-file-system/legacy';
 import Constants from 'expo-constants';
 import AppUpdateModal from '../components/AppUpdateModal';
 import { checkForAppUpdates, getAppVersion } from '../utils/AppUpdateService';
+import { exportBackup, pickBackupFile, parseBackup, describeBackup, restoreBackupEntries } from '../utils/backup';
+import { UPLOAD_LIMIT_OPTIONS, applyUploadLimit, normalizeUploadLimit, describeUploadLimit } from '../utils/gatewayConfig';
+import { SCHEDULE_PRESETS, formatScheduleWindow } from '../utils/downloadScheduler';
+import { UI_LANGUAGES, useTranslation } from '../utils/i18n';
+import { useProfiles } from '../utils/profiles';
 
 import { Image } from 'expo-image';
 
@@ -87,6 +92,72 @@ export default function SettingsScreen() {
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [isBackupBusy, setIsBackupBusy] = useState(false);
+  const { lang, setLanguage, t } = useTranslation();
+  const { profiles, activeProfile, hasPin, switchProfile, setKidsPin, clearKidsPin } = useProfiles();
+  const [pinModalState, setPinModalState] = useState({ visible: false, mode: 'unlock', targetProfileId: null, pin: '', error: '' });
+  const uploadLimit = normalizeUploadLimit(safeSettings.uploadLimitKBps);
+
+  const handleUploadLimitChange = (value) => {
+    updateSettings?.({ uploadLimitKBps: value });
+    applyUploadLimit(value);
+  };
+
+  const handleExportBackup = async () => {
+    if (isBackupBusy) return;
+    setIsBackupBusy(true);
+    try {
+      const result = await exportBackup({ appVersion: getAppVersion() });
+      if (!result.shared) {
+        Alert.alert('Backup saved', `Backup file saved to:\n${result.uri}`);
+      }
+    } catch (err) {
+      Alert.alert('Backup failed', err?.message || 'Could not create a backup.');
+    } finally {
+      setIsBackupBusy(false);
+    }
+  };
+
+  const handleImportBackup = async () => {
+    if (isBackupBusy) return;
+    setIsBackupBusy(true);
+    try {
+      const picked = await pickBackupFile();
+      if (picked.canceled) return;
+      const parsed = parseBackup(picked.text);
+      const createdLabel = parsed.createdAt ? new Date(parsed.createdAt).toLocaleString() : 'unknown date';
+      Alert.alert(
+        'Restore backup?',
+        `Includes: ${describeBackup(parsed)}\nCreated: ${createdLabel}\n\nThis replaces the matching data on this device.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Restore',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await restoreBackupEntries(parsed.entries);
+                Alert.alert(
+                  'Backup restored',
+                  'Close and reopen Streamer to load the restored data. Changes made before restarting may overwrite it.',
+                  [
+                    ...(Platform.OS === 'android' ? [{ text: 'Close app now', onPress: () => BackHandler.exitApp() }] : []),
+                    { text: 'Later', style: 'cancel' },
+                  ],
+                );
+              } catch (restoreErr) {
+                Alert.alert('Restore failed', restoreErr?.message || 'Could not write the restored data.');
+              }
+            },
+          },
+        ],
+      );
+    } catch (err) {
+      Alert.alert('Restore failed', err?.message || 'Could not read the backup file.');
+    } finally {
+      setIsBackupBusy(false);
+    }
+  };
 
   const handleManualCheckUpdates = async () => {
     setIsCheckingUpdate(true);
@@ -333,10 +404,106 @@ export default function SettingsScreen() {
         style={{ flex: 1 }}
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <Text style={[styles.pageTitle, { color: theme.colors.text }]}>Settings</Text>
+          <Text style={[styles.pageTitle, { color: theme.colors.text }]}>{t('settings')}</Text>
+
+          {/* Profiles & Kids Lock */}
+          <SectionHeader icon="people-outline" title={t('profilesSection')} />
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              {profiles.map((prof) => {
+                const isSelected = activeProfile?.id === prof.id;
+                return (
+                  <TouchableOpacity
+                    key={prof.id}
+                    style={[
+                      styles.limitChip,
+                      {
+                        borderColor: isSelected ? theme.colors.primary : theme.colors.border,
+                        backgroundColor: isSelected ? theme.colors.primaryLight : theme.colors.inputBackground,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                      },
+                    ]}
+                    onPress={async () => {
+                      if (isSelected) return;
+                      if (activeProfile?.isKids && !prof.isKids && hasPin) {
+                        setPinModalState({ visible: true, mode: 'unlock', targetProfileId: prof.id, pin: '', error: '' });
+                        return;
+                      }
+                      try {
+                        await switchProfile(prof.id);
+                      } catch (err) {
+                        Alert.alert('Profile', err?.message || 'Could not switch profile.');
+                      }
+                    }}
+                  >
+                    <Text style={{ fontSize: 14 }}>{prof.avatar}</Text>
+                    <Text style={[styles.limitChipText, { color: isSelected ? theme.colors.primary : theme.colors.text }]}>
+                      {prof.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <View style={[styles.row, styles.rowNoBorder, { paddingVertical: 6 }]}>
+              <View style={styles.rowLabel}>
+                <Ionicons name="lock-closed-outline" size={18} color={theme.colors.textSecondary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.label, { color: theme.colors.text }]}>{t('pinLock')}</Text>
+                  <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>
+                    {hasPin ? 'PIN required to exit Kids profile' : 'Optional PIN to lock Kids mode'}
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={[styles.smallBtn, { backgroundColor: hasPin ? theme.colors.inputBackground : theme.colors.primary, borderWidth: hasPin ? 1 : 0, borderColor: theme.colors.border }]}
+                onPress={() => setPinModalState({
+                  visible: true,
+                  mode: hasPin ? 'clear' : 'set',
+                  targetProfileId: null,
+                  pin: '',
+                  error: '',
+                })}
+              >
+                <Text style={[styles.smallBtnText, { color: hasPin ? theme.colors.text : '#fff' }]}>
+                  {hasPin ? 'Remove PIN' : 'Set PIN'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* App Language */}
+          <SectionHeader icon="language-outline" title={t('languageSection')} />
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {UI_LANGUAGES.map((item) => {
+                const active = lang === item.code;
+                return (
+                  <TouchableOpacity
+                    key={item.code}
+                    style={[
+                      styles.limitChip,
+                      {
+                        flex: 1,
+                        alignItems: 'center',
+                        borderColor: active ? theme.colors.primary : theme.colors.border,
+                        backgroundColor: active ? theme.colors.primaryLight : theme.colors.inputBackground,
+                      },
+                    ]}
+                    onPress={() => void setLanguage(item.code)}
+                  >
+                    <Text style={[styles.limitChipText, { color: active ? theme.colors.primary : theme.colors.text }]}>
+                      {item.nativeLabel}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
 
           {/* Appearance & Theme */}
-          <SectionHeader icon="color-palette-outline" title="Appearance & Theme" />
+          <SectionHeader icon="color-palette-outline" title={t('appearanceTheme')} />
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             {/* Theme Mode Selector */}
             <Text style={[styles.label, { color: theme.colors.text, marginBottom: 8 }]}>Theme Mode</Text>
@@ -416,12 +583,12 @@ export default function SettingsScreen() {
           </View>
 
           {/* Downloads */}
-          <SectionHeader icon="speedometer-outline" title="Downloads" />
+          <SectionHeader icon="speedometer-outline" title={t('downloads')} />
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             <View style={styles.row}>
               <View style={styles.rowLabel}>
                 <Ionicons name="refresh-outline" size={18} color={theme.colors.textSecondary} />
-                <Text style={[styles.label, { color: theme.colors.text }]}>Auto retry on failure</Text>
+                <Text style={[styles.label, { color: theme.colors.text }]}>{t('autoRetry')}</Text>
               </View>
               <Switch
                 value={safeSettings.autoRetry ?? true}
@@ -435,7 +602,7 @@ export default function SettingsScreen() {
               <View style={styles.rowLabel}>
                 <Ionicons name="wifi-outline" size={18} color={theme.colors.textSecondary} />
                 <View style={{ flex: 1, marginRight: 8 }}>
-                  <Text style={[styles.label, { color: theme.colors.text }]}>Wi-Fi Only</Text>
+                  <Text style={[styles.label, { color: theme.colors.text }]}>{lang === 'hi' ? t('wifiOnly') : 'Wi-Fi Only'}</Text>
                   <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>Download media only when connected to Wi-Fi</Text>
                 </View>
               </View>
@@ -445,6 +612,64 @@ export default function SettingsScreen() {
                 trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.20)' }}
                 thumbColor={(safeSettings.wifiOnly ?? false) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
               />
+            </View>
+
+            <View style={styles.row}>
+              <View style={styles.rowLabel}>
+                <Ionicons name="notifications-outline" size={18} color={theme.colors.textSecondary} />
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={[styles.label, { color: theme.colors.text }]}>{t('newEpisodeAlerts')}</Text>
+                  <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>{t('newEpisodeAlertsHint')}</Text>
+                </View>
+              </View>
+              <Switch
+                value={safeSettings.episodeAlerts ?? true}
+                onValueChange={(val) => updateSettings?.({ episodeAlerts: val })}
+                trackColor={{ false: theme?.colors?.border || '#1F2432', true: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.20)' }}
+                thumbColor={(safeSettings.episodeAlerts ?? true) ? (theme?.colors?.primary || '#8B5CF6') : '#F4F4F5'}
+              />
+            </View>
+
+            <View style={{ paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(148,163,184,0.25)' }}>
+              <View style={styles.rowLabel}>
+                <Ionicons name="time-outline" size={18} color={theme.colors.textSecondary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.label, { color: theme.colors.text }]}>{t('downloadScheduler')}</Text>
+                  <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>
+                    {formatScheduleWindow(safeSettings)}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.limitChipRow}>
+                {SCHEDULE_PRESETS.map((preset) => {
+                  const isActive = preset.enabled
+                    ? Boolean(safeSettings.downloadScheduleEnabled)
+                      && (safeSettings.downloadScheduleStart ?? 23) === preset.startHour
+                      && (safeSettings.downloadScheduleEnd ?? 7) === preset.endHour
+                    : !safeSettings.downloadScheduleEnabled;
+                  return (
+                    <TouchableOpacity
+                      key={preset.id}
+                      style={[
+                        styles.limitChip,
+                        {
+                          borderColor: isActive ? theme.colors.primary : theme.colors.border,
+                          backgroundColor: isActive ? theme.colors.primaryLight : theme.colors.inputBackground,
+                        },
+                      ]}
+                      onPress={() => updateSettings?.({
+                        downloadScheduleEnabled: preset.enabled,
+                        downloadScheduleStart: preset.startHour,
+                        downloadScheduleEnd: preset.endHour,
+                      })}
+                    >
+                      <Text style={[styles.limitChipText, { color: isActive ? theme.colors.primary : theme.colors.text }]}>
+                        {preset.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
 
             <View style={styles.row}>
@@ -466,7 +691,7 @@ export default function SettingsScreen() {
             <View style={[styles.row, styles.rowNoBorder]}>
               <View style={styles.rowLabel}>
                 <Ionicons name="layers-outline" size={18} color={theme?.colors?.textSecondary || '#A1A8BA'} />
-                <Text style={[styles.label, { color: theme?.colors?.text || '#FFFFFF' }]}>Max concurrent</Text>
+                <Text style={[styles.label, { color: theme?.colors?.text || '#FFFFFF' }]}>{t('maxConcurrent')}</Text>
               </View>
               <View style={styles.counter}>
                 <TouchableOpacity
@@ -487,7 +712,7 @@ export default function SettingsScreen() {
           </View>
 
           {/* Audio Preference */}
-          <SectionHeader icon="volume-high-outline" title="Audio Preference" />
+          <SectionHeader icon="volume-high-outline" title={t('audioPreference')} />
           <View style={[styles.card, { backgroundColor: theme?.colors?.surface || '#14161D', borderColor: theme?.colors?.border || '#1F2432' }]}>
             <Text style={[styles.hint, { color: theme?.colors?.textSecondary || '#A1A8BA', marginBottom: 12 }]}>
               Prioritize torrent and stream sources matching your preferred language.
@@ -510,7 +735,7 @@ export default function SettingsScreen() {
 
 
           {/* Torrent Gateway */}
-          <SectionHeader icon="server-outline" title="Torrent Gateway" />
+          <SectionHeader icon="server-outline" title={t('torrentGateway')} />
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -559,6 +784,36 @@ export default function SettingsScreen() {
               </View>
             )}
 
+            <View style={{ marginBottom: 12 }}>
+              <View style={styles.rowLabel}>
+                <Ionicons name="cloud-upload-outline" size={18} color={theme.colors.textSecondary} />
+                <Text style={[styles.label, { color: theme.colors.text }]}>Torrent upload limit</Text>
+              </View>
+              <Text style={[styles.hint, { color: theme.colors.textSecondary, marginTop: 4 }]}>{describeUploadLimit(uploadLimit)}</Text>
+              <View style={styles.limitChipRow}>
+                {UPLOAD_LIMIT_OPTIONS.map((opt) => {
+                  const active = opt.value === uploadLimit;
+                  return (
+                    <TouchableOpacity
+                      key={String(opt.value)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => handleUploadLimitChange(opt.value)}
+                      style={[
+                        styles.limitChip,
+                        {
+                          backgroundColor: active ? (theme.colors.primaryLight || 'rgba(139, 92, 246, 0.20)') : theme.colors.inputBackground,
+                          borderColor: active ? theme.colors.primary : theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.limitChipText, { color: active ? theme.colors.primary : theme.colors.text }]}>{opt.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <TouchableOpacity
                 style={[styles.smallBtn, { backgroundColor: theme.colors.primary, flex: 1, justifyContent: 'center' }]}
@@ -585,8 +840,42 @@ export default function SettingsScreen() {
             </View>
           </View>
 
+          {/* Backup & Restore */}
+          <SectionHeader icon="archive-outline" title={t('backupRestore')} />
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <Text style={[styles.hint, { color: theme.colors.textSecondary, marginBottom: 12 }]}>
+              Save My List, Continue Watching, addons, providers and settings to a file, or restore them on a new device. Addon links can contain debrid API keys, so keep the file private.
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                style={[styles.smallBtn, { backgroundColor: theme.colors.primary, flex: 1, justifyContent: 'center' }]}
+                onPress={handleExportBackup}
+                disabled={isBackupBusy}
+                accessibilityRole="button"
+              >
+                <Ionicons name="download-outline" size={14} color="#fff" />
+                <Text style={styles.smallBtnText}>Create Backup</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.smallBtn, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border, borderWidth: 1, flex: 1, justifyContent: 'center' }]}
+                onPress={handleImportBackup}
+                disabled={isBackupBusy}
+                accessibilityRole="button"
+              >
+                {isBackupBusy ? (
+                  <ActivityIndicator size="small" color={theme.colors.text} />
+                ) : (
+                  <>
+                    <Ionicons name="push-outline" size={14} color={theme.colors.text} />
+                    <Text style={[styles.smallBtnText, { color: theme.colors.text }]}>Restore Backup</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+
           {/* Dev Tools */}
-          <SectionHeader icon="code-outline" title="Developer Tools" />
+          <SectionHeader icon="code-outline" title={t('developerTools')} />
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             <TouchableOpacity style={styles.linkRow} onPress={() => navigation.navigate('DevTorrent')}>
               <Ionicons name="bug-outline" size={18} color={theme.colors.primary} />
@@ -788,6 +1077,67 @@ export default function SettingsScreen() {
         updateInfo={pendingUpdate}
         onClose={() => setShowUpdateModal(false)}
       />
+
+      {/* Kids Profile PIN Modal */}
+      <Modal
+        visible={pinModalState.visible}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setPinModalState((prev) => ({ ...prev, visible: false }))}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: theme.colors.text }]}>
+                {pinModalState.mode === 'set'
+                  ? 'Set Kids Mode PIN'
+                  : pinModalState.mode === 'clear'
+                    ? 'Enter PIN to Remove'
+                    : 'Enter Kids PIN'}
+              </Text>
+              <TouchableOpacity onPress={() => setPinModalState((prev) => ({ ...prev, visible: false }))}>
+                <Ionicons name="close" size={24} color={theme.colors.text} />
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              value={pinModalState.pin}
+              onChangeText={(txt) => setPinModalState((prev) => ({ ...prev, pin: txt.replace(/[^0-9]/g, ''), error: '' }))}
+              keyboardType="number-pad"
+              secureTextEntry={true}
+              maxLength={8}
+              placeholder="4-8 digit PIN"
+              placeholderTextColor={theme.colors.textSecondary}
+              style={[styles.input, { color: theme.colors.text, borderColor: theme.colors.border, marginBottom: 10 }]}
+            />
+            {pinModalState.error ? (
+              <Text style={{ color: theme.colors.error, fontSize: 13, marginBottom: 10 }}>{pinModalState.error}</Text>
+            ) : null}
+            <TouchableOpacity
+              style={[styles.smallBtn, { backgroundColor: theme.colors.primary, justifyContent: 'center', paddingVertical: 12 }]}
+              onPress={async () => {
+                try {
+                  if (pinModalState.mode === 'set') {
+                    await setKidsPin(pinModalState.pin);
+                  } else if (pinModalState.mode === 'clear') {
+                    const ok = await clearKidsPin(pinModalState.pin);
+                    if (!ok) {
+                      setPinModalState((prev) => ({ ...prev, error: 'Incorrect PIN' }));
+                      return;
+                    }
+                  } else if (pinModalState.targetProfileId) {
+                    await switchProfile(pinModalState.targetProfileId, pinModalState.pin);
+                  }
+                  setPinModalState({ visible: false, mode: 'unlock', targetProfileId: null, pin: '', error: '' });
+                } catch (err) {
+                  setPinModalState((prev) => ({ ...prev, error: err?.message || 'Invalid PIN' }));
+                }
+              }}
+            >
+              <Text style={styles.smallBtnText}>Confirm</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -804,6 +1154,9 @@ const styles = StyleSheet.create({
   },
   sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 15, fontWeight: '700', letterSpacing: 0.1 },
   card: { borderWidth: 1, borderRadius: 18, borderCurve: 'continuous', padding: 16, marginBottom: 14, overflow: 'hidden' },
+  limitChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  limitChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1 },
+  limitChipText: { fontSize: 12, fontWeight: '600' },
   statusDot: {
     width: 10, height: 10, borderRadius: 5,
     shadowOpacity: 0.3,

@@ -1,15 +1,13 @@
 const fs = require('fs');
 const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Discover Tab Switching Animation & Player Single-Line Layout Verification', () => {
     const discoverScreenSrc = fs.readFileSync(
         path.join(__dirname, '../../src/screens/DiscoverScreen.js'),
         'utf8'
     );
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
     
     describe('1. Discover Page Movies & Series Tab Switching Animation (HomeScreen Parity)', () => {
         test('DiscoverScreen imports and uses SegmentedControl with sliding thumb animation', () => {

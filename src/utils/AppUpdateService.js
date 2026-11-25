@@ -25,6 +25,65 @@ export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour check throttle
 const LAST_CHECK_KEY = '@adm_last_app_update_check_v1';
 
 /**
+ * Security: update APKs must come over HTTPS. Android also refuses to install
+ * an update signed with a different key than the installed app, but we still
+ * reject cleartext/garbled URLs and verify size + checksum when provided.
+ */
+export const isSafeUpdateUrl = (url) => {
+    if (typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!trimmed || !/^https:\/\//i.test(trimmed) || /\s/.test(trimmed)) return false;
+    // Parse manually instead of `new URL()`: React Native's URL polyfill
+    // does not implement every getter consistently across versions.
+    const rest = trimmed.slice(8);
+    const sepIdx = rest.search(/[/?#]/);
+    const authority = sepIdx === -1 ? rest : rest.slice(0, sepIdx);
+    if (!authority || authority.includes('@') || authority.startsWith(':')) return false;
+    const host = authority.toLowerCase().replace(/:\d+$/, '');
+    const pathPart = sepIdx === -1 ? '/' : rest.slice(sepIdx);
+    return UPDATE_HOST_RULES.some((rule) => (
+        (host === rule.host || (rule.subdomains && host.endsWith(`.${rule.host}`)))
+        && (!rule.pathPrefix || pathPart.toLowerCase().startsWith(rule.pathPrefix))
+    ));
+};
+
+// Only these hosts may serve update APKs. A tampered update-check response
+// can therefore not redirect users to an arbitrary third-party APK.
+export const UPDATE_HOST_RULES = [
+    { host: '1e4fecb5.glacierhosting.org' },
+    { host: 'github.com', pathPrefix: '/rohankapoor1904/streamer-releases/' },
+    { host: 'objects.githubusercontent.com' },
+    { host: 'release-assets.githubusercontent.com' },
+];
+
+/**
+ * The bot server's top-level `download_url` is hard-coded to `abi=arm64-v8a`.
+ * Rewrite the abi query param so 32-bit / x86 devices get their own APK.
+ */
+export const withAbiParam = (url, abi) => {
+    if (!url || !abi) return url;
+    if (!/[?&]abi=[^&#]*/i.test(url)) return url;
+    return url.replace(/([?&]abi=)[^&#]*/i, `$1${encodeURIComponent(abi)}`);
+};
+
+const normalizeHex = (value) => {
+    const hex = String(value || '').trim().toLowerCase();
+    return /^[a-f0-9]{32,128}$/.test(hex) ? hex : '';
+};
+
+// Size tolerance for the downloaded APK vs the server-advertised size.
+const SIZE_TOLERANCE_BYTES = 1024;
+
+export class UpdateVerificationError extends Error {
+    constructor(message) {
+        super(message);
+        // defineProperty works even where Error.prototype is frozen.
+        Object.defineProperty(this, 'name', { value: 'UpdateVerificationError', configurable: true, writable: true });
+        this.code = 'UPDATE_VERIFICATION_FAILED';
+    }
+}
+
+/**
  * Detect runtime device CPU ABI for targeted APK downloads
  */
 export const getDeviceAbi = () => {
@@ -136,16 +195,37 @@ export const checkForAppUpdates = async ({ force = false } = {}) => {
 
         // Extract targeted or fallback APK download URL
         let downloadUrl = data.download_url || data.direct_download_url || '';
+        let fallbackUrl = '';
         let fileSize = Number(data.file_size) || 0;
+        let md5 = normalizeHex(data.md5);
+        let sha256 = normalizeHex(data.sha256);
+        let resolvedAbi = abi;
 
         if (data.files && typeof data.files === 'object') {
-            const abiFile = data.files[abi] || data.files['universal'] || data.files['arm64-v8a'];
+            // Never hand a 32-bit device the arm64 APK: only fall back to universal.
+            resolvedAbi = data.files[abi] ? abi : (data.files.universal ? 'universal' : abi);
+            const abiFile = data.files[resolvedAbi];
             if (abiFile) {
                 // Prioritize primary direct server URL, fallback to abi-specific fallback_url
-                downloadUrl = data.download_url || data.direct_download_url || abiFile.fallback_url || downloadUrl;
+                downloadUrl = withAbiParam(data.download_url || data.direct_download_url, resolvedAbi)
+                    || abiFile.fallback_url || downloadUrl;
+                fallbackUrl = abiFile.fallback_url && abiFile.fallback_url !== downloadUrl ? abiFile.fallback_url : '';
                 fileSize = abiFile.size || fileSize;
+                md5 = normalizeHex(abiFile.md5) || md5;
+                sha256 = normalizeHex(abiFile.sha256) || sha256;
             }
         }
+
+        if (!isSafeUpdateUrl(downloadUrl)) {
+            if (isSafeUpdateUrl(fallbackUrl)) {
+                downloadUrl = fallbackUrl;
+                fallbackUrl = '';
+            } else {
+                console.warn('[AppUpdateService] Ignoring update with untrusted or non-HTTPS download URL');
+                return null;
+            }
+        }
+        if (fallbackUrl && !isSafeUpdateUrl(fallbackUrl)) fallbackUrl = '';
 
         return {
             hasUpdate: true,
@@ -157,14 +237,44 @@ export const checkForAppUpdates = async ({ force = false } = {}) => {
             changelog: data.changelog || '',
             releaseDate: data.release_date || '',
             downloadUrl,
+            fallbackUrl,
             fileSize,
-            abi: data.abi || abi,
+            md5,
+            sha256,
+            abi: resolvedAbi || data.abi || abi,
             githubUrl: data.github_url || '',
         };
     } catch (err) {
         console.warn('[AppUpdateService] Check update error:', err?.message);
         return null;
     }
+};
+
+/**
+ * Verify a downloaded APK against the advertised size and MD5 checksum.
+ * Deletes the file and throws UpdateVerificationError on mismatch.
+ */
+export const verifyDownloadedApk = async (localFileUri, updateInfo = {}) => {
+    const expectedMd5 = normalizeHex(updateInfo.md5);
+    const info = await FileSystem.getInfoAsync(localFileUri, expectedMd5 ? { md5: true } : {});
+    const fail = async (reason) => {
+        try { await FileSystem.deleteAsync(localFileUri, { idempotent: true }); } catch (_) {}
+        throw new UpdateVerificationError(reason);
+    };
+    if (!info || !info.exists) {
+        await fail('Downloaded update file is missing');
+    }
+    const expectedSize = Number(updateInfo.fileSize) || 0;
+    if (expectedSize > 0 && Math.abs((info.size || 0) - expectedSize) > SIZE_TOLERANCE_BYTES) {
+        await fail(`Update size mismatch (expected ${expectedSize}, got ${info.size || 0})`);
+    }
+    if (expectedMd5 && String(info.md5 || '').toLowerCase() !== expectedMd5) {
+        await fail('Update checksum (MD5) mismatch — file may be corrupted or tampered');
+    }
+    if (!expectedMd5 && !normalizeHex(updateInfo.sha256)) {
+        console.warn('[AppUpdateService] Update server sent no checksum; relying on size + Android signature check');
+    }
+    return true;
 };
 
 /**
@@ -192,6 +302,9 @@ export const downloadAndInstallUpdate = async (updateInfo, onProgress) => {
     if (!updateInfo || !updateInfo.downloadUrl) {
         throw new Error('Missing download URL');
     }
+    if (!isSafeUpdateUrl(updateInfo.downloadUrl)) {
+        throw new UpdateVerificationError('Refusing to download update over a non-HTTPS URL');
+    }
 
     const otaDir = `${FileSystem.cacheDirectory}ota/`;
     const dirInfo = await FileSystem.getInfoAsync(otaDir);
@@ -205,6 +318,7 @@ export const downloadAndInstallUpdate = async (updateInfo, onProgress) => {
     // Fast-path: check if file is already fully downloaded
     const existing = await FileSystem.getInfoAsync(localApkUri);
     if (existing.exists && updateInfo.fileSize > 0 && Math.abs(existing.size - updateInfo.fileSize) < 1024) {
+        await verifyDownloadedApk(localApkUri, updateInfo);
         onProgress?.(1, existing.size, existing.size);
         await installApk(localApkUri);
         return localApkUri;
@@ -215,23 +329,39 @@ export const downloadAndInstallUpdate = async (updateInfo, onProgress) => {
         await FileSystem.deleteAsync(localApkUri, { idempotent: true });
     }
 
-    const downloadResumable = FileSystem.createDownloadResumable(
-        updateInfo.downloadUrl,
-        localApkUri,
-        {},
-        (downloadProgress) => {
-            const total = downloadProgress.totalBytesExpectedToWrite > 0
-                ? downloadProgress.totalBytesExpectedToWrite
-                : (updateInfo.fileSize || 0);
-            const written = downloadProgress.totalBytesWritten;
-            const progress = total > 0 ? Math.min(1, written / total) : 0;
-            onProgress?.(progress, written, total);
+    const downloadFrom = async (url) => {
+        const downloadResumable = FileSystem.createDownloadResumable(
+            url,
+            localApkUri,
+            {},
+            (downloadProgress) => {
+                const total = downloadProgress.totalBytesExpectedToWrite > 0
+                    ? downloadProgress.totalBytesExpectedToWrite
+                    : (updateInfo.fileSize || 0);
+                const written = downloadProgress.totalBytesWritten;
+                const progress = total > 0 ? Math.min(1, written / total) : 0;
+                onProgress?.(progress, written, total);
+            }
+        );
+        const res = await downloadResumable.downloadAsync();
+        if (!res || !res.uri) throw new Error('Download failed');
+        if (typeof res.status === 'number' && (res.status < 200 || res.status >= 300)) {
+            try { await FileSystem.deleteAsync(localApkUri, { idempotent: true }); } catch (_) {}
+            throw new Error(`Download failed with HTTP ${res.status}`);
         }
-    );
+        await verifyDownloadedApk(res.uri, updateInfo);
+        return res;
+    };
 
-    const result = await downloadResumable.downloadAsync();
-    if (!result || !result.uri) {
-        throw new Error('Download failed');
+    let result;
+    try {
+        result = await downloadFrom(updateInfo.downloadUrl);
+    } catch (primaryErr) {
+        // The bot server skips APKs >95 MB (Cloudflare limit) — retry the
+        // GitHub Releases copy for this ABI before giving up.
+        if (!updateInfo.fallbackUrl || !isSafeUpdateUrl(updateInfo.fallbackUrl)) throw primaryErr;
+        console.warn('[AppUpdateService] Primary update download failed, trying GitHub fallback:', primaryErr?.message);
+        result = await downloadFrom(updateInfo.fallbackUrl);
     }
 
     onProgress?.(1, updateInfo.fileSize || 0, updateInfo.fileSize || 0);
@@ -246,5 +376,7 @@ export default {
     isVersionNewer,
     checkForAppUpdates,
     downloadAndInstallUpdate,
+    verifyDownloadedApk,
+    isSafeUpdateUrl,
     installApk,
 };

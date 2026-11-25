@@ -1,4 +1,5 @@
 import { ACCENT_PALETTES, getTheme } from '../../src/styles/theme';
+import { readPlayerSource } from '../helpers/readPlayerSource';
 
 describe('Theme and Toggle Polish Unit Tests', () => {
   describe('Modern Streaming Accent Palettes', () => {
@@ -42,9 +43,7 @@ describe('Theme and Toggle Polish Unit Tests', () => {
   });
 
   describe('Player Sudden Pause & Silent Stall Protections', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const playerCode = fs.readFileSync(path.resolve(__dirname, '../../src/screens/PlayerScreen.js'), 'utf8');
+    const playerCode = readPlayerSource();
 
     it('never pauses an actively playing movie via user inactivity timer', () => {
       // Must guard against pausing while isPlaying is true

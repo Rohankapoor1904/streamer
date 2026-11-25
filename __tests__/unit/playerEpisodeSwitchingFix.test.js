@@ -1,5 +1,4 @@
-const fs = require('fs');
-const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 const {
     fetchStreamsFromAddon,
     INBUILT_DEFAULT_ADDON,
@@ -8,10 +7,7 @@ const {
 } = require('../../src/utils/addons');
 
 describe('Player Episode Drawer & Stream Switching Fixes', () => {
-    const playerScreenSrc = fs.readFileSync(
-        path.resolve(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
 
     describe('Inbuilt Addon Registry & Fetching Architecture', () => {
         it('eagerly registers INBUILT_DEFAULT_ADDON and known aliases in INBUILT_ADDON_REGISTRY', () => {

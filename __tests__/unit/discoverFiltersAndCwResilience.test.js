@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parsePostTitleDetails } = require('../../src/utils/ExtensionManager');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Discover Filters, Dynamic Quality, Responsive Layout & CW Resilience', () => {
     const discoverScreenSrc = fs.readFileSync(
@@ -11,10 +12,7 @@ describe('Discover Filters, Dynamic Quality, Responsive Layout & CW Resilience',
         path.join(__dirname, '../../src/screens/MovieDetailsScreen.js'),
         'utf8'
     );
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
     const continueWatchingSrc = fs.readFileSync(
         path.join(__dirname, '../../src/utils/continueWatching.js'),
         'utf8'

@@ -1,11 +1,9 @@
 const fs = require('fs');
 const path = require('path');
+const { readPlayerSource } = require('../helpers/readPlayerSource');
 
 describe('Player Loading, Intro Skip, and Continue Watching Fixes (v1.2.52)', () => {
-    const playerScreenSrc = fs.readFileSync(
-        path.join(__dirname, '../../src/screens/PlayerScreen.js'),
-        'utf8'
-    );
+    const playerScreenSrc = readPlayerSource();
     const continueWatchingSrc = fs.readFileSync(
         path.join(__dirname, '../../src/utils/continueWatching.js'),
         'utf8'
