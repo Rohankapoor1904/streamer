@@ -2,13 +2,14 @@ import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
+  Image,
   StyleSheet,
   TouchableOpacity,
   Dimensions,
   Animated,
   Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Brightness from 'expo-brightness';
@@ -90,14 +91,25 @@ const PERMISSIONS_LIST = [
     desc: 'Adjust screen brightness in the player',
     icon: 'sunny-outline',
     gradient: ['#38BDF8', '#3B82F6', '#2563EB'],
+  }, {
+    id: 'notifications',
+    name: 'Notifications',
+    desc: 'Get notified for new episodes and provider updates',
+    icon: 'notifications-outline',
+    gradient: ['#38BDF8', '#3B82F6', '#2563EB'],
   }]),
 ];
 
 const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
   const { theme: contextTheme, isDark } = useTheme();
   const theme = contextTheme || passedTheme || (isDark ? darkTheme : lightTheme);
+  const insets = useSafeAreaInsets();
   const [currentStep, setCurrentStep] = useState(0);
-  const [permissionsGranted, setPermissionsGranted] = useState({ storage: false, brightness: Platform.isTV });
+  const [permissionsGranted, setPermissionsGranted] = useState({
+    storage: false,
+    brightness: Platform.isTV,
+    notifications: Platform.isTV,
+  });
   const slideAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim = useRef(new Animated.Value(1)).current;
 
@@ -147,9 +159,15 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
 
   const renderWelcomeStep = () => (
     <View style={styles.stepContent}>
-      <View style={[styles.iconCircle, { backgroundColor: theme.colors.primaryLight }]}>
-        <Ionicons name={step.icon} size={64} color={theme.colors.primary} />
-      </View>
+      {step.id === 'welcome' ? (
+        <View style={[styles.brandLogoFrame, { borderColor: theme.colors.glassBorderGlow || theme.colors.border, shadowColor: theme.colors.primary }]}>
+          <Image source={require('../../assets/splash-icon.png')} style={styles.brandLogoImage} resizeMode="cover" />
+        </View>
+      ) : (
+        <View style={[styles.iconCircle, { backgroundColor: theme.colors.primaryLight }]}>
+          <Ionicons name={step.icon} size={64} color={theme.colors.primary} />
+        </View>
+      )}
       <Text style={[styles.title, { color: theme.colors.text }]}>{step.title}</Text>
       <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>{step.subtitle}</Text>
       <Text style={[styles.description, { color: theme.colors.textSecondary }]}>{step.description}</Text>
@@ -203,6 +221,15 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
           await FileSystem.getInfoAsync(FileSystem.documentDirectory || '');
         }
         setPermissionsGranted((prev) => ({ ...prev, storage: true }));
+      } else if (permId === 'notifications') {
+        try {
+          const notifeeMod = require('@notifee/react-native');
+          const notifee = notifeeMod?.default || notifeeMod;
+          if (notifee?.requestPermission) {
+            await notifee.requestPermission();
+          }
+        } catch (_) {}
+        setPermissionsGranted((prev) => ({ ...prev, notifications: true }));
       }
     } catch (_) {
       // Permission denied or unavailable -- mark granted anyway so user can proceed.
@@ -245,7 +272,7 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
                     style={[styles.grantButton, { backgroundColor: theme.colors.primary }]}
                     onPress={() => requestPermission(perm.id)}
                   >
-                    <Text style={[styles.grantButtonText, { color: '#0B0D14' }]}>Grant</Text>
+                    <Text style={[styles.grantButtonText, { color: '#FFFFFF' }]}>Grant</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -275,16 +302,27 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
 
   return (
     <LinearGradient colors={theme.colors.backgroundGradient} style={styles.container}>
+      {/* Skip Button positioned cleanly below system status bar */}
+      {!isLastStep && (
+        <TouchableOpacity
+          style={[
+            styles.skipButton,
+            {
+              top: Math.max(insets?.top || 0, 24) + 10,
+              backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+              borderColor: theme.colors.glassBorder || theme.colors.border,
+            },
+          ]}
+          onPress={handleSkip}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          activeOpacity={0.75}
+        >
+          <Text style={[styles.skipText, { color: theme.colors.textSecondary }]}>Skip</Text>
+        </TouchableOpacity>
+      )}
       <SafeAreaView style={styles.safeArea}>
-        {/* Skip Button */}
-        {!isLastStep && (
-          <TouchableOpacity style={styles.skipButton} onPress={handleSkip}>
-            <Text style={[styles.skipText, { color: theme.colors.textSecondary }]}>Skip</Text>
-          </TouchableOpacity>
-        )}
-
         {/* Progress Indicators */}
-        <View style={styles.progressContainer}>
+        <View style={[styles.progressContainer, { marginTop: 56 }]}>
           {ONBOARDING_STEPS.map((_, index) => (
             <View
               key={index}
@@ -346,12 +384,14 @@ const styles = StyleSheet.create({
     top: 16,
     right: 16,
     zIndex: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
   },
   skipText: {
-    fontSize: 14,
-    fontWeight: '500',
+    fontSize: 13,
+    fontWeight: '600',
   },
   progressContainer: {
     flexDirection: 'row',
@@ -381,6 +421,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 28,
+  },
+  brandLogoFrame: {
+    width: 100,
+    height: 100,
+    borderRadius: 28,
+    borderWidth: 1,
+    overflow: 'hidden',
+    marginBottom: 28,
+    elevation: 12,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.4,
+    shadowRadius: 16,
+  },
+  brandLogoImage: {
+    width: '100%',
+    height: '100%',
   },
   title: {
     fontSize: 24,

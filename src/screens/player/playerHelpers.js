@@ -18,7 +18,10 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // which prevents flooding the JS thread and starving VLC bridge event handling.
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
-const BUFFERING_DEBOUNCE_MS = 250;
+const BUFFERING_DEBOUNCE_MS = 650;
+const SEEK_SETTLE_TIMEOUT_MS = 5000;
+const POST_SEEK_STALL_COOLDOWN_MS = 8500;
+const PROGRESS_LIVENESS_WINDOW_MS = 900;
 // Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
 // rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
 const TV_INTERACTION_DEBOUNCE_MS = 300;
@@ -57,6 +60,7 @@ const TV_VLC_OPTIONS = [
     '--network-caching=3000',
     '--live-caching=3000',
     '--file-caching=2000',
+    '--input-fast-seek',
     '--drop-late-frames',
     '--skip-frames',
 ];
@@ -69,6 +73,7 @@ const MOBILE_VLC_OPTIONS = [
     '--network-caching=3000',
     '--live-caching=3000',
     '--file-caching=2000',
+    '--input-fast-seek',
     '--drop-late-frames',
     '--skip-frames',
 ];
@@ -110,14 +115,17 @@ const buildVlcInitOptions = (headers, isNetwork = true) => {
 };
 
 // --- Duration & String Helpers --------------------------------------------------
-const parseDurationSeconds = (val) => {
+const parseDurationSeconds = (val, options = false) => {
     if (!val) return 0;
+    const durationIsMinutes = typeof options === 'boolean' ? options : Boolean(options?.durationIsMinutes);
     if (typeof val === 'number') {
+        if (!Number.isFinite(val) || val <= 0) return 0;
         if (val > 100000) return Math.round(val / 1000); // ms -> s
-        if (val >= 10 && val <= 360) return Math.round(val * 60); // minutes -> s
+        if (durationIsMinutes) return Math.round(val * 60); // minutes -> s
         return Math.round(val);
     }
     const str = String(val).trim();
+    if (!str) return 0;
     // Match "1h 45m", "1 hr 45 min", "2h", "1h30m", "45m"
     const matchH = str.match(/(\d+)\s*(?:h|hr|hrs|hours?)/i);
     const matchM = str.match(/(\d+)\s*(?:m|min|mins|minutes?)/i);
@@ -135,16 +143,24 @@ const parseDurationSeconds = (val) => {
             if (parts.length === 2) return (parts[0] * 60) + parts[1];
         }
     }
-    const matchMin = str.match(/^(\d+)\s*(?:min|mins|m)?$/i);
+    const matchMin = str.match(/\s*(?:min|mins|minutes?|m)$/i);
     if (matchMin) {
-        const num = Number(matchMin[1]);
-        if (num >= 10 && num <= 360) return num * 60;
-        return num;
+        const numPart = Number(str.slice(0, matchMin.index).trim());
+        if (Number.isFinite(numPart) && numPart > 0) {
+            return Math.round(numPart * 60);
+        }
+    }
+    const matchSec = str.match(/\s*(?:s|sec|secs|seconds?)$/i);
+    if (matchSec) {
+        const numPart = Number(str.slice(0, matchSec.index).trim());
+        if (Number.isFinite(numPart) && numPart > 0) {
+            return Math.round(numPart);
+        }
     }
     const num = Number(str);
     if (!isNaN(num) && num > 0) {
         if (num > 100000) return Math.round(num / 1000);
-        if (num >= 10 && num <= 360) return Math.round(num * 60);
+        if (durationIsMinutes) return Math.round(num * 60);
         return Math.round(num);
     }
     return 0;
@@ -239,7 +255,16 @@ const extractLangCode = (name) => {
 };
 
 const formatBytes = (bytes) => {
-    if (bytes == null || bytes <= 0) return '0 B';
+    if (bytes == null) return '0 B';
+    if (typeof bytes === 'string') {
+        const trimmed = bytes.trim();
+        if (!trimmed || trimmed === '?' || /^nan/i.test(trimmed)) return '0 B';
+        if (/[a-z]/i.test(trimmed)) return trimmed;
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed) || parsed <= 0) return '0 B';
+        bytes = parsed;
+    }
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -260,9 +285,30 @@ const setFileIdxInUrl = (rawUrl, idx) => {
     }
 };
 
-const LOCAL_GATEWAY_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
+const LOCAL_GATEWAY_HOST_PATTERN = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/i;
 // Pattern to quickly detect if a URL points to the local torrent gateway.
-const GATEWAY_URL_PATTERN = /^https?:\/\/(127\.0\.0\.1|localhost|::1)[:/]/i;
+const GATEWAY_URL_PATTERN = /^https?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i;
+const splitAuthorityHostPort = (authority) => {
+    if (!authority || typeof authority !== 'string') return { hostname: '', port: '' };
+    if (authority.startsWith('[')) {
+        const closeBracket = authority.indexOf(']');
+        if (closeBracket > 0) {
+            const hostname = authority.slice(0, closeBracket + 1);
+            const rest = authority.slice(closeBracket + 1);
+            const port = rest.startsWith(':') && /^\d+$/.test(rest.slice(1)) ? rest.slice(1) : '';
+            return { hostname, port };
+        }
+    }
+    const colonIdx = authority.lastIndexOf(':');
+    if (colonIdx > -1) {
+        const maybePort = authority.slice(colonIdx + 1);
+        if (/^\d+$/.test(maybePort)) {
+            return { hostname: authority.slice(0, colonIdx), port: maybePort };
+        }
+    }
+    return { hostname: authority, port: '' };
+};
+
 // Safe URL parser: some JS engines (Hermes older versions) may not expose
 // the global `URL` constructor in release builds. Use a guarded approach
 // and fall back to a lightweight regex-based extractor for essential fields.
@@ -287,7 +333,9 @@ const safeParseUrl = (raw) => {
     // Fallback: parse origin and query string using regex (best-effort).
     try {
         const m = raw.match(/^(https?:)\/\/([^/\s?#]+)(?:[/?#]|$)/i);
-        const origin = m ? (m[1] + '//' + m[2]) : '';
+        const authority = (m && m[2]) || '';
+        const origin = m ? (m[1] + '//' + authority) : '';
+        const { hostname, port } = splitAuthorityHostPort(authority);
         const queryMatch = raw.split('?')[1] || '';
         const params = new Map();
         if (queryMatch) {
@@ -297,7 +345,7 @@ const safeParseUrl = (raw) => {
                 if (k) params.set(decodeURIComponent(k), decodeURIComponent(v || ''));
             });
         }
-        return { href: raw, origin, hostname: (m && m[2]) || '', protocol: (m && m[1]) || '', port: '', searchParams: params };
+        return { href: raw, origin, hostname, protocol: (m && m[1]) || '', port, searchParams: params };
     } catch (_) {
         return null;
     }
@@ -376,7 +424,7 @@ const parseGatewayTarget = (value) => {
         return { host: parsed.hostname, port: Number.isInteger(port) && port > 0 ? port : 3045 };
     } catch (_) {
         const cleaned = trimmed.replace(/^https?:\/\//i, '').split('/')[0];
-        const [host, rawPort] = cleaned.split(':');
+        const { hostname: host, port: rawPort } = splitAuthorityHostPort(cleaned);
         const port = Number(rawPort);
         if (!host) return null;
         return { host, port: Number.isInteger(port) && port > 0 ? port : 3045 };
@@ -394,7 +442,10 @@ const buildGatewayTorrentUrl = (target, infoHash, fileIdx, trackers = []) => {
             if (t) queryParts.push(`tr=${encodeURIComponent(t)}`);
         });
     }
-    return `http://${target.host}:${target.port}/api/stream?${queryParts.join('&')}`;
+    const formattedHost = target.host.includes(':') && !target.host.startsWith('[')
+        ? `[${target.host}]`
+        : target.host;
+    return `http://${formattedHost}:${target.port}/api/stream?${queryParts.join('&')}`;
 };
 
 const findTorrentFileForEpisode = (files, seasonNum, episodeNum) => {
@@ -443,20 +494,181 @@ const resolvePlayableUrl = async (rawUrl) => {
         const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
         const normalizedHost = normalizeGatewayHost(storedHost || '');
         if (normalizedHost) {
-            return rawUrl.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost|::1)([:/])/i, `$1${normalizedHost}$3`);
+            return rawUrl.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost|\[?::1\]?)([:/])/i, `$1${normalizedHost}$3`);
         }
         const parsed = (() => { try { return new URL(rawUrl); } catch (_) { return null; } })();
         if (parsed && LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname)) {
             try {
-                const ipInfo = await Network.getIpAddressAsync();
-                if (ipInfo && ipInfo !== '0.0.0.0' && ipInfo !== '127.0.0.1') {
-                    parsed.hostname = ipInfo;
+                let timer;
+                const ipInfo = await Promise.race([
+                    Network.getIpAddressAsync(),
+                    new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1500); }),
+                ]);
+                if (timer) clearTimeout(timer);
+                if (ipInfo && ipInfo !== '0.0.0.0' && ipInfo !== '127.0.0.1' && ipInfo !== '::1') {
+                    parsed.hostname = ipInfo.includes(':') && !ipInfo.startsWith('[') ? `[${ipInfo}]` : ipInfo;
                     return parsed.toString();
                 }
             } catch (_) {}
         }
         return rawUrl;
     } catch (_) { return rawUrl; }
+};
+
+/**
+ * Evaluates whether a VLC progress tick proves the player has landed on (or
+ * past the stale pre-seek window of) the requested seek target. Accepts
+ * preceding GOP keyframes on forward seeks so `isSeekingRef` releases promptly
+ * instead of stalling progress and buffering dismissal for seconds.
+ */
+const evaluateSeekArrival = ({
+    currentTime,
+    targetTime,
+    startTime = 0,
+    elapsedSinceSeekMs = 0,
+}) => {
+    const ct = Number(currentTime);
+    const target = Number(targetTime);
+    const start = Number(startTime) || 0;
+    if (!Number.isFinite(ct) || !Number.isFinite(target)) {
+        return { arrived: false, reason: 'invalid-time' };
+    }
+
+    const diff = Math.abs(ct - target);
+    if (diff <= 1.5) {
+        return { arrived: true, reason: 'within-tolerance' };
+    }
+
+    const delta = target - start;
+    if (delta >= 0) {
+        if (target > 0 && ct >= target - 0.5) {
+            return { arrived: true, reason: 'reached-forward-target' };
+        }
+        // On forward seeks (e.g. +10s), libVLC commonly snaps to the nearest
+        // preceding GOP keyframe 2-5s before `target`. Once `ct` jumps ahead
+        // of `start` into the target keyframe neighborhood, accept arrival so
+        // progress doesn't freeze or snap backward seconds later.
+        const minJumpFromStart = Math.min(3.5, Math.max(1.5, delta * 0.45));
+        const maxKeyframeUndershoot = Math.min(6.0, Math.max(1.5, delta * 0.55));
+        if (
+            delta >= 3 &&
+            ct >= start + minJumpFromStart &&
+            ct <= target + 2.5 &&
+            (target - ct) <= maxKeyframeUndershoot
+        ) {
+            return { arrived: true, reason: 'forward-keyframe-snap' };
+        }
+        const movedTowardForwardTarget = delta <= 30
+            ? ct > start + 2.0
+            : (ct > start + 2.0 && (target - ct) <= Math.max(15, delta * 0.5));
+        if (elapsedSinceSeekMs >= 700 && movedTowardForwardTarget) {
+            return { arrived: true, reason: 'forward-settled' };
+        }
+        // Fallback safety settle: on short-jump long-GOP encodes (8-10s keyframe spacing),
+        // fast-seeking +10s can land before `start` and not cross `ct > start + 2`.
+        // Require real position movement (> 2s from start) and, for large jumps,
+        // proximity toward target so pre-seek ticks never unlock early.
+        const hasMovedFromStart = Math.abs(ct - start) > 2.0;
+        const withinLargeSeekSettlement = delta <= 30 || (target - ct) <= Math.max(15, delta * 0.5);
+        if (elapsedSinceSeekMs >= 1600 && hasMovedFromStart && withinLargeSeekSettlement) {
+            return { arrived: true, reason: 'forward-settled' };
+        }
+        return { arrived: false, reason: 'pending-forward' };
+    }
+
+    // Backward / rewind seek: VLC lands at or just before target keyframe.
+    if (ct <= target + 1.5) {
+        return { arrived: true, reason: 'reached-backward-target' };
+    }
+    const absDelta = start - target;
+    if (
+        absDelta >= 4 &&
+        ct <= start - Math.min(3.0, absDelta * 0.45) &&
+        (ct - target) <= 4.0
+    ) {
+        return { arrived: true, reason: 'backward-keyframe-snap' };
+    }
+    // SEEK FIX (rewind late-response): settle after 700ms only when position actually
+    // moved backward toward target (and near target for large rewinds).
+    const movedTowardBackwardTarget = absDelta <= 30
+        ? ct < start - 2.0
+        : (ct < start - 2.0 && (ct - target) <= Math.max(15, absDelta * 0.5));
+    if (elapsedSinceSeekMs >= 700 && movedTowardBackwardTarget) {
+        return { arrived: true, reason: 'backward-settled' };
+    }
+    const hasRewoundFromStart = ct < start - 2.0;
+    const withinLargeRewindSettlement = absDelta <= 30 || (ct - target) <= Math.max(15, absDelta * 0.5);
+    if (elapsedSinceSeekMs >= 1600 && hasRewoundFromStart && withinLargeRewindSettlement) {
+        return { arrived: true, reason: 'backward-settled' };
+    }
+    return { arrived: false, reason: 'pending-backward' };
+};
+
+/**
+ * Determines whether the delayed mid-play buffering spinner should appear.
+ * Suppresses spinner when progress ticks are actively advancing (audio+video
+ * playing) or during the brief post-seek cache refill window.
+ */
+const shouldShowMidPlayBuffering = ({
+    overlayDismissed,
+    isBufferingSignal,
+    lastBufferRate,
+    hasResumeWatchdog,
+    isSeeking,
+    pendingSeekActive,
+    nowMs,
+    lastProgressRealTimeMs,
+    lastSeekIssuedMs = 0,
+}) => {
+    if (!overlayDismissed || !isBufferingSignal || lastBufferRate >= 100) {
+        return false;
+    }
+    if (hasResumeWatchdog || pendingSeekActive) {
+        return false;
+    }
+    const sinceProgressMs = Math.max(0, nowMs - (lastProgressRealTimeMs || 0));
+    if (sinceProgressMs < PROGRESS_LIVENESS_WINDOW_MS) {
+        return false;
+    }
+    const sinceSeekMs = lastSeekIssuedMs > 0 ? Math.max(0, nowMs - lastSeekIssuedMs) : Infinity;
+    if ((isSeeking || sinceSeekMs < 1400) && sinceProgressMs < 1400) {
+        return false;
+    }
+    return true;
+};
+
+/**
+ * Prevents the active playback stall watchdog from firing duplicate seek
+ * nudges or remounts while a user seek is still refilling VLC's buffer.
+ */
+const shouldSuppressStallRecovery = ({
+    isMounted,
+    overlayDismissed,
+    isSeeking,
+    pendingSeekActive,
+    isDraggingTimeline,
+    isResolvingNextEp,
+    trimActive,
+    isPlaying,
+    nowMs,
+    lastSeekIssuedMs = 0,
+}) => {
+    if (
+        !isMounted ||
+        !overlayDismissed ||
+        isSeeking ||
+        pendingSeekActive ||
+        isDraggingTimeline ||
+        isResolvingNextEp ||
+        trimActive ||
+        !isPlaying
+    ) {
+        return true;
+    }
+    if (lastSeekIssuedMs > 0 && (nowMs - lastSeekIssuedMs) < POST_SEEK_STALL_COOLDOWN_MS) {
+        return true;
+    }
+    return false;
 };
 
 export {
@@ -469,6 +681,9 @@ export {
     TV_PROGRESS_THROTTLE_MS,
     MOBILE_PROGRESS_THROTTLE_MS,
     BUFFERING_DEBOUNCE_MS,
+    SEEK_SETTLE_TIMEOUT_MS,
+    POST_SEEK_STALL_COOLDOWN_MS,
+    PROGRESS_LIVENESS_WINDOW_MS,
     TV_INTERACTION_DEBOUNCE_MS,
     QUALITY_OPTIONS,
     CONTENT_FIT_MODES,
@@ -504,4 +719,7 @@ export {
     findTorrentFileForEpisode,
     normalizeGatewayHost,
     resolvePlayableUrl,
+    evaluateSeekArrival,
+    shouldShowMidPlayBuffering,
+    shouldSuppressStallRecovery,
 };

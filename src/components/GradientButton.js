@@ -99,14 +99,14 @@ const GradientButton = ({
         ]}
       >
         {loading ? (
-          <ActivityIndicator color={variant === 'glass' ? theme.colors.text : '#FFFFFF'} size="small" />
+          <ActivityIndicator color={variant === 'glass' ? theme.colors.text : (theme.colors.onPrimary || '#FFFFFF')} size="small" />
         ) : (
           <>
             {icon ? (
               <Ionicons
                 name={icon}
                 size={sz.iconSize}
-                color={disabled ? theme.colors.textTertiary : (variant === 'glass' ? theme.colors.primary : '#FFFFFF')}
+                color={disabled ? theme.colors.textTertiary : (variant === 'glass' ? theme.colors.primary : (theme.colors.onPrimary || '#FFFFFF'))}
               />
             ) : null}
             <Text
@@ -116,7 +116,7 @@ const GradientButton = ({
                   fontSize: sz.fs,
                   color: disabled
                     ? theme.colors.textTertiary
-                    : (variant === 'glass' ? theme.colors.text : '#FFFFFF'),
+                    : (variant === 'glass' ? theme.colors.text : (theme.colors.onPrimary || '#FFFFFF')),
                 },
               ]}
             >

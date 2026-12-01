@@ -1,6 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
-import { Platform, InteractionManager, NativeModules, AppState } from 'react-native';
+import { Platform, NativeModules, AppState, DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppNavigator from './src/navigation/AppNavigator';
@@ -12,6 +12,9 @@ import { readSavedUploadLimit } from './src/utils/gatewayConfig';
 import { checkNewEpisodesForLikedSeries } from './src/utils/episodeNotifications';
 import { hydrateUiLanguage } from './src/utils/i18n';
 import { hydrateProfiles } from './src/utils/profiles';
+import { prefetchStartupCatalog } from './src/utils/cinemeta';
+import { sandboxBridge } from './src/lib/sandbox/sandboxBridge';
+import { useWafStore } from './src/utils/wafStore';
 import { useFonts } from 'expo-font';
 import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
 import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
@@ -42,9 +45,21 @@ export default function App() {
   const errSubRef = useRef(null);
   const statusSubRef = useRef(null);
   const stoppedSubRef = useRef(null);
+  // Defer Chromium WebView initialization out of cold boot to save ~900ms main-thread block.
+  const [sandboxMounted, setSandboxMounted] = useState(false);
+  const [wafMounted, setWafMounted] = useState(() => Boolean(useWafStore?.getState?.().requests?.length));
 
   useEffect(() => {
     if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
+    // Warm Discover feeds & onboarding state from AsyncStorage concurrently during boot.
+    prefetchStartupCatalog('movie').catch(() => {});
+
+    sandboxBridge.setDemandHandler(() => setSandboxMounted(true));
+    const wafUnsub = typeof useWafStore?.subscribe === 'function'
+      ? useWafStore.subscribe((reqs) => {
+          if (Array.isArray(reqs) && reqs.length > 0) setWafMounted(true);
+        })
+      : null;
     // Configure audio mode early so playback (in-app or external) works reliably
     (async () => {
       try {
@@ -62,11 +77,10 @@ export default function App() {
       }
     })();
 
-    // Kick off health polling right away on every mount.
-    // If the gateway is already running (e.g. after a JS bundle hot-reload or
-    // a foreground-service restart), this detects it within 1.5 s without
-    // waiting for the deferred InteractionManager callback below.
-    (async () => {
+    // Defer initial health polling and heavy subsystems until after Discover renders & reveals.
+    // Calling RN fetch() during cold launch initializes Android OkHttp ForwardingCookieHandler
+    // -> CookieManager.getInstance() -> WebViewFactory (~750ms Chromium UI thread stall).
+    const startInitialGatewayHealthPolling = async () => {
       try {
         const stored = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
         if (stored) {
@@ -80,7 +94,7 @@ export default function App() {
         }
       } catch (_) {}
       startGatewayHealthPolling('127.0.0.1', 3045);
-    })();
+    };
 
     // When the app comes back to the foreground, verify the gateway is still
     // alive. If the OS killed the Node process while backgrounded, reset the
@@ -100,20 +114,49 @@ export default function App() {
       }
     });
 
-    // Defer Node.js startup until after the first UI frame is painted.
-    // This prevents any native-side startup work from blocking the JS bridge
-    // during React's initial render, which is the most common cause of ANR/crash.
-    const handle = InteractionManager.runAfterInteractions(() => {
-      startNodeGateway().catch((err) => {
-        console.warn('[Gateway] unhandled startup error:', err?.message || err);
-      });
+    // Wait until Discover renders & splash exits (or fallback timer for onboarding) before booting
+    // heavy Chromium WebView sandbox and libnode/WebTorrent engines cleanly in the background.
+    let healthBootTimer = null;
+    let nodeBootTimer = null;
+    let sandboxBootTimer = null;
+    let fallbackTimer = null;
+    let heavyBootScheduled = false;
+    const scheduleDeferredSubsystems = (delayBaseMs = 2000) => {
+      if (heavyBootScheduled) return;
+      heavyBootScheduled = true;
       void hydrateUiLanguage();
       void hydrateProfiles();
-      void checkNewEpisodesForLikedSeries();
+      healthBootTimer = setTimeout(() => {
+        void startInitialGatewayHealthPolling();
+      }, Math.min(1100, delayBaseMs));
+      nodeBootTimer = setTimeout(() => {
+        startNodeGateway().catch((err) => {
+          console.warn('[Gateway] unhandled startup error:', err?.message || err);
+        });
+        void checkNewEpisodesForLikedSeries();
+      }, delayBaseMs);
+      // Defer Chromium WebView warmup well past initial Discover settle; demandHandler wakes it early if needed.
+      sandboxBootTimer = setTimeout(() => {
+        setSandboxMounted(true);
+      }, delayBaseMs + 2500);
+    };
+
+    const discoverSub = DeviceEventEmitter.addListener('DiscoverContentReady', () => {
+      clearTimeout(fallbackTimer);
+      scheduleDeferredSubsystems(2000);
     });
+    fallbackTimer = setTimeout(() => {
+      scheduleDeferredSubsystems(100);
+    }, 6000);
 
     return () => {
-      handle.cancel();
+      sandboxBridge.setDemandHandler(null);
+      wafUnsub?.();
+      discoverSub?.remove?.();
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      if (healthBootTimer) clearTimeout(healthBootTimer);
+      if (sandboxBootTimer) clearTimeout(sandboxBootTimer);
+      if (nodeBootTimer) clearTimeout(nodeBootTimer);
       appStateSub.remove();
       try { readySubRef.current?.remove?.(); } catch (_) { }
       try { errSubRef.current?.remove?.(); } catch (_) { }
@@ -249,16 +292,14 @@ export default function App() {
     }
   };
 
-  if (!fontsLoaded && !fontError) {
-    return null;
-  }
+  const fontsReady = Boolean(fontsLoaded || fontError);
 
   return (
     <SafeAreaProvider>
       <ErrorBoundary>
-        <AppNavigator />
-        <WafWebViewDialog />
-        <ProviderSandboxHost />
+        <AppNavigator fontsReady={fontsReady} />
+        {wafMounted && <WafWebViewDialog />}
+        {sandboxMounted && <ProviderSandboxHost />}
       </ErrorBoundary>
     </SafeAreaProvider>
   );

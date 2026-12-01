@@ -6,10 +6,12 @@
  * without POST_NOTIFICATIONS, missing native module, etc.).
  */
 import notifee, { AndroidImportance } from '@notifee/react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const CHANNEL_ID = 'adm_provider_updates';
 const PROGRESS_NOTIFICATION_ID = 'adm-update-progress';
 const COMPLETE_NOTIFICATION_ID = 'adm-providers-updated';
+const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
 
 let channelReady = false;
 let permissionRequested = false;
@@ -27,19 +29,27 @@ const ensureChannel = async () => {
 };
 
 // Android 13+ drops notifications without a runtime POST_NOTIFICATIONS grant.
-// Request once right before the first notification (Vega Notification.ts
-// parity — displayUpdateNotification calls notifee.requestPermission()).
+// Defer requesting permission until onboarding is complete so the system prompt
+// never interrupts the user on the first onboarding slide.
 const ensurePermission = async () => {
-    if (permissionRequested) return;
-    permissionRequested = true;
+    if (permissionRequested) return true;
     try {
+        const onboarded = await AsyncStorage.getItem(ONBOARDING_COMPLETED_KEY).catch(() => null);
+        if (onboarded !== 'true') {
+            return false;
+        }
+        permissionRequested = true;
         await notifee.requestPermission();
-    } catch (_) { }
+        return true;
+    } catch (_) {
+        return false;
+    }
 };
 
 export const showUpdateProgress = async (title, body) => {
     try {
-        await ensurePermission();
+        const canNotify = await ensurePermission();
+        if (!canNotify) return;
         await ensureChannel();
         await notifee.displayNotification({
             id: PROGRESS_NOTIFICATION_ID,
@@ -64,7 +74,8 @@ export const cancelUpdateProgress = async () => {
 export const showUpdateComplete = async (title, body) => {
     try {
         await cancelUpdateProgress();
-        await ensurePermission();
+        const canNotify = await ensurePermission();
+        if (!canNotify) return;
         await ensureChannel();
         await notifee.displayNotification({
             id: COMPLETE_NOTIFICATION_ID,

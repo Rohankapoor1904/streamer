@@ -12,6 +12,7 @@ const PROVIDERS_KEY = '@adm_installed_providers_v2';
 const ACTIVE_SOURCE_KEY = '@adm_active_provider_source_v2';
 const PROVIDER_SOURCES_KEY = '@adm_provider_sources_v2';
 const DISABLED_PROVIDERS_KEY = '@adm_disabled_providers_v2';
+const USER_PROVIDER_OVERRIDES_KEY = '@adm_provider_user_overrides_v1';
 // v4: keys are not versioned per-module, so bumping the prefix once forces a
 // clean re-download of any stale/broken cached modules from previous builds.
 export const PROVIDER_MODULES_PREFIX = '@adm_provider_modules_v4_';
@@ -24,7 +25,15 @@ const DEFAULT_SOURCE = {
 // Phase 1 (source-card discovery) budget per query (25s matching upstream Vega's tested budget).
 const PHASE1_POSTS_TIMEOUT_MS = 25000;
 // Phase-1 provider fan-out: 4 providers run concurrently to prevent saturating the single-threaded WebView sandbox queue.
-const PHASE1_CONCURRENCY = 4;
+// Phase-1 provider fan-out (Vega parity: every provider searches at once).
+// The old cap of 4 parked later providers behind slow ones, so they often had
+// not even STARTED when the user looked. No per-provider timeout is shortened.
+const PHASE1_CONCURRENCY = 16;
+// Only a DEFINITIVE "host does not exist / refuses connections" error skips the
+// remaining query variants of that provider (every variant hits the same dead
+// host). Timeouts, WAF and "blocked" errors still try every variant.
+const isHostUnreachableError = (error) =>
+  /enotfound|unable to resolve host|econnrefused|name not resolved|no address associated/i.test(String(error?.message || error || ''));
 
 /**
  * Identifies expected transport, DNS, TLS, ISP-sinkhole, or account-link failures
@@ -180,6 +189,17 @@ export const extractDistinctQuality = (text, fallback = 'HD') => {
   if (/\b(360p)\b/i.test(t)) return '360p';
   const m = t.match(/\b(2160p|4k|1080p|720p|480p|360p|uhd|fhd|hd|sd)\b/i);
   return m ? normalizeQuality(m[1]) : fallback;
+};
+
+// Height bucket of a quality label/title ('2160' | '1080' | '720' | '480' | '360' | '').
+const qualityKeyOf = (value) => {
+  const t = String(value || '').toLowerCase();
+  if (/\b(2160p?|4k|uhd)\b/.test(t)) return '2160';
+  if (/\b(1080p?|fhd)\b/.test(t)) return '1080';
+  if (/\b(720p?)\b/.test(t)) return '720';
+  if (/\b(480p?|sd)\b/.test(t)) return '480';
+  if (/\b(360p?)\b/.test(t)) return '360';
+  return '';
 };
 
 export const extractDistinctSize = (text) => {
@@ -546,6 +566,7 @@ export class ExtensionManager {
     this.sources = [DEFAULT_SOURCE];
     this.installedProviders = [];
     this.disabledProviders = new Set();
+    this.userOverrides = new Map(); // providerValue -> boolean (true = user enabled, false = user disabled)
     this.cachedModules = new Map(); // providerValue -> { posts, meta, stream, catalog, episodes, settings }
     this.isInitialized = false;
     this.isSyncing = false;
@@ -826,13 +847,29 @@ export class ExtensionManager {
     });
   }
 
+  /**
+   * Remembers the provider the user last played from, so Phase-1 search lists
+   * it first (and its streams start resolving first) next time.
+   */
+  async setPreferredProvider(providerValue) {
+    const v = providerValue ? String(providerValue) : '';
+    if (!v || v.startsWith('addon') || v === this.preferredProvider) return;
+    this.preferredProvider = v;
+    try { await AsyncStorage.setItem('@adm_preferred_provider_v1', v); } catch (_) {}
+  }
+
   async initialize() {
     if (this.isInitialized) return;
     try {
-      const [storedSource, storedProviders, storedDisabled] = await Promise.all([
+      try {
+        const storedPreferred = await AsyncStorage.getItem('@adm_preferred_provider_v1');
+        if (storedPreferred) this.preferredProvider = storedPreferred;
+      } catch (_) {}
+      const [storedSource, storedProviders, storedDisabled, storedOverrides] = await Promise.all([
         AsyncStorage.getItem(ACTIVE_SOURCE_KEY),
         AsyncStorage.getItem(PROVIDERS_KEY),
         AsyncStorage.getItem(DISABLED_PROVIDERS_KEY),
+        AsyncStorage.getItem(USER_PROVIDER_OVERRIDES_KEY),
       ]);
 
       if (storedSource) this.activeSource = JSON.parse(storedSource);
@@ -841,6 +878,26 @@ export class ExtensionManager {
       } else {
         const defaultDisabled = DEFAULT_MANIFEST.filter(p => p.disabled).map(p => p.value);
         this.disabledProviders = new Set(defaultDisabled);
+      }
+
+      if (storedOverrides) {
+        try {
+          const parsedOverrides = JSON.parse(storedOverrides);
+          if (parsedOverrides && typeof parsedOverrides === 'object') {
+            this.userOverrides = new Map(
+              Object.entries(parsedOverrides).map(([k, v]) => [k, Boolean(v)])
+            );
+          }
+        } catch (_) {}
+      } else if (storedDisabled) {
+        // Migrate legacy disabledProviders state: preserve choices that differ from DEFAULT_MANIFEST defaults.
+        const defaultMap = new Map(DEFAULT_MANIFEST.map(p => [p.value, Boolean(p.disabled)]));
+        for (const [val, defDisabled] of defaultMap.entries()) {
+          const isDisabledNow = this.disabledProviders.has(val);
+          if (isDisabledNow !== defDisabled) {
+            this.userOverrides.set(val, !isDisabledNow);
+          }
+        }
       }
 
       if (storedProviders) {
@@ -918,20 +975,26 @@ export class ExtensionManager {
     } catch (_) {}
   }
 
+  _persistDisabledAndOverrides() {
+    const overridesObj = Object.fromEntries(this.userOverrides.entries());
+    return Promise.all([
+      AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders))).catch(() => {}),
+      AsyncStorage.setItem(USER_PROVIDER_OVERRIDES_KEY, JSON.stringify(overridesObj)).catch(() => {}),
+    ]);
+  }
+
   async toggleProvider(providerValue, isEnabled) {
-    if (isEnabled === undefined) {
-      if (this.disabledProviders.has(providerValue)) {
-        this.disabledProviders.delete(providerValue);
-      } else {
-        this.disabledProviders.add(providerValue);
-      }
-    } else if (isEnabled) {
+    const nextEnabled = isEnabled === undefined
+      ? this.disabledProviders.has(providerValue)
+      : Boolean(isEnabled);
+    if (nextEnabled) {
       this.disabledProviders.delete(providerValue);
     } else {
       this.disabledProviders.add(providerValue);
     }
+    this.userOverrides.set(providerValue, nextEnabled);
     this._notifyProvidersUpdated();
-    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders))).catch(() => {});
+    await this._persistDisabledAndOverrides();
   }
 
   isProviderDisabled(providerValue) {
@@ -940,84 +1003,26 @@ export class ExtensionManager {
 
   async enableAllProviders() {
     this.disabledProviders.clear();
-    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify([]));
+    this.installedProviders.forEach(p => {
+      if (p?.value) this.userOverrides.set(p.value, true);
+    });
     this._notifyProvidersUpdated();
+    await this._persistDisabledAndOverrides();
   }
 
   async disableAllProviders() {
-    this.installedProviders.forEach(p => this.disabledProviders.add(p.value));
+    this.installedProviders.forEach(p => {
+      if (p?.value) {
+        this.disabledProviders.add(p.value);
+        this.userOverrides.set(p.value, false);
+      }
+    });
     this._notifyProvidersUpdated();
-    await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders))).catch(() => {});
+    await this._persistDisabledAndOverrides();
   }
 
   parseTitleDetails(title, targetQuality = null) {
     return parsePostTitleDetails(title, targetQuality);
-  }
-
-  evaluateModule(code, providerGlobal = {}) {
-    if (typeof code !== 'string' || !code.trim()) {
-      throw new Error('[ExtensionManager] Invalid module code provided for evaluation');
-    }
-    const sandboxGlobal = Object.create(null);
-    Object.assign(sandboxGlobal, {
-      console,
-      parseInt,
-      parseFloat,
-      isNaN,
-      isFinite,
-      encodeURIComponent,
-      decodeURIComponent,
-      Object,
-      Array,
-      String,
-      Number,
-      Boolean,
-      RegExp,
-      Date,
-      Math,
-      JSON,
-      Error,
-      TypeError,
-      Promise,
-      Map,
-      Set,
-    });
-    if (providerGlobal && typeof providerGlobal === 'object') {
-      Object.assign(sandboxGlobal, providerGlobal);
-    }
-    sandboxGlobal.global = sandboxGlobal;
-    sandboxGlobal.globalThis = sandboxGlobal;
-    sandboxGlobal.self = sandboxGlobal;
-    sandboxGlobal.window = sandboxGlobal;
-
-    const moduleObj = { exports: {} };
-    // eslint-disable-next-line no-new-func -- provider modules run in the sandboxed scope built above
-    const evalFunc = new Function(
-      'module',
-      'exports',
-      'global',
-      'globalThis',
-      'process',
-      'NativeModules',
-      'AsyncStorage',
-      'document',
-      'React',
-      'expo',
-      `"use strict";\n${code}\nreturn module.exports;`
-    );
-    const res = evalFunc(
-      moduleObj,
-      moduleObj.exports,
-      sandboxGlobal,
-      sandboxGlobal,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined
-    );
-    return res || moduleObj.exports;
   }
 
   async setActiveSource(source) {
@@ -1143,16 +1148,21 @@ export class ExtensionManager {
           ? providers
           : DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: this.activeSource }));
         await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
-        // Sync disabled state from upstream: re-enable providers marked active upstream
-        // and disable any marked disabled upstream, ensuring parity with Vega.
+        // Sync disabled state from upstream while preserving explicit user toggles.
         for (const p of manifestProviders) {
-          if (!p.disabled && this.disabledProviders.has(p.value)) {
-            this.disabledProviders.delete(p.value);
+          if (this.userOverrides.has(p.value)) {
+            if (this.userOverrides.get(p.value)) {
+              this.disabledProviders.delete(p.value);
+            } else {
+              this.disabledProviders.add(p.value);
+            }
           } else if (p.disabled) {
             this.disabledProviders.add(p.value);
+          } else {
+            this.disabledProviders.delete(p.value);
           }
         }
-        await AsyncStorage.setItem(DISABLED_PROVIDERS_KEY, JSON.stringify(Array.from(this.disabledProviders)));
+        await this._persistDisabledAndOverrides();
         // Vega reference: the repo manifest carries per-provider versions.
         // Evict cached module bundles that no longer match so provider code
         // stays fresh (providers rotate their site handling constantly).
@@ -1493,8 +1503,10 @@ export class ExtensionManager {
       'world4ufree', 'vega', 'cinema', 'moviesdrive', 'moviesmod',
       'topmovies', 'bollyflix', 'multistream', 'autoembed', 'vidsrc', 'superstream'
     ];
+    const preferredProviderKey = String(this.preferredProvider || '').toLowerCase();
     const getProviderPriority = (val) => {
       const v = String(val || '').toLowerCase();
+      if (preferredProviderKey && v === preferredProviderKey) return -1; // user's last-used provider first
       const idx = HIGH_YIELD_PROVIDERS.findIndex(p => v.includes(p));
       return idx === -1 ? 999 : idx;
     };
@@ -1574,6 +1586,7 @@ export class ExtensionManager {
           }
         } catch (e) {
           lastError = e;
+          if (isHostUnreachableError(e)) break;
         } finally {
           if (onOuterAbort && abortSignal && typeof abortSignal.removeEventListener === 'function') {
             abortSignal.removeEventListener('abort', onOuterAbort);
@@ -1776,14 +1789,27 @@ export class ExtensionManager {
     const streamResults = [];
     for (const candidate of candidateLinks) {
       if (abortSignal?.aborted) break;
-      const mapped = await this._resolveStreamsForPost(provider, candidate, meta, streamType, season, episode, abortSignal);
+      // PROGRESSIVE: each server's streams are handed to the UI the moment its
+      // getStream resolves, instead of after the slowest of all targets.
+      let emittedPartial = false;
+      const onPartial = onStreamFound
+        ? (partial) => {
+          if (abortSignal?.aborted) return;
+          emittedPartial = true;
+          onStreamFound(partial);
+        }
+        : null;
+      const mapped = await this._resolveStreamsForPost(provider, candidate, meta, streamType, season, episode, abortSignal, onPartial);
       if (mapped.length > 0) {
+        if (mapped._partial) streamResults._partial = true;
         streamResults.push(...mapped);
-        if (onStreamFound && !abortSignal?.aborted) onStreamFound(mapped);
+        if (onStreamFound && !abortSignal?.aborted && !emittedPartial) onStreamFound(mapped);
         break;
       }
     }
-    if (streamResults.length > 0) {
+    // Fast-preferred results only contain the user's quality; never cache them
+    // as the full stream list for this episode.
+    if (streamResults.length > 0 && !streamResults._partial) {
       this.setCachedStreams(providerValue, primaryLink, season, episode, streamResults);
     }
     return streamResults;
@@ -1794,7 +1820,7 @@ export class ExtensionManager {
    * parallel getStream → unified UI items. Returns [] when the post produces
    * nothing usable so the caller can try the next candidate post.
    */
-  async _resolveStreamsForPost(provider, postLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null) {
+  async _resolveStreamsForPost(provider, postLink, meta, streamType = 'movie', season = null, episode = null, abortSignal = null, onPartial = null) {
     const providerBaseUrl = await this.resolveBaseUrl(provider.value);
     const metaName = meta?.name || meta?.title || 'Media';
 
@@ -1867,6 +1893,7 @@ export class ExtensionManager {
         return epRegex.test(title);
       };
 
+      let fastPreferredUsed = false;
       const pVal = (provider.value || '').toLowerCase();
       const isEmbedProvider = pVal === 'ridomovies' || pVal === 'autoembed' || pVal === 'torrentio' || pVal === 'moviesapi';
 
@@ -1905,16 +1932,28 @@ export class ExtensionManager {
             detailMeta = cachedMetaEntry.data;
           } else {
             const metaController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            detailMeta = await withTimeout(
-              providerManager.getMetaData({
-                link: absolutePostLink,
-                provider: provider.value,
-                signal: metaController ? metaController.signal : undefined,
-              }),
-              25000,
-              `${provider.display_name}::getMeta`,
-              metaController
-            );
+            let onMetaAbort = null;
+            if (metaController && abortSignal) {
+              onMetaAbort = () => metaController.abort();
+              if (abortSignal.aborted) metaController.abort();
+              else abortSignal.addEventListener('abort', onMetaAbort, { once: true });
+            }
+            try {
+              detailMeta = await withTimeout(
+                providerManager.getMetaData({
+                  link: absolutePostLink,
+                  provider: provider.value,
+                  signal: metaController ? metaController.signal : abortSignal,
+                }),
+                25000,
+                `${provider.display_name}::getMeta`,
+                metaController
+              );
+            } finally {
+              if (onMetaAbort && abortSignal && typeof abortSignal.removeEventListener === 'function') {
+                abortSignal.removeEventListener('abort', onMetaAbort);
+              }
+            }
             if (detailMeta && typeof detailMeta === 'object' && Array.isArray(detailMeta.linkList) && detailMeta.linkList.length > 0) {
               this.metaCache.set(metaCacheKey, { data: detailMeta, timestamp: Date.now() });
               if (this.metaCache.size > 100) {
@@ -1935,7 +1974,13 @@ export class ExtensionManager {
                 return m ? parseInt(m[1], 10) !== Number(ep) : false;
               };
 
-              for (const seasonEntry of activeSeasons) {
+              // PARALLEL: every quality/season entry's episode list is fetched at the
+              // same time (was one awaited request after another). Targets are
+              // still added in the original order, so results are identical.
+              const fastPrefQ = meta?.fastPreferred ? qualityKeyOf(meta?.preferredQuality || meta?.quality) : '';
+              const collectSeason = async (seasonEntry) => {
+                const collected = [];
+                const addTarget = (t) => { collected.push(t); };
                 const seasonTitle = seasonEntry.title || '';
                 const seasonQuality = seasonEntry.quality || extractDistinctQuality(seasonTitle) || normalizeQuality(seasonTitle);
                 const seasonSize = seasonEntry.size || extractDistinctSize(seasonTitle) || parsePostTitleDetails(seasonTitle, seasonQuality).size || null;
@@ -1964,16 +2009,28 @@ export class ExtensionManager {
                       episodesList = cachedEpEntry.data;
                     } else {
                       const epController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                      episodesList = await withTimeout(
-                        providerManager.getEpisodes({
-                          url: seasonEntry.episodesLink,
-                          providerValue: provider.value,
-                          signal: epController ? epController.signal : undefined,
-                        }),
-                        25000,
-                        `${provider.display_name}::getEpisodes`,
-                        epController
-                      );
+                      let onEpAbort = null;
+                      if (epController && abortSignal) {
+                        onEpAbort = () => epController.abort();
+                        if (abortSignal.aborted) epController.abort();
+                        else abortSignal.addEventListener('abort', onEpAbort, { once: true });
+                      }
+                      try {
+                        episodesList = await withTimeout(
+                          providerManager.getEpisodes({
+                            url: seasonEntry.episodesLink,
+                            providerValue: provider.value,
+                            signal: epController ? epController.signal : abortSignal,
+                          }),
+                          25000,
+                          `${provider.display_name}::getEpisodes`,
+                          epController
+                        );
+                      } finally {
+                        if (onEpAbort && abortSignal && typeof abortSignal.removeEventListener === 'function') {
+                          abortSignal.removeEventListener('abort', onEpAbort);
+                        }
+                      }
                       if (Array.isArray(episodesList) && episodesList.length > 0) {
                         this.episodesCache.set(epCacheKey, { data: episodesList, timestamp: Date.now() });
                         if (this.episodesCache.size > 100) {
@@ -2000,7 +2057,23 @@ export class ExtensionManager {
                     }
                   } catch (_) {}
                 }
+                return collected;
+              };
+              // FAST (next episode / resume): fetch only the season entries in the
+              // user's quality first; fall back to all entries if none match.
+              let seasonTargetLists = [];
+              const prefSeasons = fastPrefQ ? activeSeasons.filter(s => qualityKeyOf(`${s?.quality || ''} ${s?.title || ''}`) === fastPrefQ) : [];
+              if (prefSeasons.length > 0) {
+                seasonTargetLists = await Promise.all(prefSeasons.map(collectSeason));
+                if (!seasonTargetLists.some(list => list.length > 0)) {
+                  seasonTargetLists = await Promise.all(activeSeasons.filter(s => !prefSeasons.includes(s)).map(collectSeason));
+                } else {
+                  fastPreferredUsed = true;
+                }
+              } else {
+                seasonTargetLists = await Promise.all(activeSeasons.map(collectSeason));
               }
+              seasonTargetLists.forEach((list) => list.forEach((t) => addTarget(t)));
             } else {
               for (const entry of detailMeta.linkList) {
                 const entryTitle = entry.title || '';
@@ -2040,69 +2113,37 @@ export class ExtensionManager {
       }
 
       // 2. Resolve stream links in parallel via ProviderManager.getStream.
-      // Capped at 10 targets: each target costs 1-3 provider page fetches
-      // (several MB each on leech-heavy sites) and Phase-2 runs for EVERY
-      // matched provider at once — 20 targets/provider made a single search
-      // pull hundreds of MB (user-reported 50Mbps bursts).
+      // MAX-COVERAGE: every server target is resolved (the old 10-target cap
+      // silently dropped servers/qualities). Streams still appear progressively.
       //
-      // Quality-first sort: put targets matching the user's current quality at the
-      // front so we return fast on the first match instead of crawling all 10.
+      // Order: the user's preferred quality first, then highest quality first
+      // (4K > 1080p > 720p > 480p > 360p), so the best streams show up first.
       const preferredQuality = (meta?.preferredQuality || meta?.quality || '').toLowerCase();
-      if (preferredQuality && streamTargets.length > 1) {
+      const preferredServer = (meta?.preferredServer || meta?.server || '').toLowerCase().trim();
+      const QUALITY_RANK = { '4k': 0, '1080p': 1, '720p': 2, '480p': 3, '360p': 4 };
+      const rankOf = (t) => {
+        const q = normalizeQuality(extractDistinctQuality(`${t?.quality || ''} ${t?.title || ''}`, '')).toLowerCase();
+        return Object.prototype.hasOwnProperty.call(QUALITY_RANK, q) ? QUALITY_RANK[q] : 5;
+      };
+      if (streamTargets.length > 1) {
+        // Array.prototype.sort is stable, so equal ranks keep provider order.
         streamTargets.sort((a, b) => {
-          const aMatch = (a.quality || '').toLowerCase().includes(preferredQuality) ? 0 : 1;
-          const bMatch = (b.quality || '').toLowerCase().includes(preferredQuality) ? 0 : 1;
-          return aMatch - bMatch;
+          if (preferredQuality && preferredQuality !== 'auto') {
+            const aMatch = (a.quality || '').toLowerCase().includes(preferredQuality) ? 0 : 1;
+            const bMatch = (b.quality || '').toLowerCase().includes(preferredQuality) ? 0 : 1;
+            if (aMatch !== bMatch) return aMatch - bMatch;
+          }
+          if (preferredServer) {
+            const aText = `${a.server || ''} ${a.name || ''} ${a.title || ''}`.toLowerCase();
+            const bText = `${b.server || ''} ${b.name || ''} ${b.title || ''}`.toLowerCase();
+            const aServ = aText.includes(preferredServer) ? 0 : 1;
+            const bServ = bText.includes(preferredServer) ? 0 : 1;
+            if (aServ !== bServ) return aServ - bServ;
+          }
+          return rankOf(a) - rankOf(b);
         });
       }
-      const activeTargets = streamTargets.slice(0, 10);
-      const TARGET_CONCURRENCY = 3;
-      const targetExecuting = new Set();
-      const resolvedStreams = [];
-
-      for (const target of activeTargets) {
-        if (abortSignal?.aborted) break;
-        const p = (async () => {
-          try {
-            const streamController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            if (streamController && abortSignal) {
-              abortSignal.addEventListener('abort', () => streamController.abort(), { once: true });
-            }
-            const rawStreams = await withTimeout(
-              providerManager.getStream({
-                link: target.link,
-                type: streamType === 'series' ? 'series' : 'movie',
-                signal: streamController ? streamController.signal : abortSignal,
-                providerValue: provider.value,
-              }),
-              40000,
-              `${provider.display_name}::getStream`,
-              streamController
-            );
-
-            if (Array.isArray(rawStreams) && rawStreams.length > 0) {
-              const enriched = rawStreams.map(s => ({
-                ...s,
-                _targetQuality: target.quality,
-                _targetSize: target.size,
-                _targetTitle: target.title,
-              }));
-              resolvedStreams.push(...enriched);
-            }
-          } catch (strErr) {
-            console.warn(`[ExtensionManager] ${provider.display_name} getStream warning:`, strErr?.message || strErr);
-          }
-        })().finally(() => targetExecuting.delete(p));
-
-        targetExecuting.add(p);
-        if (targetExecuting.size >= TARGET_CONCURRENCY) {
-          await Promise.race(targetExecuting);
-        }
-      }
-      await Promise.allSettled(Array.from(targetExecuting));
-
-      // 3. Map to unified stream UI items
-      const validMapped = resolvedStreams
+      const mapToUi = (list) => list
         .filter(s => s && typeof s === 'object' && (s.link || s.url || s.file || s.stream))
         .map((stream) => {
           const streamUrl = stream.link || stream.url || stream.file || stream.stream;
@@ -2140,6 +2181,7 @@ export class ExtensionManager {
             addonName: provider.display_name,
             addonId: `provider.${provider.value}`,
             name: `${provider.display_name} • ${serverLabel}`,
+            server: serverLabel,
             title,
             url: streamUrl,
             quality,
@@ -2152,6 +2194,80 @@ export class ExtensionManager {
             subtitles: stream.subtitles || [],
           };
         });
+
+      // FAST (next episode / resume from Continue Watching): resolve the user's
+      // remembered quality first and stop there if it plays; otherwise every
+      // remaining target is resolved as usual.
+      const fastQ = meta?.fastPreferred ? qualityKeyOf(meta?.preferredQuality || meta?.quality) : '';
+      let targetPhases = [streamTargets];
+      if (fastQ) {
+        const prefTargets = streamTargets.filter(t => qualityKeyOf(`${t?.quality || ''} ${t?.title || ''}`) === fastQ);
+        if (prefTargets.length > 0 && prefTargets.length < streamTargets.length) {
+          targetPhases = [prefTargets, streamTargets.filter(t => !prefTargets.includes(t))];
+        }
+      }
+      const TARGET_CONCURRENCY = 6; // SPEED FIX: was 3, streams resolved too serially
+      const targetExecuting = new Set();
+      const resolvedStreams = [];
+      let stoppedAfterPreferred = false;
+
+      for (let phaseIdx = 0; phaseIdx < targetPhases.length; phaseIdx += 1) {
+      const activeTargets = targetPhases[phaseIdx];
+      if (phaseIdx > 0 && resolvedStreams.length > 0) {
+        stoppedAfterPreferred = true;
+        break;
+      }
+      for (const target of activeTargets) {
+        if (abortSignal?.aborted) break;
+        const p = (async () => {
+          try {
+            const streamController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            if (streamController && abortSignal) {
+              abortSignal.addEventListener('abort', () => streamController.abort(), { once: true });
+            }
+            const rawStreams = await withTimeout(
+              providerManager.getStream({
+                link: target.link,
+                type: streamType === 'series' ? 'series' : 'movie',
+                signal: streamController ? streamController.signal : abortSignal,
+                providerValue: provider.value,
+              }),
+              40000,
+              `${provider.display_name}::getStream`,
+              streamController
+            );
+
+            if (Array.isArray(rawStreams) && rawStreams.length > 0) {
+              const enriched = rawStreams.map(s => ({
+                ...s,
+                _targetQuality: target.quality,
+                _targetSize: target.size,
+                _targetTitle: target.title,
+              }));
+              resolvedStreams.push(...enriched);
+              if (onPartial && !abortSignal?.aborted) {
+                const partial = mapToUi(enriched);
+                if (partial.length > 0) {
+                  try { onPartial(partial); } catch (_) {}
+                }
+              }
+            }
+          } catch (strErr) {
+            console.warn(`[ExtensionManager] ${provider.display_name} getStream warning:`, strErr?.message || strErr);
+          }
+        })().finally(() => targetExecuting.delete(p));
+
+        targetExecuting.add(p);
+        if (targetExecuting.size >= TARGET_CONCURRENCY) {
+          await Promise.race(targetExecuting);
+        }
+      }
+      await Promise.allSettled(Array.from(targetExecuting));
+      }
+
+      // 3. Map to unified stream UI items
+      const validMapped = mapToUi(resolvedStreams);
+      if (stoppedAfterPreferred || fastPreferredUsed) validMapped._partial = true;
 
       return validMapped;
     } catch (e) {

@@ -3,14 +3,21 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  LayoutAnimation,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
+  UIManager,
   Vibration,
   View,
 } from 'react-native';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { FlashList } from '@shopify/flash-list';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
@@ -614,6 +621,14 @@ const StreamListScreen = ({ route, navigation }) => {
   const pendingStreamBatchRef = useRef([]);
   const streamFlushTimerRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const tapAbortControllersRef = useRef(new Map());
+
+  const abortAllTapLoaders = useCallback(() => {
+    tapAbortControllersRef.current.forEach((ctrl) => {
+      try { ctrl.abort(); } catch (_) {}
+    });
+    tapAbortControllersRef.current.clear();
+  }, []);
 
   // Abort on going back
   useEffect(() => {
@@ -621,7 +636,9 @@ const StreamListScreen = ({ route, navigation }) => {
       console.log('[StreamListScreen] beforeRemove triggered, aborting in-flight loaders');
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
+        abortControllerRef.current = null;
       }
+      abortAllTapLoaders();
       if (streamFlushTimerRef.current) {
         clearTimeout(streamFlushTimerRef.current);
         streamFlushTimerRef.current = null;
@@ -629,7 +646,7 @@ const StreamListScreen = ({ route, navigation }) => {
       pendingStreamBatchRef.current = [];
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [navigation, abortAllTapLoaders]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -654,6 +671,7 @@ const StreamListScreen = ({ route, navigation }) => {
     void loadStreams(controller.signal);
     return () => {
       controller.abort();
+      abortAllTapLoaders();
       if (streamFlushTimerRef.current) {
         clearTimeout(streamFlushTimerRef.current);
         streamFlushTimerRef.current = null;
@@ -828,7 +846,11 @@ const StreamListScreen = ({ route, navigation }) => {
             season,
             episode,
             signal,
-            null,
+            // PROGRESSIVE: stream rows appear as each server resolves (deduped on flush).
+            (partial) => {
+              queueStreams(partial, signal);
+              setActiveAddonTab(targetProviderName || targetProvider);
+            },
             targetAltPostLinks || (targetSource?.altPostLinks) || null
           );
           if (Array.isArray(fetched) && fetched.length > 0) {
@@ -899,34 +921,9 @@ const StreamListScreen = ({ route, navigation }) => {
           }
         }
       } else {
-        // General Search view: query all stream-capable addons and site scrapers in parallel
-        const streamAddons = effectiveAddons.filter(a => isStreamCapableAddon(a.resources));
-        const addonsPromise = Promise.allSettled(
-          streamAddons.map(async (addon) => {
-            try {
-              const streamId = await resolveImdbPromise;
-              const fetched = await fetchStreamsFromAddon(
-                addon,
-                streamType,
-                streamId,
-                season,
-                episode,
-                signal
-              );
-              if (Array.isArray(fetched) && fetched.length > 0) {
-                queueStreams(fetched, signal);
-                if (!signal?.aborted) {
-                  setLoadingStreams(false); // Progressive early unblock as soon as streams arrive
-                }
-              }
-              return fetched;
-            } catch (err) {
-              console.warn('[StreamListScreen] Addon auto-stream fetch error:', addon.name, err?.message);
-              return [];
-            }
-          })
-        );
-
+        // General Search view: strictly Phase 1 provider/addon source cards only.
+        // Addon cards are already populated in `sources` above; streams are NEVER
+        // auto-fetched until the user explicitly selects a provider or addon.
         const addSource = (sourceCard) => {
           if (signal?.aborted) return;
           setSources(prev => {
@@ -949,7 +946,7 @@ const StreamListScreen = ({ route, navigation }) => {
         // PHASE 1 ONLY: Discover matching provider source cards.
         // Do not auto-extract streams across all providers in the background.
         // Streams are extracted on-demand when the user taps their chosen provider.
-        const scrapersPromise = extensionManager.getProviderPosts(
+        await extensionManager.getProviderPosts(
           effectiveMeta,
           streamType,
           signal,
@@ -961,8 +958,6 @@ const StreamListScreen = ({ route, navigation }) => {
           console.warn('[StreamListScreen] Phase1 Provider search error:', err?.message || err);
           return [];
         });
-
-        await Promise.allSettled([addonsPromise, scrapersPromise]);
       }
     } catch (e) {
       console.warn('[StreamListScreen] loadStreams error:', e?.message || e);
@@ -976,6 +971,11 @@ const StreamListScreen = ({ route, navigation }) => {
   // On-demand search all providers when requested from a single-target flow
   const handleSearchAllProviders = useCallback(async () => {
     if (loadingStreams) return;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setLoadingStreams(true);
     try {
       let effectiveMeta = {
@@ -992,6 +992,7 @@ const StreamListScreen = ({ route, navigation }) => {
       };
 
       const addSource = (sourceCard) => {
+        if (controller.signal.aborted) return;
         setSources(prev => {
           if (prev.some(s => s.providerValue === sourceCard.providerValue)) return prev;
           return [...prev, sourceCard];
@@ -999,7 +1000,7 @@ const StreamListScreen = ({ route, navigation }) => {
       };
 
       const handleProviderStatus = (statusObj) => {
-        if (!statusObj?.providerValue) return;
+        if (controller.signal.aborted || !statusObj?.providerValue) return;
         setProviderStatuses(prev => ({
           ...prev,
           [statusObj.providerValue]: {
@@ -1021,26 +1022,50 @@ const StreamListScreen = ({ route, navigation }) => {
     } catch (e) {
       console.warn('[StreamListScreen] handleSearchAllProviders error:', e?.message || e);
     } finally {
-      setLoadingStreams(false);
+      if (!controller.signal.aborted) {
+        setLoadingStreams(false);
+      }
     }
-  }, [loadingStreams, meta, id, streamType, season, episode, queueStreams]);
+  }, [loadingStreams, meta, id, streamType, season, episode]);
 
-  // PHASE 2: When user taps a provider or addon source card, extract streams for THAT specific source
+  // PHASE 2: When user taps a provider or addon source card, abort any ongoing
+  // provider discovery immediately and extract streams ONLY for the chosen source.
   const handleSourceTap = useCallback(async (source) => {
-    // Per-source guard: tapping a different provider while one resolves is
-    // allowed (parallel Phase-2 extraction); only the same card is blocked.
-    if (loadingSourceIds.has(source.providerValue)) return;
-    const markFailed = () => setFailedSourceIds(prev => new Set(prev).add(source.providerValue));
-    const markOk = () => setFailedSourceIds(prev => {
-      if (!prev.has(source.providerValue)) return prev;
-      const next = new Set(prev);
-      next.delete(source.providerValue);
-      return next;
-    });
-    setLoadingSourceIds(prev => new Set(prev).add(source.providerValue));
+    if (!source?.providerValue || loadingSourceIds.has(source.providerValue)) return;
+
+    // Immediately stop in-flight Phase 1 provider discovery so sockets/JS thread
+    // are 100% dedicated to loading streams for the selected provider.
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoadingStreams(false);
+    abortAllTapLoaders();
+
+    const tapController = new AbortController();
+    tapAbortControllersRef.current.set(source.providerValue, tapController);
+    const tapSignal = tapController.signal;
+
+    const markFailed = () => {
+      if (!tapSignal.aborted) setFailedSourceIds(prev => new Set(prev).add(source.providerValue));
+    };
+    const markOk = () => {
+      if (!tapSignal.aborted) {
+        setFailedSourceIds(prev => {
+          if (!prev.has(source.providerValue)) return prev;
+          const next = new Set(prev);
+          next.delete(source.providerValue);
+          return next;
+        });
+      }
+    };
+    setLoadingSourceIds(new Set([source.providerValue]));
     try {
       let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '') || id;
-      if (!String(effectiveStreamId).startsWith('tt')) {
+      // SPEED FIX: the TMDB -> IMDb lookup is only needed by Stremio addons.
+      // It used to block EVERY provider tap for a full network round-trip
+      // before the provider even started fetching.
+      if (source.isAddon && !String(effectiveStreamId).startsWith('tt')) {
         const rawId = String(id || meta?.tmdbId || '');
         const numericId = meta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
         if (numericId) {
@@ -1048,6 +1073,7 @@ const StreamListScreen = ({ route, navigation }) => {
             const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
             const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=${TMDB_API_KEY}`, {
               headers: { 'User-Agent': 'Mozilla/5.0' },
+              signal: tapSignal,
             });
             if (res.ok) {
               const data = await res.json();
@@ -1059,6 +1085,8 @@ const StreamListScreen = ({ route, navigation }) => {
         }
       }
 
+      if (tapSignal.aborted) return;
+
       if (source.isAddon) {
         const fetchedStreams = await fetchStreamsFromAddon(
           source.addon,
@@ -1066,9 +1094,10 @@ const StreamListScreen = ({ route, navigation }) => {
           effectiveStreamId,
           season,
           episode,
-          null
+          tapSignal
         );
 
+        if (tapSignal.aborted) return;
         if (!fetchedStreams || fetchedStreams.length === 0) {
           // Inline card state instead of a blocking alert — the user stays in
           // context and can tap other sources or retry.
@@ -1077,7 +1106,7 @@ const StreamListScreen = ({ route, navigation }) => {
         }
 
         markOk();
-        queueStreams(fetchedStreams);
+        queueStreams(fetchedStreams, tapSignal);
         if (source.providerName) {
           setActiveAddonTab(source.providerName);
         }
@@ -1103,6 +1132,17 @@ const StreamListScreen = ({ route, navigation }) => {
         targetPostTitle: source.postTitle,
       };
 
+      // PROGRESSIVE: show each server's streams as soon as it resolves.
+      let shownPartial = false;
+      const onPartialStreams = (partial) => {
+        if (tapSignal.aborted || !Array.isArray(partial) || partial.length === 0) return;
+        if (!shownPartial) {
+          shownPartial = true;
+          markOk();
+          if (source.providerName) setActiveAddonTab(source.providerName);
+        }
+        queueStreams(partial, tapSignal);
+      };
 
       const fetchedStreams = await extensionManager.getStreamForProvider(
         source.providerValue,
@@ -1111,13 +1151,14 @@ const StreamListScreen = ({ route, navigation }) => {
         streamType,
         season,
         episode,
-        null,
-        null,
+        tapSignal,
+        onPartialStreams,
         // Phase-1 matched alternate posts — retried automatically when the
         // primary post's page is dead or stream-less.
         source.altPostLinks
       );
 
+      if (tapSignal.aborted) return;
       if (!fetchedStreams || fetchedStreams.length === 0) {
         markFailed();
         return;
@@ -1125,23 +1166,29 @@ const StreamListScreen = ({ route, navigation }) => {
 
       markOk();
       // Add to streams state so they appear in the UI
-      queueStreams(fetchedStreams);
+      queueStreams(fetchedStreams, tapSignal);
 
       // Switch active tab to this provider so the user immediately sees the extracted streams
       if (source.providerName) {
         setActiveAddonTab(source.providerName);
       }
     } catch (e) {
-      console.warn('[StreamListScreen] handleSourceTap error:', e?.message || e);
-      markFailed();
+      if (!tapSignal.aborted) {
+        console.warn('[StreamListScreen] handleSourceTap error:', e?.message || e);
+        markFailed();
+      }
     } finally {
+      if (tapAbortControllersRef.current.get(source.providerValue) === tapController) {
+        tapAbortControllersRef.current.delete(source.providerValue);
+      }
       setLoadingSourceIds(prev => {
+        if (!prev.has(source.providerValue)) return prev;
         const next = new Set(prev);
         next.delete(source.providerValue);
         return next;
       });
     }
-  }, [loadingSourceIds, meta, id, streamType, season, episode, queueStreams]);
+  }, [loadingSourceIds, meta, id, streamType, season, episode, queueStreams, abortAllTapLoaders]);
 
   const handlePlay = useCallback(async (stream) => {
     // Abort loading immediately to free up network and JS thread for VLC/gateway warm-up
@@ -1404,7 +1451,11 @@ const StreamListScreen = ({ route, navigation }) => {
             {uniqueAddons.map((addonName) => (
               <TouchableOpacity key={addonName}
                 style={[styles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
-                onPress={() => setActiveAddonTab(addonName)}>
+                onPress={() => {
+                  if (activeAddonTab === addonName) return;
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  setActiveAddonTab(addonName);
+                }}>
                 <Text style={[styles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
               </TouchableOpacity>
             ))}

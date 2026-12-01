@@ -482,14 +482,51 @@ const cleanupStreamSession = (session) => {
   }
 };
 
-const streamFile = async (req, res, session, fileIdx) => {
-  log(`[Gateway] streamFile requested for ${session.infoHash} fileIdx=${fileIdx}`);
-  const file = chooseStreamFile(session.torrent, fileIdx);
-  if (!file) {
-    sendJson(res, 404, { error: 'NO_VIDEO_FILE' });
-    return;
+// --- Read-ahead selection bookkeeping ----------------------------------------
+// WebTorrent's torrent.select() PUSHES a new selection on every call and serves
+// same-priority selections round-robin (see shufflePriority in torrent.js). The
+// gateway used to add a fresh priority window on EVERY Range request (= every
+// VLC seek) and on EVERY /api/resume ping (fired by the player on each
+// buffering toggle, anchored at the FILE START). Those stale windows were never
+// removed, so after a +10s seek the real playhead only got a fraction of the
+// peer bandwidth: VLC received the few critical MBs, played 2-3 s, starved,
+// and the player's stall recovery re-seeked -> the "stuck / jumps back" loop.
+// We now keep exactly ONE gateway-managed read-ahead window per session and
+// MOVE it to the playhead instead of piling up new ones.
+const setReadAheadWindow = (session, startPiece, forwardWindow) => {
+  const torrent = session && session.torrent;
+  if (!torrent || torrent.destroyed || !torrent.pieces || !torrent.pieces.length) return;
+  const lastPiece = torrent.pieces.length - 1;
+  startPiece = Math.max(0, Math.min(startPiece, lastPiece));
+  forwardWindow = Math.max(startPiece, Math.min(forwardWindow, lastPiece));
+  const prev = session._readAheadWindow;
+  if (prev && prev.from === startPiece && prev.to === forwardWindow) return;
+  if (prev) {
+    try { torrent.deselect(prev.from, prev.to, true); } catch (_) { }
+    session._readAheadWindow = null;
   }
+  try {
+    session.torrent.select(startPiece, forwardWindow, true);
+    session._readAheadWindow = { from: startPiece, to: forwardWindow };
+  } catch (_) { }
+};
 
+const clearReadAheadWindow = (session) => {
+  const prev = session && session._readAheadWindow;
+  if (!prev) return;
+  session._readAheadWindow = null;
+  try {
+    if (session.torrent && !session.torrent.destroyed) {
+      session.torrent.deselect(prev.from, prev.to, true);
+    }
+  } catch (_) { }
+};
+
+// Select the stream file (whole file, background priority) plus its head/tail
+// pieces (MP4 moov / MKV cues) ONCE per file instead of on every Range request.
+// Re-running this per request pushed duplicate selections every seek.
+const ensureStreamFileSelected = (session, file) => {
+  if (!session || !file || session._selectedFile === file) return;
   // Deselect all OTHER files so WebTorrent focuses bandwidth on the target file only.
   // Then explicitly select the chosen file so its pieces are actively downloaded.
   try {
@@ -511,20 +548,43 @@ const streamFile = async (req, res, session, fileIdx) => {
     const startPiece = Math.floor(file.offset / pieceLength);
     const endPiece = Math.ceil((file.offset + file.length) / pieceLength) - 1;
     // Fix [TV-6]: Cap critical pieces at 6 and 8 MB max.
-    // Large files can have pieceLength of 4+ MB; the original 20 MB cap per end
-    // (40 MB total) caused a massive burst priority that stalled the stream on TV.
     const MAX_CRITICAL_BYTES = 8 * 1024 * 1024; // 8 MB
     const MAX_CRITICAL_PIECES = 6;
     const twentyMBPieces = Math.min(MAX_CRITICAL_PIECES, Math.ceil(MAX_CRITICAL_BYTES / pieceLength));
     const piecesToSelect = Math.min(twentyMBPieces, endPiece - startPiece + 1);
-
-    if (startPiece <= endPiece) {
-      session.torrent.select(startPiece, Math.min(endPiece, startPiece + piecesToSelect - 1), true);
-    }
-    if (endPiece >= startPiece + piecesToSelect) {
-      session.torrent.select(Math.max(startPiece, endPiece - piecesToSelect + 1), endPiece, true);
-    }
+    try {
+      if (startPiece <= endPiece) {
+        session.torrent.select(startPiece, Math.min(endPiece, startPiece + piecesToSelect - 1), true);
+      }
+      if (endPiece >= startPiece + piecesToSelect) {
+        session.torrent.select(Math.max(startPiece, endPiece - piecesToSelect + 1), endPiece, true);
+      }
+    } catch (_) { }
   }
+  session._selectedFile = file;
+};
+
+// First piece at/after `fromPiece` that is not verified yet (the download
+// frontier), so a re-armed window never wastes itself on finished pieces.
+const firstMissingPiece = (torrent, fromPiece, toPiece) => {
+  const bf = torrent && torrent.bitfield;
+  if (!bf || typeof bf.get !== 'function') return fromPiece;
+  let p = fromPiece;
+  while (p < toPiece && bf.get(p)) p += 1;
+  return p;
+};
+
+const streamFile = async (req, res, session, fileIdx) => {
+  log(`[Gateway] streamFile requested for ${session.infoHash} fileIdx=${fileIdx}`);
+  const file = chooseStreamFile(session.torrent, fileIdx);
+  if (!file) {
+    sendJson(res, 404, { error: 'NO_VIDEO_FILE' });
+    return;
+  }
+
+  // File + head/tail selection happens once per file (see ensureStreamFileSelected).
+  ensureStreamFileSelected(session, file);
+  const pieceLength = session.torrent.pieceLength;
 
   touchSession(session);
   session.totalRequests += 1;
@@ -580,13 +640,16 @@ const streamFile = async (req, res, session, fileIdx) => {
   // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
   const numCritical = pieceLength ? Math.min(6, Math.ceil((5 * 1024 * 1024) / pieceLength)) : 3;
   try { session.torrent.critical(firstPiece, firstPiece + numCritical); } catch (_) { }
-  if (pieceLength && range) {
+  if (pieceLength) {
     const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
     // Prioritize a forward sliding window (up to 45 pieces ~90MB) rather than the
     // entire file. This prevents scattering downloads across 2000+ pieces and ensures
     // consecutive playback buffer pieces arrive in immediate sequence.
+    // SEEK FIX: the window is MOVED to the new playhead (old one deselected) so a
+    // seek no longer leaves the pre-seek window competing for bandwidth.
     const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 20 : 45));
-    try { session.torrent.select(firstPiece, forwardWindow, true); } catch (_) { }
+    setReadAheadWindow(session, firstPiece, forwardWindow);
+    session._lastRangeStartPiece = firstPiece;
   }
 
   // Send HTTP response headers IMMEDIATELY so the media player (VLC, etc.) does
@@ -1032,6 +1095,9 @@ const requestHandler = async (req, res) => {
           if (typeof session.torrent.deselect === 'function' && session.torrent.pieces) {
             session.torrent.deselect(0, session.torrent.pieces.length - 1, false);
           }
+          clearReadAheadWindow(session);
+          // file.deselect() above removed the whole-file selection; re-arm on resume.
+          session._selectedFile = null;
         } catch (_) {}
         log(`[Gateway] paused stream piece downloading for ${infoHash} (zero background data/storage usage)`);
       }
@@ -1060,15 +1126,24 @@ const requestHandler = async (req, res) => {
             const reqFileIdx = urlObj.searchParams.get('fileIdx') || session.lastFileIdx;
             const file = chooseStreamFile(session.torrent, reqFileIdx) || session.lastFile;
             if (file) {
-              if (typeof file.select === 'function') file.select();
+              ensureStreamFileSelected(session, file);
               const pieceLength = session.torrent.pieceLength;
               if (pieceLength && file.length > 0) {
-                const startPiece = Math.floor(file.offset / pieceLength);
+                const fileStartPiece = Math.floor(file.offset / pieceLength);
                 const endPiece = Math.ceil((file.offset + file.length) / pieceLength) - 1;
+                // SEEK FIX: anchor the window at the PLAYHEAD (last served Range,
+                // advanced to the download frontier), not the file start. A
+                // file-start window used to steal bandwidth from mid-movie playback
+                // on every resume ping.
+                const lastServed = session._lastRangeStartPiece;
+                const anchorPiece = Number.isInteger(lastServed) && lastServed >= fileStartPiece && lastServed <= endPiece
+                  ? lastServed
+                  : fileStartPiece;
+                const startPiece = firstMissingPiece(session.torrent, anchorPiece, endPiece);
                 // Forward buffer window (up to 50 pieces ~100MB on mobile, 25 pieces on TV)
                 const forwardWindow = Math.min(endPiece, startPiece + (IS_TV_DEVICE ? 25 : 50));
                 if (startPiece <= forwardWindow) {
-                  session.torrent.select(startPiece, forwardWindow, true);
+                  setReadAheadWindow(session, startPiece, forwardWindow);
                 }
               }
             }
@@ -1261,6 +1336,8 @@ module.exports = {
 module.exports._getInternalClientForTests = () => client;
 module.exports._chooseStreamFileForTests = chooseStreamFile;
 module.exports._parseFileIndexForTests = parseFileIndex;
+module.exports._setReadAheadWindowForTests = setReadAheadWindow;
+module.exports._firstMissingPieceForTests = firstMissingPiece;
 module.exports._getRequestRejectionForTests = getRequestRejection;
 module.exports._resolveSafeDownloadDirForTests = resolveSafeDownloadDir;
 module.exports._getDownloadsDirForTests = () => DOWNLOADS_DIR;

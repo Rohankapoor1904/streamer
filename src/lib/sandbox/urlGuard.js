@@ -87,26 +87,3 @@ export const validateProviderUrl = (value) => {
   }
   return url;
 };
-
-export const isSafeExternalUrl = (value) => {
-  if (typeof value !== 'string' || !value.trim()) {
-    return false;
-  }
-  try {
-    const {protocol} = new URL(value.trim());
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
-};
-
-export const isSameSite = (a, b) => {
-  const left = (a || '').toLowerCase().replace(/^www\./, '');
-  const right = (b || '').toLowerCase().replace(/^www\./, '');
-  if (left === right) {
-    return true;
-  }
-  const leftParts = left.split('.').slice(-2).join('.');
-  const rightParts = right.split('.').slice(-2).join('.');
-  return Boolean(leftParts && rightParts && leftParts === rightParts);
-};

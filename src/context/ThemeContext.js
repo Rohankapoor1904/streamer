@@ -9,6 +9,7 @@ const defaultAppTheme = getTheme({ mode: 'dark', accent: 'violet' });
 const ThemeContext = createContext({
   theme: defaultAppTheme,
   isDark: true,
+  isThemeReady: true,
   themeMode: 'dark', // 'dark' | 'light' | 'pureBlack'
   accentColor: 'violet',
   setThemeMode: () => {},
@@ -22,6 +23,7 @@ export const useTheme = () => {
     return {
       theme: defaultAppTheme,
       isDark: true,
+      isThemeReady: true,
       themeMode: 'dark',
       accentColor: 'violet',
       setThemeMode: () => {},
@@ -35,7 +37,7 @@ export const useTheme = () => {
 export const ThemeProvider = ({ children }) => {
   const [themeMode, setThemeModeState] = useState('dark');
   const [accentColor, setAccentColorState] = useState('violet');
-  const [, setIsLoaded] = useState(false);
+  const [isThemeReady, setIsThemeReady] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -51,7 +53,7 @@ export const ThemeProvider = ({ children }) => {
       } catch (error) {
         console.warn('[ThemeContext] Error loading theme config:', error);
       } finally {
-        setIsLoaded(true);
+        setIsThemeReady(true);
       }
     })();
   }, []);
@@ -89,13 +91,14 @@ export const ThemeProvider = ({ children }) => {
     () => ({
       theme,
       isDark,
+      isThemeReady,
       themeMode,
       accentColor,
       setThemeMode,
       setAccentColor,
       accents: ACCENT_PALETTES,
     }),
-    [theme, isDark, themeMode, accentColor, setThemeMode, setAccentColor]
+    [theme, isDark, isThemeReady, themeMode, accentColor, setThemeMode, setAccentColor]
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

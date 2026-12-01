@@ -484,7 +484,7 @@ export const DownloadProvider = ({ children }) => {
       // Vega parity (App.tsx): check the provider repo for updated modules
       // periodically while the app is alive.
       updateProvidersService.startAutomaticUpdateCheck();
-    }, 3000);
+    }, 4500);
     return () => {
       clearTimeout(deferredStartupTimer);
       if (typeof unsub === 'function') unsub();
@@ -639,17 +639,12 @@ export const DownloadProvider = ({ children }) => {
     let errorMessage = '';
 
     try {
-      // Provider registry init and the storage reads are independent; running
-      // them concurrently keeps the cold-start gate (isContextReady) to the
-      // slowest one instead of summing them.
-      const providersReady = extensionManager.initialize().catch((err) => {
-        console.warn('[DownloadContext] Provider registry init failed:', err?.message);
-      });
-      const [savedSettings, savedDownloads, savedDiscoveredHost, savedAddons] = await AsyncStorage.multiGet([
+      const [savedSettings, savedDownloads, savedDiscoveredHost, savedAddons, alreadyMigrated] = await AsyncStorage.multiGet([
         SETTINGS_KEY,
         STORAGE_KEY,
         DISCOVERED_STREMIO_HOST_KEY,
         ADDONS_KEY,
+        ADDON_PRESETS_MIGRATION_KEY,
       ]).then((pairs) => pairs.map(([, value]) => value));
 
       if (savedSettings) {
@@ -665,8 +660,9 @@ export const DownloadProvider = ({ children }) => {
         setSettings(defaultSettings);
       }
 
-      await providersReady;
-      setProviders(extensionManager.installedProviders);
+      if (extensionManager.installedProviders?.length) {
+        setProviders(extensionManager.installedProviders);
+      }
 
       if (savedDownloads) {
         try {
@@ -702,7 +698,6 @@ export const DownloadProvider = ({ children }) => {
           // One-time cleanup: strip every previously-preset manifest addon so
           // addons become fully manual. Addons the user added themselves
           // (URLs outside the legacy preset list) are kept untouched.
-          const alreadyMigrated = await AsyncStorage.getItem(ADDON_PRESETS_MIGRATION_KEY);
           if (!alreadyMigrated) {
             const legacySet = new Set(LEGACY_DEFAULT_ADDONS);
             const trimmed = userAddons.filter(a => !a?.url || !legacySet.has(a.url));
@@ -727,37 +722,36 @@ export const DownloadProvider = ({ children }) => {
             .map(a => a.url);
 
           if (legacyUrls.length > 0) {
-            // Fire-and-forget: update state and storage when manifests arrive.
-            // Re-read AsyncStorage before saving to avoid overwriting addons that
-            // were added after app startup (stale-closure bug fix).
-            (async () => {
-              try {
-                const settled = await Promise.allSettled(legacyUrls.map((url) => fetchAddonManifest(url)));
-                const freshManifests = settled
-                  .filter(res => res.status === 'fulfilled' && res.value)
-                  .map(res => res.value);
+            // Fire-and-forget after startup settle so manifest fetches never trigger
+            // Android CookieManager/WebView init during cold launch.
+            setTimeout(() => {
+              (async () => {
+                try {
+                  const settled = await Promise.allSettled(legacyUrls.map((url) => fetchAddonManifest(url)));
+                  const freshManifests = settled
+                    .filter(res => res.status === 'fulfilled' && res.value)
+                    .map(res => res.value);
 
-                if (freshManifests.length > 0) {
-                  // Re-read latest saved addons to safely merge (avoids overwriting
-                  // any addons the user installed while manifests were loading).
-                  let latestSaved = userAddons;
-                  try {
-                    const raw = await AsyncStorage.getItem(ADDONS_KEY);
-                    if (raw) {
-                      const parsed = JSON.parse(raw);
-                      latestSaved = Array.isArray(parsed) ? parsed : userAddons;
-                    }
-                  } catch (_) { }
+                  if (freshManifests.length > 0) {
+                    let latestSaved = userAddons;
+                    try {
+                      const raw = await AsyncStorage.getItem(ADDONS_KEY);
+                      if (raw) {
+                        const parsed = JSON.parse(raw);
+                        latestSaved = Array.isArray(parsed) ? parsed : userAddons;
+                      }
+                    } catch (_) { }
 
-                  const freshByUrl = new Map(freshManifests.map(a => [a.url, a]));
-                  const combined = latestSaved.map(a => freshByUrl.get(a.url) || a);
-                  const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
-                  const finalAddons = [...combined, ...freshInbuilt.filter(i => !combined.some(c => c.id === i.id))];
-                  setAddons(finalAddons);
-                  AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(warnPersistFailure);
-                }
-              } catch (_) { }
-            })();
+                    const freshByUrl = new Map(freshManifests.map(a => [a.url, a]));
+                    const combined = latestSaved.map(a => freshByUrl.get(a.url) || a);
+                    const freshInbuilt = getInbuiltAddons ? getInbuiltAddons() : [];
+                    const finalAddons = [...combined, ...freshInbuilt.filter(i => !combined.some(c => c.id === i.id))];
+                    setAddons(finalAddons);
+                    AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(combined)).catch(warnPersistFailure);
+                  }
+                } catch (_) { }
+              })();
+            }, 2800);
           }
         } catch (e) {
           console.warn('Failed to merge saved addons, installing defaults', e);
@@ -795,6 +789,17 @@ export const DownloadProvider = ({ children }) => {
     } finally {
       downloadsHydratedRef.current = true;
       setIsContextReady(true);
+      // Hydrate extension registry well after Discover paints & reveals so JSON/SQLite
+      // init never competes with cold launch.
+      setTimeout(() => {
+        extensionManager.initialize()
+          .then(() => {
+            setProviders([...(extensionManager.installedProviders || [])]);
+          })
+          .catch((err) => {
+            console.warn('[DownloadContext] Provider registry init failed:', err?.message);
+          });
+      }, 2200);
     }
 
     // Show user-visible error message with recovery options

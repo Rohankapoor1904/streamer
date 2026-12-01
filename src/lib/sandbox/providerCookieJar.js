@@ -102,8 +102,63 @@ const writeJar = (author, jar) => {
   AsyncStorage.setItem(`${STORAGE_PREFIX}${author}`, JSON.stringify(jar)).catch(() => {});
 };
 
-const domainMatches = (host, domain, hostOnly) =>
-  host === domain || (!hostOnly && host.endsWith(`.${domain}`));
+const PUBLIC_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'net.uk', 'me.uk',
+  'com.au', 'net.au', 'org.au', 'edu.au',
+  'co.in', 'net.in', 'org.in', 'ac.in',
+  'co.jp', 'ne.jp', 'or.jp', 'ac.jp',
+  'co.kr', 'co.nz', 'org.nz',
+  'com.br', 'net.br', 'org.br',
+  'com.cn', 'net.cn', 'org.cn',
+  'com.mx', 'com.tr', 'com.ar', 'com.tw', 'com.hk', 'com.sg',
+  'co.za', 'co.il', 'com.ua', 'com.pl', 'com.es', 'co.id',
+  'com.vn', 'com.my', 'com.ph', 'com.pk', 'com.eg', 'com.sa',
+  'com.ng', 'co.ke', 'co.th', 'in.th', 'com.pe', 'com.co',
+  'com.ve', 'com.ec', 'com.ru', 'net.ru', 'org.ru', 'pp.ru',
+  'eu.org', 'uk.com', 'us.com', 'br.com', 'cn.com', 'de.com',
+  'eu.com', 'gb.com', 'hu.com', 'jpn.com', 'kr.com', 'no.com',
+  'qc.com', 'ru.com', 'sa.com', 'se.com', 'uy.com', 'za.com',
+  'github.io', 'gitlab.io', 'pages.dev', 'workers.dev',
+  'herokuapp.com', 'netlify.app', 'vercel.app', 'onrender.com',
+  'appspot.com', 'blogspot.com', 'wordpress.com', 'firebaseapp.com',
+  'web.app', 'cloudfront.net', 'amazonaws.com', 's3.amazonaws.com',
+  'azurewebsites.net', 'repl.co', 'glitch.me', 'fly.dev',
+  'railway.app', 'trycloudflare.com',
+]);
+
+const GENERIC_CCTLD_SLDS = new Set([
+  'co', 'com', 'net', 'org', 'edu', 'gov', 'ac', 'mil', 'nom',
+  'biz', 'info', 'me', 'ne', 'or', 'go', 'gr', 'gob', 'gouv',
+  'gv', 'id', 'in', 'ltd', 'plc', 'sch',
+]);
+
+const isIpAddress = (host) => {
+  if (!host) return false;
+  if (host.includes(':') || (host.startsWith('[') && host.endsWith(']'))) return true;
+  const octets = host.split('.');
+  return octets.length === 4 && octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255);
+};
+
+export const isPublicSuffix = (rawDomain) => {
+  if (!rawDomain || typeof rawDomain !== 'string') return true;
+  const domain = rawDomain.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!domain || isIpAddress(domain)) return true;
+  const parts = domain.split('.');
+  if (parts.length < 2) return true;
+  if (PUBLIC_SUFFIXES.has(domain)) return true;
+  if (parts.length === 2 && parts[1].length === 2 && GENERIC_CCTLD_SLDS.has(parts[0])) {
+    return true;
+  }
+  return false;
+};
+
+const domainMatches = (host, domain, hostOnly) => {
+  if (!host || !domain) return false;
+  if (host === domain) return true;
+  if (hostOnly || isIpAddress(host) || isIpAddress(domain)) return false;
+  if (isPublicSuffix(domain)) return false;
+  return host.endsWith(`.${domain}`);
+};
 
 const putCookies = (authorRaw, url, cookies) => {
   const { host } = requestParts(url);
@@ -118,8 +173,8 @@ const putCookies = (authorRaw, url, cookies) => {
     if (!cookie || !cookie.name) {
       continue;
     }
-    const attrDomain = cookie.domain?.trim().toLowerCase().replace(/^\./, '');
-    if (attrDomain && !domainMatches(host, attrDomain, false)) {
+    const attrDomain = cookie.domain?.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+    if (attrDomain && (isPublicSuffix(attrDomain) || !domainMatches(host, attrDomain, false))) {
       continue;
     }
     const domain = attrDomain || host;
@@ -182,9 +237,50 @@ const parseSetCookie = (header) => {
   return cookie;
 };
 
-const splitSetCookie = (value) => {
+const EXPIRES_WEEKDAY_RE = /^expires\s*=\s*[a-z]{3,9}$/i;
+const COOKIE_ATTR_NAMES = new Set([
+  'expires', 'max-age', 'domain', 'path', 'secure', 'httponly',
+  'samesite', 'priority', 'partitioned',
+]);
+
+export const splitSetCookie = (value) => {
   if (!value || typeof value !== 'string') return [];
-  return value.split(/,(?=\s*[^;,\s]+=)/).map(part => part.trim()).filter(Boolean);
+  const results = [];
+  let start = 0;
+  let inQuotes = false;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '"' && value[i - 1] !== '\\') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (inQuotes || ch !== ',') continue;
+
+    // Preserve the comma inside `Expires=Wed, 21 Oct 2026 ...` HTTP-dates.
+    const currentSlice = value.slice(start, i);
+    const lastSemi = currentSlice.lastIndexOf(';');
+    const currentSegment = (lastSemi >= 0 ? currentSlice.slice(lastSemi + 1) : currentSlice).trim();
+    if (EXPIRES_WEEKDAY_RE.test(currentSegment)) {
+      continue;
+    }
+
+    const rest = value.slice(i + 1).trimStart();
+    const eqIdx = rest.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const candidateName = rest.slice(0, eqIdx);
+    if (/[;,\s]/.test(candidateName) || COOKIE_ATTR_NAMES.has(candidateName.toLowerCase())) {
+      continue;
+    }
+
+    const part = currentSlice.trim();
+    if (part) results.push(part);
+    start = i + 1;
+  }
+
+  const tail = value.slice(start).trim();
+  if (tail) results.push(tail);
+  return results;
 };
 
 /** Name -> value map of this author's cookies for the URL. */
@@ -256,8 +352,8 @@ export const updateRedirectCookieHeader = (url, sentHeader, responseCookies) => 
     for (const part of splitSetCookie(header)) {
       const cookie = parseSetCookie(part);
       if (!cookie || !host) continue;
-      const domain = cookie.domain?.toLowerCase().replace(/^\./, '');
-      if (domain && !domainMatches(host, domain, false)) continue;
+      const domain = cookie.domain?.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+      if (domain && (isPublicSuffix(domain) || !domainMatches(host, domain, false))) continue;
       if (cookie.expiresAt != null && cookie.expiresAt <= Date.now()) {
         delete cookies[cookie.name];
       } else {

@@ -176,9 +176,26 @@ export const cleanServerTitle = (stream, selectedProvider) => {
  * @param {object} [current] - Active stream being watched
  * @returns {object|undefined} Best matching stream or fallback
  */
+const normalizeServerToken = (stream) => {
+    if (!stream) return '';
+    const raw = String(stream.server || stream.name || stream.addonName || stream.providerName || '').toLowerCase().trim();
+    const provider = String(stream.addonName || stream.providerName || '').toLowerCase().trim();
+    if (provider && raw.startsWith(provider)) {
+        const stripped = raw.slice(provider.length).replace(/^\s*[•·\-|]\s*/, '').trim();
+        if (stripped) return stripped;
+    }
+    const bulletIdx = raw.search(/[•·]/);
+    if (bulletIdx !== -1) {
+        const tail = raw.slice(bulletIdx + 1).trim();
+        if (tail) return tail;
+    }
+    return raw;
+};
+
 export const findSameServer = (streams, current) => {
     if (!Array.isArray(streams) || streams.length === 0 || !current) return undefined;
-    const currentServer = (current.server || current.addonName || current.name || current.providerName || '').toLowerCase().trim();
+    const currentServer = normalizeServerToken(current);
+    const currentRaw = String(current.server || current.addonName || current.name || current.providerName || '').toLowerCase().trim();
     const currentQuality = (current.quality || '').toLowerCase().trim();
     const currentTag = (current.tag || '').toLowerCase().trim();
 
@@ -187,22 +204,25 @@ export const findSameServer = (streams, current) => {
 
     for (const stream of streams) {
         if (!stream) continue;
-        const serverName = (stream.server || stream.addonName || stream.name || stream.providerName || '').toLowerCase().trim();
+        const serverName = normalizeServerToken(stream);
+        const rawName = String(stream.server || stream.addonName || stream.name || stream.providerName || '').toLowerCase().trim();
 
-        // Server match check (Vega Parity: requires matching server/provider identity)
-        const serverMatched = Boolean(
-            (currentServer && serverName && (serverName === currentServer || serverName.includes(currentServer) || currentServer.includes(serverName))) ||
-            (current.addonId && stream.addonId && current.addonId === stream.addonId)
+        const exactServer = Boolean(currentServer && serverName && serverName === currentServer);
+        const fuzzyServer = Boolean(
+            !exactServer && currentServer && serverName &&
+            (serverName.includes(currentServer) || currentServer.includes(serverName) ||
+                (currentRaw && rawName && (rawName === currentRaw || rawName.includes(currentRaw) || currentRaw.includes(rawName))))
         );
+        const addonOnly = Boolean(current.addonId && stream.addonId && current.addonId === stream.addonId);
 
-        if (!serverMatched) continue;
+        if (!exactServer && !fuzzyServer && !addonOnly) continue;
 
-        let score = (serverName === currentServer ? 4 : 2);
+        let score = exactServer ? 8 : (fuzzyServer ? 4 : 1);
 
         // Quality match
         const sQuality = (stream.quality || '').toLowerCase().trim();
         if (currentQuality && sQuality && (sQuality === currentQuality || sQuality.includes(currentQuality) || currentQuality.includes(sQuality))) {
-            score += 2;
+            score += 3;
         }
 
         // Tag / audio match
@@ -221,3 +241,39 @@ export const findSameServer = (streams, current) => {
 };
 
 
+
+
+/**
+ * Normalises any quality label/title to a height bucket ('2160','1080','720',
+ * '480','360') so "FHD", "1080p WEB-DL" and "1080" all compare equal.
+ */
+export const qualityBucket = (value) => {
+    const t = String(value || '').toLowerCase();
+    if (/\b(2160p?|4k|uhd)\b/.test(t)) return '2160';
+    if (/\b(1080p?|fhd)\b/.test(t)) return '1080';
+    if (/\b(720p?)\b/.test(t)) return '720';
+    if (/\b(480p?|sd)\b/.test(t)) return '480';
+    if (/\b(360p?)\b/.test(t)) return '360';
+    return '';
+};
+
+/**
+ * Picks the stream that best matches the user's remembered choice:
+ * same server/provider (+quality) first, then same quality from any server,
+ * then the first stream. Used for next-episode, auto-refresh and resume so
+ * playback continues on the provider + resolution the user picked.
+ */
+export const pickPreferredStream = (streams, preference) => {
+    if (!Array.isArray(streams) || streams.length === 0) return undefined;
+    if (!preference) return streams[0];
+    const sameServer = findSameServer(streams, preference);
+    const wantedBucket = qualityBucket(preference.quality);
+    if (sameServer && (!wantedBucket || qualityBucket(sameServer.quality || sameServer.title) === wantedBucket)) {
+        return sameServer;
+    }
+    if (wantedBucket) {
+        const sameQuality = streams.find((st) => st && qualityBucket(st.quality || st.title || st.name) === wantedBucket);
+        if (sameQuality) return sameQuality;
+    }
+    return sameServer || streams[0];
+};

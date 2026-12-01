@@ -228,6 +228,103 @@ if (fs.existsSync(viewPath)) {
         content = content.replace(target3_prev, replacement3);
         updated = true;
     }
+    const targetFastSeek = `    public void setPosition(float position) {
+        if (mMediaPlayer != null) {
+            if (position >= 0 && position <= 1) {
+                mMediaPlayer.setPosition(position);
+            }
+        }
+    }`;
+
+    const replacementFastSeek = `    public void setPosition(float position) {
+        if (mMediaPlayer != null) {
+            if (position >= 0 && position <= 1) {
+                // Use fast keyframe seeking (fast=true) to avoid multi-second GOP decode stalls on 10s seeks
+                mMediaPlayer.setPosition(position, true);
+            }
+        }
+    }`;
+
+    const targetProgressInterval = `    public void setmProgressUpdateInterval(float interval) {
+        mProgressUpdateInterval = interval;
+        createPlayer(true, false);
+    }`;
+
+    const replacementProgressInterval = `    public void setmProgressUpdateInterval(float interval) {
+        mProgressUpdateInterval = interval;
+        if (mMediaPlayer != null && libvlc != null) {
+            setProgressUpdateRunnable();
+        }
+    }`;
+
+    const targetProgressRunnable = `    private void setProgressUpdateRunnable() {
+        if (mMediaPlayer != null && mProgressUpdateInterval > 0){
+            new Thread() {
+                @Override
+                public void run() {
+                    super.run();
+
+                    mProgressUpdateRunnable = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (mMediaPlayer != null && !isPaused) {
+                                long currentTime = 0;
+                                long totalLength = 0;
+                                WritableMap event = Arguments.createMap();
+                                boolean isPlaying = mMediaPlayer.isPlaying();
+                                currentTime = mMediaPlayer.getTime();
+                                float position = mMediaPlayer.getPosition();
+                                totalLength = mMediaPlayer.getLength();
+                                WritableMap map = Arguments.createMap();
+                                map.putBoolean("isPlaying", isPlaying);
+                                map.putDouble("position", position);
+                                map.putDouble("currentTime", currentTime);
+                                map.putDouble("duration", totalLength);
+                                updateVideoInfo();
+                                eventEmitter.sendEvent(map, VideoEventEmitter.EVENT_PROGRESS);
+                            }
+
+                            mProgressUpdateHandler.postDelayed(mProgressUpdateRunnable, Math.round(mProgressUpdateInterval));
+                        }
+                    };
+
+                    mProgressUpdateHandler.postDelayed(mProgressUpdateRunnable, 0);
+                }
+            }.start();
+        }
+    }`;
+
+    const replacementProgressRunnable = `    private void setProgressUpdateRunnable() {
+        if (mProgressUpdateRunnable != null) {
+            mProgressUpdateHandler.removeCallbacks(mProgressUpdateRunnable);
+            mProgressUpdateRunnable = null;
+        }
+        if (mMediaPlayer != null && mProgressUpdateInterval > 0) {
+            mProgressUpdateRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    if (mMediaPlayer != null && !isPaused) {
+                        boolean isPlaying = mMediaPlayer.isPlaying();
+                        long currentTime = mMediaPlayer.getTime();
+                        float position = mMediaPlayer.getPosition();
+                        long totalLength = mMediaPlayer.getLength();
+                        WritableMap map = Arguments.createMap();
+                        map.putBoolean("isPlaying", isPlaying);
+                        map.putDouble("position", position);
+                        map.putDouble("currentTime", currentTime);
+                        map.putDouble("duration", totalLength);
+                        updateVideoInfo();
+                        eventEmitter.sendEvent(map, VideoEventEmitter.EVENT_PROGRESS);
+                    }
+                    if (mProgressUpdateRunnable == this) {
+                        mProgressUpdateHandler.postDelayed(this, Math.round(mProgressUpdateInterval));
+                    }
+                }
+            };
+            mProgressUpdateHandler.postDelayed(mProgressUpdateRunnable, 0);
+        }
+    }`;
+
     if (content.includes(targetRelease) && !content.includes('mCurrentPfd.close()')) {
         content = content.replace(targetRelease, replacementRelease);
         updated = true;
@@ -238,6 +335,18 @@ if (fs.existsSync(viewPath)) {
     }
     if (content.includes(target5)) {
         content = content.replace(target5, replacement5);
+        updated = true;
+    }
+    if (content.includes(targetFastSeek)) {
+        content = content.replace(targetFastSeek, replacementFastSeek);
+        updated = true;
+    }
+    if (content.includes(targetProgressInterval)) {
+        content = content.replace(targetProgressInterval, replacementProgressInterval);
+        updated = true;
+    }
+    if (content.includes(targetProgressRunnable)) {
+        content = content.replace(targetProgressRunnable, replacementProgressRunnable);
         updated = true;
     }
 

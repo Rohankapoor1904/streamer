@@ -62,8 +62,9 @@ export const LogLevel = {
  * @param {Object} metadata - Additional metadata
  * @returns {Object} Log entry
  */
-const SENSITIVE_KEY_PATTERN = /(token|secret|password|cookie|credential|bearer|apikey|api_key|auth_token|access_token|private_key)/i;
-const SENSITIVE_URL_PATTERN = /([?&](?:api_key|token|auth|signature|sig|key|access_token)=)[^&]+/gi;
+const SENSITIVE_KEY_PATTERN = /(authorization|proxy-authorization|token|secret|password|cookie|credential|bearer|api[-_]?key|auth[-_]?token|access[-_]?token|private[-_]?key)/i;
+const SENSITIVE_URL_PATTERN = /([?&](?:api[-_]?key|apikey|token|auth|signature|sig|key|access_token)=)[^&\s]+/gi;
+const BEARER_AUTH_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
 const MAGNET_EXACT_PATTERN = /magnet:\?[^\s"']+/gi;
 
 export const redactSensitiveData = (val, depth = 0) => {
@@ -71,6 +72,7 @@ export const redactSensitiveData = (val, depth = 0) => {
   if (typeof val === 'string') {
     let str = val;
     str = str.replace(SENSITIVE_URL_PATTERN, '$1[REDACTED]');
+    str = str.replace(BEARER_AUTH_PATTERN, '$1 [REDACTED]');
     str = str.replace(MAGNET_EXACT_PATTERN, 'magnet:?[REDACTED]');
     return str;
   }
@@ -80,7 +82,7 @@ export const redactSensitiveData = (val, depth = 0) => {
   if (typeof val === 'object') {
     const cleaned = {};
     for (const [k, v] of Object.entries(val)) {
-      if (SENSITIVE_KEY_PATTERN.test(k) && typeof v === 'string' && v.length > 4) {
+      if (SENSITIVE_KEY_PATTERN.test(k) && typeof v === 'string' && v.length > 0) {
         cleaned[k] = '[REDACTED]';
       } else {
         cleaned[k] = redactSensitiveData(v, depth + 1);
@@ -188,20 +190,24 @@ const saveLogs = async (logs) => {
 
 let persistDebounceTimer = null;
 const schedulePersistLogs = (logs, immediate = false) => {
+  const persistSnapshot = () => enqueueWrite(async () => {
+    const current = Array.isArray(cachedLogs) ? cachedLogs : logs;
+    await saveLogs(current);
+    await mirrorToExternal(current);
+  });
+
   if (immediate) {
     if (persistDebounceTimer) {
       clearTimeout(persistDebounceTimer);
       persistDebounceTimer = null;
     }
-    enqueueWrite(() => saveLogs(logs));
-    mirrorToExternal(logs);
+    persistSnapshot();
     return;
   }
   if (!persistDebounceTimer) {
     persistDebounceTimer = setTimeout(() => {
       persistDebounceTimer = null;
-      enqueueWrite(() => saveLogs(logs));
-      mirrorToExternal(logs);
+      persistSnapshot();
     }, 800);
   }
 };
@@ -340,20 +346,26 @@ export const getAllLogs = async () => {
  */
 export const clearLogs = async () => {
   cachedLogs = [];
-  try {
-    await AsyncStorage.removeItem(LOGS_KEY);
-  } catch (error) {
-    platformConsole.error('Failed to clear logs', error);
+  if (persistDebounceTimer) {
+    clearTimeout(persistDebounceTimer);
+    persistDebounceTimer = null;
   }
-  try {
-    const FS = FileSystemModule;
-    if (FS && FS.documentDirectory && typeof FS.deleteAsync === 'function') {
-      await FS.deleteAsync(`${FS.documentDirectory}${NATIVE_CRASH_FILE}`, { idempotent: true });
+  await enqueueWrite(async () => {
+    try {
+      await AsyncStorage.removeItem(LOGS_KEY);
+    } catch (error) {
+      platformConsole.error('Failed to clear logs', error);
     }
-    if (FS && typeof FS.deleteAsync === 'function') {
-      await FS.deleteAsync(EXTERNAL_MIRROR_FILE, { idempotent: true });
-    }
-  } catch (_) { /* crash file/mirror may not exist */ }
+    try {
+      const FS = FileSystemModule;
+      if (FS && FS.documentDirectory && typeof FS.deleteAsync === 'function') {
+        await FS.deleteAsync(`${FS.documentDirectory}${NATIVE_CRASH_FILE}`, { idempotent: true });
+      }
+      if (FS && typeof FS.deleteAsync === 'function') {
+        await FS.deleteAsync(EXTERNAL_MIRROR_FILE, { idempotent: true });
+      }
+    } catch (_) { /* crash file/mirror may not exist */ }
+  });
 };
 
 /**

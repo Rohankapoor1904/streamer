@@ -13,6 +13,7 @@ export class DomainRateLimiter {
     this.hosts = new Map();
     this.totalActive = 0;
     this.pumpScheduled = false;
+    this.pumpTimer = null;
   }
 
   getBucketKey(host) {
@@ -60,9 +61,8 @@ export class DomainRateLimiter {
   }
 
   pump() {
-    let progressed = false;
-    for (const state of this.hosts.values()) {
-      const now = Date.now();
+    const now = Date.now();
+    for (const [key, state] of this.hosts.entries()) {
       this.refill(state, now);
       while (state.queue.length > 0 && this.canStart(state)) {
         const release = state.queue.shift();
@@ -71,22 +71,25 @@ export class DomainRateLimiter {
           state.active += 1;
           this.totalActive += 1;
           release();
-          progressed = true;
         }
       }
+      if (state.active === 0 && state.queue.length === 0 && state.tokens >= this.options.burst) {
+        this.hosts.delete(key);
+      }
     }
-    this.schedulePump(progressed);
+    this.schedulePump();
   }
 
-  schedulePump(force = false) {
+  schedulePump() {
     if (this.pumpScheduled) {
       return;
     }
-    const hasWaiters = Array.from(this.hosts.values()).some(
-      state => state.queue.length > 0,
-    );
-    if (!hasWaiters && !force) {
-      return;
+    let hasWaiters = false;
+    for (const state of this.hosts.values()) {
+      if (state.queue.length > 0) {
+        hasWaiters = true;
+        break;
+      }
     }
     if (!hasWaiters) {
       return;
@@ -96,10 +99,14 @@ export class DomainRateLimiter {
       50,
       Math.ceil(1000 / this.options.requestsPerSecond),
     );
-    setTimeout(() => {
+    this.pumpTimer = setTimeout(() => {
+      this.pumpTimer = null;
       this.pumpScheduled = false;
       this.pump();
     }, delay);
+    if (typeof this.pumpTimer?.unref === 'function') {
+      this.pumpTimer.unref();
+    }
   }
 
   async acquire(host, signal = null) {
@@ -158,7 +165,7 @@ export class DomainRateLimiter {
         }
 
         state.queue.push(release);
-        this.schedulePump(true);
+        this.schedulePump();
       });
       reservedByPump = true;
     }
@@ -177,11 +184,21 @@ export class DomainRateLimiter {
       released = true;
       state.active = Math.max(0, state.active - 1);
       this.totalActive = Math.max(0, this.totalActive - 1);
-      this.schedulePump(true);
+      this.refill(state, Date.now());
+      if (state.active === 0 && state.queue.length === 0 && state.tokens >= this.options.burst) {
+        this.hosts.delete(key);
+      } else {
+        this.schedulePump();
+      }
     };
   }
 
   reset() {
+    if (this.pumpTimer) {
+      clearTimeout(this.pumpTimer);
+      this.pumpTimer = null;
+    }
+    this.pumpScheduled = false;
     this.hosts.clear();
     this.totalActive = 0;
   }

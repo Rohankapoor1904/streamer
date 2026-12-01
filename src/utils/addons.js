@@ -426,7 +426,7 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
                 } catch (err) {
                     clearTimeout(timeoutId);
                     if (signal) {
-                        signal.removeEventListener('abort', onAbort);
+                        removeAbortListener(signal, onAbort);
                     }
                     throw err;
                 }
@@ -596,11 +596,20 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
 
         // Yield slightly so we don't dump all parallel requests onto the event loop at once
         await new Promise(resolve => {
-            const t = setTimeout(() => {
+            if (signal?.aborted) {
+                resolve();
+                return;
+            }
+            let t;
+            const onAbort = () => {
+                clearTimeout(t);
+                removeAbortListener(signal, onAbort);
+                resolve();
+            };
+            t = setTimeout(() => {
                 removeAbortListener(signal, onAbort);
                 resolve();
             }, index * 80);
-            const onAbort = () => clearTimeout(t);
             if (signal) {
                 addAbortListener(signal, onAbort);
             }
@@ -612,11 +621,16 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
         }
 
         const timeoutPromise = new Promise((_, reject) => {
-            const t = setTimeout(() => {
+            let t;
+            const onAbort = () => {
+                clearTimeout(t);
+                removeAbortListener(signal, onAbort);
+                reject(new Error('Addon aborted'));
+            };
+            t = setTimeout(() => {
                 removeAbortListener(signal, onAbort);
                 reject(new Error('Addon timeout'));
             }, ADDON_TIMEOUT_MS);
-            const onAbort = () => clearTimeout(t);
             if (signal) {
                 addAbortListener(signal, onAbort);
             }
@@ -698,12 +712,23 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
 
     // Global timeout wrapper for all searches
     const globalTimeoutPromise = new Promise((resolve) => {
-        const t = setTimeout(() => {
+        if (signal?.aborted) {
+            searchComplete = true;
+            resolve([]);
+            return;
+        }
+        let t;
+        const onAbort = () => {
+            clearTimeout(t);
+            removeAbortListener(signal, onAbort);
+            searchComplete = true;
+            resolve([]);
+        };
+        t = setTimeout(() => {
             removeAbortListener(signal, onAbort);
             searchComplete = true;
             resolve([]);
         }, GLOBAL_TIMEOUT_MS);
-        const onAbort = () => clearTimeout(t);
         if (signal) {
             addAbortListener(signal, onAbort);
         }
@@ -955,7 +980,7 @@ export const INBUILT_DEFAULT_ADDON = {
                                 .filter(item => queryImdb
                                     ? String(item.imdb || '').trim().toLowerCase() === queryImdb
                                     : isExactTitleAndYearMatch({ name: query, year: '' }, item.name, 'movie').match)
-                                .slice(0, 10)
+                                .slice(0, 30)
                                 .forEach(item => {
                                     out.push({
                                         addonName: 'ThePirateBay',
@@ -986,7 +1011,7 @@ export const INBUILT_DEFAULT_ADDON = {
                             if (searchRes && searchRes.ok) {
                                 const searchJson = await searchRes.json();
                                 if (searchJson && Array.isArray(searchJson.torrent_results)) {
-                                    searchJson.torrent_results.slice(0, 10).forEach(item => {
+                                    searchJson.torrent_results.slice(0, 30).forEach(item => {
                                         const hash = item.download ? item.download.match(/btih:([a-f0-9]+)/i)?.[1] : null;
                                         if (hash) {
                                             out.push({

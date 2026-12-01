@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { Alert, BackHandler, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules } from 'react-native';
+import { Alert, BackHandler, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules, InteractionManager } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
@@ -70,6 +70,18 @@ const getDirectorySizeRecursive = async (dirUri) => {
   } catch (_) {}
   return total;
 };
+
+const SectionHeader = React.memo(({ icon, title }) => {
+  const { theme } = useTheme();
+  return (
+    <View style={styles.sectionHeader}>
+      <View style={[styles.sectionIcon, { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }]}>
+        <Ionicons name={icon} size={14} color={theme.colors.primary} />
+      </View>
+      <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{title}</Text>
+    </View>
+  );
+});
 
 export default function SettingsScreen() {
   const { settings, updateSettings, clearCompleted } = useDownloadApp();
@@ -382,18 +394,20 @@ export default function SettingsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      computeCacheSize();
-      fetchGatewayInfo();
+      // Defer the cache-size scan + gateway probe slightly after interactions so
+      // tab switch completes cleanly before disk/network probes trigger re-renders.
+      let timer = null;
+      const task = InteractionManager.runAfterInteractions(() => {
+        timer = setTimeout(() => {
+          computeCacheSize();
+          fetchGatewayInfo();
+        }, 120);
+      });
+      return () => {
+        task?.cancel?.();
+        if (timer) clearTimeout(timer);
+      };
     }, [])
-  );
-
-  const SectionHeader = ({ icon, title }) => (
-    <View style={styles.sectionHeader}>
-      <View style={[styles.sectionIcon, { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow }]}>
-        <Ionicons name={icon} size={14} color={theme.colors.primary} />
-      </View>
-      <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{title}</Text>
-    </View>
   );
 
   return (
@@ -543,41 +557,42 @@ export default function SettingsScreen() {
 
             {/* Accent Color Picker */}
             <Text style={[styles.label, { color: theme.colors.text, marginBottom: 10 }]}>Accent Color</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, alignItems: 'center', paddingVertical: 4, marginBottom: 4 }}>
+            <View style={styles.accentGrid}>
               {Object.keys(accents || {}).map((key) => {
                 const item = accents?.[key];
                 if (!item) return null;
                 const isActive = accentColor === key;
                 return (
-                  <TouchableOpacity
-                    key={key}
-                    style={[
-                      styles.accentSwatchOuter,
-                      { borderColor: isActive ? item.primary : 'transparent' },
-                    ]}
-                    onPress={() => setAccentColor?.(key)}
-                    activeOpacity={0.8}
-                  >
-                    <View
+                  <View key={key} style={styles.accentGridCell}>
+                    <TouchableOpacity
                       style={[
-                        styles.accentSwatch,
-                        {
-                          backgroundColor: item.primary,
-                          elevation: isActive ? 6 : 2,
-                          shadowColor: item.primary,
-                          shadowOpacity: isActive ? 0.55 : 0.2,
-                        },
+                        styles.accentSwatchOuter,
+                        { borderColor: isActive ? item.primary : 'transparent' },
                       ]}
+                      onPress={() => setAccentColor?.(key)}
+                      activeOpacity={0.8}
                     >
-                      {isActive && (
-                        <Ionicons name="checkmark" size={16} color="#fff" />
-                      )}
-                    </View>
-                  </TouchableOpacity>
+                      <View
+                        style={[
+                          styles.accentSwatch,
+                          {
+                            backgroundColor: item.primary,
+                            elevation: isActive ? 6 : 2,
+                            shadowColor: item.primary,
+                            shadowOpacity: isActive ? 0.55 : 0.2,
+                          },
+                        ]}
+                      >
+                        {isActive && (
+                          <Ionicons name="checkmark" size={16} color="#fff" />
+                        )}
+                      </View>
+                    </TouchableOpacity>
+                  </View>
                 );
               })}
             </View>
-            <Text style={{ fontSize: 12, color: theme?.colors?.textSecondary || '#A1A8BA', fontWeight: '600', marginTop: 2 }}>
+            <Text style={{ fontSize: 12, color: theme?.colors?.textSecondary || '#A1A8BA', fontWeight: '600', marginTop: 4 }}>
               {accents?.[accentColor]?.name || 'Custom'}
             </Text>
           </View>
@@ -640,7 +655,7 @@ export default function SettingsScreen() {
                   </Text>
                 </View>
               </View>
-              <View style={styles.limitChipRow}>
+              <View style={styles.scheduleGrid}>
                 {SCHEDULE_PRESETS.map((preset) => {
                   const isActive = preset.enabled
                     ? Boolean(safeSettings.downloadScheduleEnabled)
@@ -652,6 +667,7 @@ export default function SettingsScreen() {
                       key={preset.id}
                       style={[
                         styles.limitChip,
+                        styles.scheduleGridChip,
                         {
                           borderColor: isActive ? theme.colors.primary : theme.colors.border,
                           backgroundColor: isActive ? theme.colors.primaryLight : theme.colors.inputBackground,
@@ -663,7 +679,7 @@ export default function SettingsScreen() {
                         downloadScheduleEnd: preset.endHour,
                       })}
                     >
-                      <Text style={[styles.limitChipText, { color: isActive ? theme.colors.primary : theme.colors.text }]}>
+                      <Text style={[styles.limitChipText, { color: isActive ? theme.colors.primary : theme.colors.text }]} numberOfLines={1}>
                         {preset.label}
                       </Text>
                     </TouchableOpacity>
@@ -1019,132 +1035,140 @@ export default function SettingsScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Language Selection Modal */}
-      <Modal
-        visible={showLangModal}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setShowLangModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Select Language</Text>
-              <TouchableOpacity onPress={() => setShowLangModal(false)}>
-                <Ionicons name="close" size={24} color={theme.colors.text} />
-              </TouchableOpacity>
+      {/* Language Selection Modal — mount only while open */}
+      {showLangModal && (
+        <Modal
+          visible={showLangModal}
+          transparent={true}
+          animationType="slide"
+          onRequestClose={() => setShowLangModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+              <View style={styles.modalHeader}>
+                <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Select Language</Text>
+                <TouchableOpacity onPress={() => setShowLangModal(false)}>
+                  <Ionicons name="close" size={24} color={theme.colors.text} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
+                {LANGUAGES.map((lang) => {
+                  const active = (safeSettings.audioLanguage || 'None') === lang.code;
+                  return (
+                    <TouchableOpacity
+                      key={lang.code}
+                      style={[
+                        styles.modalOptionRow,
+                        { borderBottomColor: theme?.colors?.border || '#1F2432' },
+                        active && { backgroundColor: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }
+                      ]}
+                      onPress={() => {
+                        updateSettings?.({ audioLanguage: lang.code });
+                        setShowLangModal(false);
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        <Text style={{ fontSize: 20 }}>{lang.flag}</Text>
+                        <Text style={[styles.modalOptionText, { color: theme.colors.text, fontWeight: active ? '700' : '500' }]}>
+                          {lang.name}
+                        </Text>
+                      </View>
+                      {active && <Ionicons name="checkmark" size={18} color={theme.colors.primary} />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
             </View>
-            <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
-              {LANGUAGES.map((lang) => {
-                const active = (safeSettings.audioLanguage || 'None') === lang.code;
-                return (
-                  <TouchableOpacity
-                    key={lang.code}
-                    style={[
-                      styles.modalOptionRow,
-                      { borderBottomColor: theme?.colors?.border || '#1F2432' },
-                      active && { backgroundColor: theme?.colors?.primaryLight || 'rgba(139, 92, 246, 0.18)' }
-                    ]}
-                    onPress={() => {
-                      updateSettings?.({ audioLanguage: lang.code });
-                      setShowLangModal(false);
-                    }}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                      <Text style={{ fontSize: 20 }}>{lang.flag}</Text>
-                      <Text style={[styles.modalOptionText, { color: theme.colors.text, fontWeight: active ? '700' : '500' }]}>
-                        {lang.name}
-                      </Text>
-                    </View>
-                    {active && <Ionicons name="checkmark" size={18} color={theme.colors.primary} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      )}
 
       {/* Error Logs Viewer */}
-      <ErrorLogsModal
-        visible={logsModalVisible}
-        onClose={() => setLogsModalVisible(false)}
-      />
+      {logsModalVisible && (
+        <ErrorLogsModal
+          visible={logsModalVisible}
+          onClose={() => setLogsModalVisible(false)}
+        />
+      )}
 
       {/* OTA App Update Modal */}
-      <AppUpdateModal
-        visible={showUpdateModal}
-        updateInfo={pendingUpdate}
-        onClose={() => setShowUpdateModal(false)}
-      />
+      {showUpdateModal && (
+        <AppUpdateModal
+          visible={showUpdateModal}
+          updateInfo={pendingUpdate}
+          onClose={() => setShowUpdateModal(false)}
+        />
+      )}
 
       {/* Kids Profile PIN Modal */}
-      <Modal
-        visible={pinModalState.visible}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setPinModalState((prev) => ({ ...prev, visible: false }))}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.colors.text }]}>
-                {pinModalState.mode === 'set'
-                  ? 'Set Kids Mode PIN'
-                  : pinModalState.mode === 'clear'
-                    ? 'Enter PIN to Remove'
-                    : 'Enter Kids PIN'}
-              </Text>
-              <TouchableOpacity onPress={() => setPinModalState((prev) => ({ ...prev, visible: false }))}>
-                <Ionicons name="close" size={24} color={theme.colors.text} />
+      {pinModalState.visible && (
+        <Modal
+          visible={pinModalState.visible}
+          transparent={true}
+          animationType="fade"
+          onRequestClose={() => setPinModalState((prev) => ({ ...prev, visible: false }))}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+              <View style={styles.modalHeader}>
+                <Text style={[styles.modalTitle, { color: theme.colors.text }]}>
+                  {pinModalState.mode === 'set'
+                    ? 'Set Kids Mode PIN'
+                    : pinModalState.mode === 'clear'
+                      ? 'Enter PIN to Remove'
+                      : 'Enter Kids PIN'}
+                </Text>
+                <TouchableOpacity onPress={() => setPinModalState((prev) => ({ ...prev, visible: false }))}>
+                  <Ionicons name="close" size={24} color={theme.colors.text} />
+                </TouchableOpacity>
+              </View>
+              <TextInput
+                value={pinModalState.pin}
+                onChangeText={(txt) => setPinModalState((prev) => ({ ...prev, pin: txt.replace(/[^0-9]/g, ''), error: '' }))}
+                keyboardType="number-pad"
+                secureTextEntry={true}
+                maxLength={8}
+                placeholder="4-8 digit PIN"
+                placeholderTextColor={theme.colors.textSecondary}
+                style={[styles.input, { color: theme.colors.text, borderColor: theme.colors.border, marginBottom: 10 }]}
+              />
+              {pinModalState.error ? (
+                <Text style={{ color: theme.colors.error, fontSize: 13, marginBottom: 10 }}>{pinModalState.error}</Text>
+              ) : null}
+              <TouchableOpacity
+                style={[styles.smallBtn, { backgroundColor: theme.colors.primary, justifyContent: 'center', paddingVertical: 12 }]}
+                onPress={async () => {
+                  try {
+                    if (pinModalState.mode === 'set') {
+                      await setKidsPin(pinModalState.pin);
+                    } else if (pinModalState.mode === 'clear') {
+                      const ok = await clearKidsPin(pinModalState.pin);
+                      if (!ok) {
+                        setPinModalState((prev) => ({ ...prev, error: 'Incorrect PIN' }));
+                        return;
+                      }
+                    } else if (pinModalState.targetProfileId) {
+                      await switchProfile(pinModalState.targetProfileId, pinModalState.pin);
+                    }
+                    setPinModalState({ visible: false, mode: 'unlock', targetProfileId: null, pin: '', error: '' });
+                  } catch (err) {
+                    setPinModalState((prev) => ({ ...prev, error: err?.message || 'Invalid PIN' }));
+                  }
+                }}
+              >
+                <Text style={styles.smallBtnText}>Confirm</Text>
               </TouchableOpacity>
             </View>
-            <TextInput
-              value={pinModalState.pin}
-              onChangeText={(txt) => setPinModalState((prev) => ({ ...prev, pin: txt.replace(/[^0-9]/g, ''), error: '' }))}
-              keyboardType="number-pad"
-              secureTextEntry={true}
-              maxLength={8}
-              placeholder="4-8 digit PIN"
-              placeholderTextColor={theme.colors.textSecondary}
-              style={[styles.input, { color: theme.colors.text, borderColor: theme.colors.border, marginBottom: 10 }]}
-            />
-            {pinModalState.error ? (
-              <Text style={{ color: theme.colors.error, fontSize: 13, marginBottom: 10 }}>{pinModalState.error}</Text>
-            ) : null}
-            <TouchableOpacity
-              style={[styles.smallBtn, { backgroundColor: theme.colors.primary, justifyContent: 'center', paddingVertical: 12 }]}
-              onPress={async () => {
-                try {
-                  if (pinModalState.mode === 'set') {
-                    await setKidsPin(pinModalState.pin);
-                  } else if (pinModalState.mode === 'clear') {
-                    const ok = await clearKidsPin(pinModalState.pin);
-                    if (!ok) {
-                      setPinModalState((prev) => ({ ...prev, error: 'Incorrect PIN' }));
-                      return;
-                    }
-                  } else if (pinModalState.targetProfileId) {
-                    await switchProfile(pinModalState.targetProfileId, pinModalState.pin);
-                  }
-                  setPinModalState({ visible: false, mode: 'unlock', targetProfileId: null, pin: '', error: '' });
-                } catch (err) {
-                  setPinModalState((prev) => ({ ...prev, error: err?.message || 'Invalid PIN' }));
-                }
-              }}
-            >
-              <Text style={styles.smallBtnText}>Confirm</Text>
-            </TouchableOpacity>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 20, paddingBottom: 100 },
+  content: { padding: 20, paddingBottom: 136 },
   pageTitle: { fontFamily: 'Inter-Bold', fontSize: 28, fontWeight: '700', letterSpacing: -0.5, marginBottom: 16 },
   sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, marginTop: 14 },
   sectionIcon: {
@@ -1155,14 +1179,14 @@ const styles = StyleSheet.create({
   sectionTitle: { fontFamily: 'Inter-Bold', fontSize: 15, fontWeight: '700', letterSpacing: 0.1 },
   card: { borderWidth: 1, borderRadius: 18, borderCurve: 'continuous', padding: 16, marginBottom: 14, overflow: 'hidden' },
   limitChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  scheduleGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 8, marginTop: 10 },
+  scheduleGridChip: { width: '48.5%', alignItems: 'center', paddingHorizontal: 10 },
   limitChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1 },
   limitChipText: { fontSize: 12, fontWeight: '600' },
+  accentGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 10, paddingVertical: 4 },
+  accentGridCell: { width: '20%', alignItems: 'center' },
   statusDot: {
     width: 10, height: 10, borderRadius: 5,
-    shadowOpacity: 0.3,
-    shadowRadius: 3,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 2,
   },
   gatewayBadge: {
     paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999, borderCurve: 'continuous',

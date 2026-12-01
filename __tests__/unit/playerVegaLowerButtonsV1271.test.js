@@ -33,9 +33,9 @@ describe('Vega Parity & UI Bug Fixes v1.2.71', () => {
             expect(playerContent).toMatch(/const shouldShowNextEpCard = Boolean\([\s\S]*?!isResolvingNextEp[\s\S]*?\);/);
         });
 
-        it('ensures resolvingNextEpBanner displays the floating Loading next episode bubble', () => {
-            expect(playerContent).toContain('resolvingNextEpBanner');
-            expect(playerContent).toContain('Loading next episode');
+        it('no longer renders the floating "Loading next episode" banner (removed by request)', () => {
+            expect(playerContent).not.toContain('style={[styles.resolvingNextEpBanner');
+            expect(playerContent).not.toContain('Loading next episode…\n');
         });
     });
 

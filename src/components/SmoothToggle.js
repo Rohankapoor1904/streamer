@@ -24,10 +24,21 @@ export default function SmoothToggle({
   const { theme } = useTheme();
   const [internalValue, setInternalValue] = useState(Boolean(value));
   const animValue = useRef(new Animated.Value(value ? 1 : 0)).current;
+  const isFirstMountRef = useRef(true);
+  const prevValueRef = useRef(Boolean(value));
 
-  // Synchronize when external value changes
+  // Synchronize only when external value actually changes (skip 70+ mount springs)
   useEffect(() => {
     const isVal = Boolean(value);
+    if (isFirstMountRef.current) {
+      isFirstMountRef.current = false;
+      prevValueRef.current = isVal;
+      return;
+    }
+    if (prevValueRef.current === isVal) {
+      return;
+    }
+    prevValueRef.current = isVal;
     setInternalValue(isVal);
     Animated.spring(animValue, {
       toValue: isVal ? 1 : 0,

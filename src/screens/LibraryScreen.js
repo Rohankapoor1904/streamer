@@ -26,6 +26,7 @@ import { useNavigation } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import SegmentedControl from '../components/SegmentedControl';
 import EmptyState from '../components/EmptyState';
+import AnimatedCard from '../components/AnimatedCard';
 
 // Enable LayoutAnimation on Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -51,7 +52,7 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
   }, [item, onRemove]);
 
   return (
-    <TouchableOpacity
+    <AnimatedCard
       style={[
         styles.likedCard,
         {
@@ -114,7 +115,7 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
         </Text>
         {Boolean(item.year) && <Text style={styles.posterYear}>{item.year}</Text>}
       </LinearGradient>
-    </TouchableOpacity>
+    </AnimatedCard>
   );
 });
 
@@ -143,6 +144,18 @@ export default function LibraryScreen() {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setActiveSegment(seg);
   }, [activeSegment]);
+
+  const changeLikedFilter = useCallback((f) => {
+    if (f === likedFilter) return;
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setLikedFilter(f);
+  }, [likedFilter]);
+
+  const changeDownloadFilter = useCallback((f) => {
+    if (f === downloadFilter) return;
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setDownloadFilter(f);
+  }, [downloadFilter]);
 
   const completedDownloads = useMemo(
     () => (downloads || []).filter((d) => d && d.status === 'Completed'),
@@ -512,7 +525,7 @@ export default function LibraryScreen() {
                   ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
                   : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
               ]}
-              onPress={() => setLikedFilter('all')}
+              onPress={() => changeLikedFilter('all')}
             >
               <Text style={[styles.filterText, { color: likedFilter === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 All ({safeLikedItems.length})
@@ -526,7 +539,7 @@ export default function LibraryScreen() {
                   ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
                   : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
               ]}
-              onPress={() => setLikedFilter('movie')}
+              onPress={() => changeLikedFilter('movie')}
             >
               <Text style={[styles.filterText, { color: likedFilter === 'movie' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Movies ({likedMovieCount})
@@ -540,7 +553,7 @@ export default function LibraryScreen() {
                   ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
                   : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
               ]}
-              onPress={() => setLikedFilter('series')}
+              onPress={() => changeLikedFilter('series')}
             >
               <Text style={[styles.filterText, { color: likedFilter === 'series' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Series ({likedSeriesCount})
@@ -556,7 +569,7 @@ export default function LibraryScreen() {
                   ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
                   : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
               ]}
-              onPress={() => setDownloadFilter('all')}
+              onPress={() => changeDownloadFilter('all')}
             >
               <Text style={[styles.filterText, { color: downloadFilter === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 All ({completedDownloads.length})
@@ -570,7 +583,7 @@ export default function LibraryScreen() {
                   ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
                   : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
               ]}
-              onPress={() => setDownloadFilter('video')}
+              onPress={() => changeDownloadFilter('video')}
             >
               <Text style={[styles.filterText, { color: downloadFilter === 'video' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Full Streams ({downloadVideoCount})
@@ -584,7 +597,7 @@ export default function LibraryScreen() {
                   ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
                   : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
               ]}
-              onPress={() => setDownloadFilter('clip')}
+              onPress={() => changeDownloadFilter('clip')}
             >
               <Text style={[styles.filterText, { color: downloadFilter === 'clip' ? theme.colors.primary : theme.colors.textSecondary }]}>
                 Clips ({downloadClipCount})
@@ -618,6 +631,10 @@ export default function LibraryScreen() {
                   icon="heart-outline"
                   title="Your Watchlist is Empty"
                   subtitle="Explore the catalog and tap the heart icon to save your favorite movies and series."
+                  action={{
+                    label: 'Browse Discover',
+                    onPress: () => navigation.navigate('Discover'),
+                  }}
                   colors={theme.colors}
                 />
               )
@@ -644,6 +661,10 @@ export default function LibraryScreen() {
                   icon="checkmark-done-circle-outline"
                   title="No Downloaded Files"
                   subtitle="Finished streams and video clips will appear here ready for offline playback."
+                  action={{
+                    label: 'Find Movies & Series',
+                    onPress: () => navigation.navigate('Discover'),
+                  }}
                   colors={theme.colors}
                 />
               )

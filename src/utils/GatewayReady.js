@@ -24,7 +24,7 @@ let _pollTimer = null;
 let _gatewayHost = '127.0.0.1';
 let _gatewayPort = 3045;
 let _pollAttempts = 0;
-const MAX_POLL_ATTEMPTS = 25; // ~20 seconds of polling window, prevents indefinite background battery/heat drain
+const MAX_POLL_ATTEMPTS = 35; // ~28 seconds (> waitForGatewayReady's 25s default)
 
 /** Called from both the channel event handler and the health poller. */
 export const markGatewayReady = (host, port) => {
@@ -57,7 +57,7 @@ export const startGatewayHealthPolling = (host = '127.0.0.1', port = 3045, inter
   _pollTimer = setInterval(async () => {
     if (_ready) { clearInterval(_pollTimer); _pollTimer = null; return; }
     _pollAttempts += 1;
-    if (_pollAttempts > MAX_POLL_ATTEMPTS) {
+    if (_pollAttempts > MAX_POLL_ATTEMPTS && _waiters.length === 0) {
       clearInterval(_pollTimer);
       _pollTimer = null;
       return;

@@ -58,6 +58,16 @@ const WafWebViewDialog = () => {
     });
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (fallbackTimerRef.current) {
+        clearTimeout(fallbackTimerRef.current);
+        fallbackTimerRef.current = null;
+      }
+      useWafStore.getState().clear();
+    };
+  }, []);
+
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const webViewRef = useRef(null);

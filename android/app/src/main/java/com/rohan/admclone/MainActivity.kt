@@ -2,6 +2,12 @@ package com.rohan.admclone
 
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
@@ -17,6 +23,57 @@ class MainActivity : ReactActivity() {
     // This is required for expo-splash-screen.
     setTheme(R.style.AppTheme);
     super.onCreate(null)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val content: View? = findViewById(android.R.id.content)
+      if (content != null) {
+        val startUptimeMs = SystemClock.uptimeMillis()
+        var released = false
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+          override fun onPreDraw(): Boolean {
+            if (released) {
+              if (content.viewTreeObserver.isAlive) {
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+              }
+              return true
+            }
+            val rootGroup = content as? ViewGroup
+            val reactRoot = if (rootGroup != null && rootGroup.childCount > 0) {
+              rootGroup.getChildAt(0) as? ViewGroup
+            } else null
+            val ready = (reactRoot != null && reactRoot.childCount > 0) ||
+              (SystemClock.uptimeMillis() - startUptimeMs >= 2000L)
+            if (ready) {
+              released = true
+              if (content.viewTreeObserver.isAlive) {
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+              }
+              return true
+            }
+            return false
+          }
+        }
+        content.viewTreeObserver.addOnPreDrawListener(listener)
+        Handler(Looper.getMainLooper()).postDelayed({
+          if (!released) {
+            released = true
+            if (content.viewTreeObserver.isAlive) {
+              content.viewTreeObserver.removeOnPreDrawListener(listener)
+            }
+            content.invalidate()
+          }
+        }, 2100L)
+        try {
+          splashScreen.setOnExitAnimationListener { splashView ->
+            splashView.animate()
+              .alpha(0f)
+              .setDuration(110L)
+              .withEndAction { splashView.remove() }
+              .start()
+          }
+        } catch (_: Throwable) {}
+      }
+    }
   }
 
   /**

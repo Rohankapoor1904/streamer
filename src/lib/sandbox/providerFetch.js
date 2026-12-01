@@ -119,20 +119,40 @@ const flattenResponseHeaders = (raw) => {
   return entries;
 };
 
+const isUrlLikeString = (val) =>
+  typeof val === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(val.trim());
+
+const isUrlObject = (val) => Boolean(
+  val &&
+  typeof val === 'object' &&
+  typeof val.href === 'string' &&
+  typeof val.protocol === 'string' &&
+  typeof val.hostname === 'string'
+);
+
+const isSameOrigin = (a, b) => {
+  if (!a || !b) return false;
+  return a.protocol === b.protocol && a.host === b.host;
+};
+
 export const providerFetch = async (authorRaw, rawUrl, request, signal = null) => {
-  // Support both (rawUrl, request) and (author, rawUrl, request, signal) signatures
+  // Support both (rawUrl, request, signal) and (author, rawUrl, request, signal) signatures
   let author = 'default';
   let targetUrl = rawUrl;
   let req = request;
   let abortSignal = signal;
 
-  if (typeof authorRaw === 'string' && (typeof rawUrl === 'string' || (rawUrl && typeof rawUrl === 'object' && rawUrl.hostname))) {
+  if (
+    typeof authorRaw === 'string' &&
+    !isUrlLikeString(authorRaw) &&
+    (typeof rawUrl === 'string' || isUrlObject(rawUrl))
+  ) {
     author = providerAuthor(authorRaw);
     targetUrl = rawUrl;
     req = request;
     abortSignal = signal;
   } else {
-    // Legacy 2-argument call: (rawUrl, request)
+    // Legacy 2/3-argument call: (rawUrl, request, signal)
     author = 'default';
     targetUrl = authorRaw;
     req = rawUrl;
@@ -214,6 +234,9 @@ export const providerFetch = async (authorRaw, rawUrl, request, signal = null) =
 
         const res = await nativeHttp.fetch(hopUrl.toString(), options);
         if (abortSignal?.aborted) throw new Error('Provider request aborted');
+        if (typeof res?.bodyBase64 === 'string' && Math.floor((res.bodyBase64.length * 3) / 4) > PROVIDER_FETCH_MAX_BYTES) {
+          throw new Error('Provider response is too large');
+        }
 
         const finalUrl = res.url || hopUrl.toString();
 
@@ -271,13 +294,14 @@ export const providerFetch = async (authorRaw, rawUrl, request, signal = null) =
           deleteHeader(headers, 'content-type');
           deleteHeader(headers, 'content-length');
         }
-        if (nextUrl.host !== hopUrl.host) {
+        if (!isSameOrigin(nextUrl, hopUrl)) {
           deleteHeader(headers, 'authorization');
+          deleteHeader(headers, 'proxy-authorization');
         }
 
-        const hopCookie = nextUrl.hostname === hopUrl.hostname
+        const hopCookie = isSameOrigin(nextUrl, hopUrl)
           ? updateRedirectCookieHeader(
-              hopUrl.toString(),
+              nextUrl.toString(),
               headers.Cookie,
               (res.cookies || []).filter(p => Array.isArray(p) && p.length >= 2).map(p => p[1]),
             )

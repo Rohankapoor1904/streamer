@@ -149,10 +149,14 @@ const createInlineWorker = (): SandboxWorkerLike => {
 };
 
 /**
- * A single idle worker kept ready so the bundle parse/compile cost happens
- * before the next invoke instead of on the user's critical path.
+ * A small pool of idle workers kept ready so the bundle parse/compile cost
+ * happens before an invoke instead of on the user's critical path. A single
+ * warm worker only covered the first of the many invokes a provider search
+ * fires at once; every other one paid a cold start. Each invoke still gets a
+ * fresh, never-reused worker (no shared realm between invokes).
  */
-let warmWorker: SandboxWorkerLike | null = null;
+const WARM_POOL_SIZE = 3;
+const warmPool: SandboxWorkerLike[] = [];
 
 const spawnWorker = (): SandboxWorkerLike => {
   try {
@@ -166,21 +170,19 @@ const spawnWorker = (): SandboxWorkerLike => {
 };
 
 const prewarmWorker = (): void => {
-  if (warmWorker) {
-    return;
-  }
   try {
-    warmWorker = spawnWorker();
+    while (warmPool.length < WARM_POOL_SIZE) {
+      warmPool.push(spawnWorker());
+    }
   } catch {
-    warmWorker = null;
+    // keep whatever we managed to warm
   }
 };
 
 const takeWorker = (): SandboxWorkerLike => {
-  const worker = warmWorker ?? spawnWorker();
-  warmWorker = null;
-  // Kick off the next warm worker so it is ready for the following invoke.
-  prewarmWorker();
+  const worker = warmPool.shift() ?? spawnWorker();
+  // Refill the pool off the critical path.
+  setTimeout(prewarmWorker, 0);
   return worker;
 };
 

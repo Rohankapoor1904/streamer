@@ -187,7 +187,7 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
                     val statusText = response.message
 
                     val isRedirect = status in 300..399
-                    val maxBytes = 32 * 1024 * 1024 // 32MB
+                    val maxBytes = 10 * 1024 * 1024 // 10MB
 
                     val bodyBase64: String = if (followRedirects || !isRedirect) {
                         val responseBody = response.body

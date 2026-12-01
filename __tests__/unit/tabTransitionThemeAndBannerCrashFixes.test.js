@@ -7,28 +7,28 @@ describe('Tab Transition, Obsidian Theme & Banner Tap Crash Fixes', () => {
   describe('Obsidian Cinema Theme Refactoring', () => {
     it('provides deep neutral obsidian dark background without purple tint', () => {
       expect(darkTheme.colors.background).toBe('#07090E');
-      expect(darkTheme.colors.backgroundAlt).toBe('#0B0F17');
-      expect(darkTheme.colors.surface).toBe('#0F1420');
-      expect(darkTheme.colors.surfaceElevated).toBe('#161D2D');
+      expect(darkTheme.colors.backgroundAlt).toBe('#0B0E15');
+      expect(darkTheme.colors.surface).toBe('#0F131C');
+      expect(darkTheme.colors.surfaceElevated).toBe('#161B27');
     });
 
     it('provides clean high-contrast slate typography without lavender cast', () => {
-      expect(darkTheme.colors.text).toBe('#F8FAFC');
-      expect(darkTheme.colors.textSecondary).toBe('#94A3B8');
-      expect(darkTheme.colors.textTertiary).toBe('#64748B');
+      expect(darkTheme.colors.text).toBe('#EEF1F6');
+      expect(darkTheme.colors.textSecondary).toBe('#A3ACBD');
+      expect(darkTheme.colors.textTertiary).toBe('#6B7588');
     });
 
     it('supports pureBlack OLED mode with pure #000000 background', () => {
       const oledTheme = getTheme({ mode: 'pureBlack', accent: 'amber' });
       expect(oledTheme.colors.background).toBe('#000000');
-      expect(oledTheme.colors.surface).toBe('#0A0A0A');
-      expect(oledTheme.colors.surfaceElevated).toBe('#121212');
+      expect(oledTheme.colors.surface).toBe('#0C0C0E');
+      expect(oledTheme.colors.surfaceElevated).toBe('#141417');
     });
 
     it('supports light theme with crisp contrast', () => {
-      expect(lightTheme.colors.background).toBe('#F8FAFC');
-      expect(lightTheme.colors.text).toBe('#0F172A');
-      expect(lightTheme.colors.textSecondary).toBe('#475569');
+      expect(lightTheme.colors.background).toBe('#F5F7FB');
+      expect(lightTheme.colors.text).toBe('#111827');
+      expect(lightTheme.colors.textSecondary).toBe('#4B5565');
     });
 
     it('includes all studio-grade accent palettes', () => {

@@ -132,9 +132,21 @@ const BottomMenuRow = React.memo(({
     const isMoreActive = Boolean(sleepTimerMinutes);
     const displayAudioLabel = audioLabel ? audioLabel.replace(/^Audio:\s*/i, '').trim() || 'Audio' : 'Audio';
 
+    // SPACING: buttons are spread evenly across a row whose max width scales with
+    // how many buttons are visible (~118px per slot). This fills the screen like
+    // 'space-between' did, without the huge gaps on wide landscape screens, and
+    // without bunching everything in the middle.
+    const visibleButtonCount = 4
+        + (showSpeed ? 1 : 0)
+        + (showPip ? 1 : 0)
+        + (showFit ? 1 : 0)
+        + (showSnapshot ? 1 : 0)
+        + (showFiles ? 1 : 0);
+    const rowMaxWidth = Math.max(360, visibleButtonCount * 118);
+
     return (
         <View style={styles.bottomMenuScroll}>
-            <View style={styles.bottomMenuRow}>
+            <View style={[styles.bottomMenuRow, { maxWidth: rowMaxWidth }]}>
                 {/* 1. Audio Track */}
                 <TouchableOpacity
                     style={styles.menuButton}

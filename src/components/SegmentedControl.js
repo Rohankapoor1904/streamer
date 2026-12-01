@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
 
 /**
@@ -69,15 +70,25 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
               left: segmentBox.x,
               width: segmentBox.width,
               backgroundColor: thumbBg,
+              overflow: 'hidden',
               transform: [{ translateX }, { scaleX: thumbScale }],
             },
           ]}
           pointerEvents="none"
-        />
+        >
+          {Array.isArray(colors.primaryGradient) && colors.primaryGradient.length >= 2 && (
+            <LinearGradient
+              colors={colors.primaryGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+          )}
+        </Animated.View>
       )}
       {segments.map((seg, index) => {
         const isActive = seg.key === active;
-        const labelColor = isActive ? '#FFFFFF' : (colors.labelMuted || 'rgba(255,255,255,0.65)');
+        const labelColor = isActive ? (colors.onPrimary || '#FFFFFF') : (colors.labelMuted || 'rgba(255,255,255,0.65)');
         return (
           <TouchableOpacity
             key={seg.key}
@@ -90,14 +101,14 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
             } : undefined}
           >
             {seg.icon ? (
-              <Ionicons name={seg.icon} size={17} color={isActive ? '#FFFFFF' : labelColor} />
+              <Ionicons name={seg.icon} size={17} color={isActive ? (colors.onPrimary || '#FFFFFF') : labelColor} />
             ) : null}
             <Text style={[styles.label, { color: labelColor }]} numberOfLines={1}>
               {seg.label}
             </Text>
             {typeof seg.count === 'number' && seg.count > 0 && (
               <View style={[styles.countBadge, { backgroundColor: isActive ? 'rgba(255,255,255,0.22)' : (colors.primaryLight || 'rgba(255,255,255,0.08)') }]}>
-                <Text style={[styles.countText, { color: isActive ? '#FFFFFF' : (colors.primary || '#3B82F6') }]}>{seg.count}</Text>
+                <Text style={[styles.countText, { color: isActive ? (colors.onPrimary || '#FFFFFF') : (colors.primary || '#3B82F6') }]}>{seg.count}</Text>
               </View>
             )}
           </TouchableOpacity>

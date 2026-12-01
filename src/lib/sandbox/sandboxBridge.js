@@ -2,7 +2,6 @@ import {
   MAX_MODULE_SIZE,
   SANDBOX_INVOKE_TIMEOUT_MS,
 } from './protocol';
-import { utf8ToBase64 } from './base64';
 import { handleProviderRpc } from './providerRpc';
 
 const randomToken = () => {
@@ -28,6 +27,12 @@ class SandboxBridge {
     // WebView), and at most once per cooldown window.
     this.timeoutStrikes = 0;
     this.lastReloadAt = 0;
+    this.demandHandler = null;
+  }
+
+  /** Registers a callback to lazily mount ProviderSandboxHost on demand if post() runs early. */
+  setDemandHandler(handler) {
+    this.demandHandler = typeof handler === 'function' ? handler : null;
   }
 
   /** Called by the host component once the WebView is mounted. */
@@ -55,13 +60,24 @@ class SandboxBridge {
 
   post(message) {
     if (!this.injector || !this.ready) {
+      if (!this.injector) {
+        this.demandHandler?.();
+      }
       this.queue.push(message);
       return;
     }
-    // base64 so no quote or U+2028/U+2029 in provider data can break out of
-    // the injected script.
-    const encoded = utf8ToBase64(JSON.stringify(message));
-    this.injector(`window.__sandboxReceive("${encoded}");true;`);
+    // SPEED FIX: inject the frame as a JSON *string literal* (JSON.stringify of
+    // the JSON text) instead of base64. The sandbox document already accepts
+    // raw JSON frames. Frames carry whole provider modules and full provider
+    // HTML pages; UTF-8 + base64 encoding them in JS on the host (Hermes has no
+    // JIT) and base64-decoding them again in the WebView dominated provider
+    // search/stream time. Safety is unchanged: JSON.stringify escapes quotes,
+    // backslashes and control characters, and U+2028/U+2029 are escaped here,
+    // so no provider data can break out of the injected string.
+    const literal = JSON.stringify(JSON.stringify(message))
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+    this.injector(`window.__sandboxReceive(${literal});true;`);
   }
 
   flush() {
@@ -87,7 +103,7 @@ class SandboxBridge {
       for (const token of Array.from(this.pending.keys())) {
         this.settle(token, new Error('Provider sandbox failed to start'));
       }
-    }, 25_000);
+    }, 10_000);
   }
 
   settle(token, error, result) {
@@ -197,6 +213,7 @@ class SandboxBridge {
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        this.post({ type: 'cancel', token });
         this.settle(token, new Error(`Provider ${providerValue} timed out`));
         this.timeoutStrikes += 1;
         const now = Date.now();
@@ -205,7 +222,7 @@ class SandboxBridge {
           this.lastReloadAt = now;
           this.reloadRequester?.();
         }
-      }, SANDBOX_INVOKE_TIMEOUT_MS + 5_000);
+      }, SANDBOX_INVOKE_TIMEOUT_MS + 2_000);
 
       const onAbort = () => {
         this.post({ type: 'cancel', token });

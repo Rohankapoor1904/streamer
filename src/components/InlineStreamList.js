@@ -688,18 +688,47 @@ const InlineStreamList = ({
         </View>
       )}
 
-      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 10 }}>
-        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>Sources</Text>
-        {loadingStreams && (
-          <ActivityIndicator size="small" color={theme.colors.primary} />
-        )}
-        {statusEntries.length > 0 && (
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600', marginLeft: 'auto' }}>
-            {statusCounts.available} found
-            {statusCounts.searching > 0 ? ` • ${statusCounts.searching} checking` : ''}
-            {statusCounts.unavailable > 0 ? ` • ${statusCounts.unavailable} no match` : ''}
-            {statusCounts.error > 0 ? ` • ${statusCounts.error} failed` : ''}
-          </Text>
+      <View style={{ marginBottom: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>Sources</Text>
+          {loadingStreams && (
+            <ActivityIndicator size="small" color={theme.colors.primary} />
+          )}
+          {statusEntries.length > 0 && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto', flexWrap: 'wrap' }}>
+              {statusCounts.available > 0 && (
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: 'rgba(16, 185, 129, 0.14)', borderWidth: 1, borderColor: 'rgba(16, 185, 129, 0.3)' }}>
+                  <Text style={{ color: '#10B981', fontSize: 10.5, fontWeight: '700' }}>
+                    {statusCounts.available} found
+                  </Text>
+                </View>
+              )}
+              {statusCounts.searching > 0 && (
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: theme.colors.primaryLight, borderWidth: 1, borderColor: theme.colors.glassBorderGlow || theme.colors.primary }}>
+                  <Text style={{ color: theme.colors.primary, fontSize: 10.5, fontWeight: '700' }}>
+                    {statusCounts.searching} checking
+                  </Text>
+                </View>
+              )}
+              {statusCounts.searching === 0 && statusCounts.unavailable > 0 && (
+                <Text style={{ color: theme.colors.textTertiary || theme.colors.textSecondary, fontSize: 11, fontWeight: '600' }}>
+                  {statusCounts.unavailable} no match
+                </Text>
+              )}
+            </View>
+          )}
+        </View>
+        {statusEntries.length > 0 && statusCounts.searching > 0 && (
+          <View style={{ height: 3, borderRadius: 999, backgroundColor: theme.colors.chipNeutral || 'rgba(255,255,255,0.08)', overflow: 'hidden', marginTop: 8 }}>
+            <View
+              style={{
+                height: '100%',
+                borderRadius: 999,
+                backgroundColor: theme.colors.primary,
+                width: `${Math.max(8, Math.round(((statusEntries.length - statusCounts.searching) / statusEntries.length) * 100))}%`,
+              }}
+            />
+          </View>
         )}
       </View>
 

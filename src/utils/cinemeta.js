@@ -99,6 +99,61 @@ export const getCached = (key) => {
   return entry;
 };
 
+/**
+ * Synchronous read from in-memory cache for zero-delay initial state seeding.
+ */
+export const getCachedListSync = (key) => {
+  const entry = cache.get(key);
+  if (!entry || !Array.isArray(entry.data)) return null;
+  return entry.data;
+};
+
+/**
+ * Pre-warms Discover home feeds from AsyncStorage in a single multiGet roundtrip
+ * concurrently during native/font/context boot so Discover paints immediately.
+ */
+let _prefetchPromise = null;
+let _cachedOnboardingCompleted = null;
+export const getCachedOnboardingSync = () => _cachedOnboardingCompleted;
+
+export const prefetchStartupCatalog = (type = 'movie') => {
+  if (getCachedListSync(`trending:${type}:0`) && _cachedOnboardingCompleted !== null) {
+    return Promise.resolve();
+  }
+  if (_prefetchPromise) return _prefetchPromise;
+  const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const feedKeys = [
+    `trending:${type}:0`,
+    `now_playing:${type}`,
+    `popular:${type}:0`,
+    `coming_soon:${type}:${tomorrowIso}`,
+  ];
+  const storageKeys = ['@adm_onboarding_completed', ...feedKeys.map((k) => `@cinemeta_${k}`)];
+  _prefetchPromise = AsyncStorage.multiGet(storageKeys)
+    .then((pairs) => {
+      if (!Array.isArray(pairs)) return;
+      pairs.forEach(([storageKey, raw]) => {
+        if (storageKey === '@adm_onboarding_completed') {
+          _cachedOnboardingCompleted = raw === 'true';
+          return;
+        }
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.data) {
+            const k = storageKey.replace(/^@cinemeta_/, '');
+            setCache(k, parsed.data);
+          }
+        } catch (_) {}
+      });
+    })
+    .catch(() => {})
+    .finally(() => {
+      _prefetchPromise = null;
+    });
+  return _prefetchPromise;
+};
+
 export const setCache = (key, data) => {
   if (cache.has(key)) {
     cache.delete(key);
@@ -250,6 +305,29 @@ export const fetchNewReleases = async (type = 'movie', skip = 0, forceRefresh = 
   return result || [];
 };
 
+const mapTmdbCarouselItem = (item, type = 'movie', extra = {}) => {
+  const dateStr = item.release_date || item.first_air_date || '';
+  const year = dateStr.slice(0, 4);
+  const hasValidRating = Number(item.vote_average) > 0 && (item.vote_count === undefined || Number(item.vote_count) > 0);
+  return sanitizeMetaImages({
+    id: `tmdb:${item.id}`,
+    tmdbId: item.id,
+    name: item.title || item.name || 'Title',
+    title: item.title || item.name || 'Title',
+    poster: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '',
+    background: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : '',
+    description: item.overview || '',
+    release_date: dateStr,
+    first_air_date: item.first_air_date || '',
+    status: item.status || '',
+    year,
+    releaseInfo: year,
+    imdbRating: hasValidRating ? Number(item.vote_average).toFixed(1) : undefined,
+    type: type === 'series' ? 'series' : 'movie',
+    ...extra,
+  });
+};
+
 export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
   const key = `now_playing:${type}`;
   const result = await swrFetch(key, async () => {
@@ -261,27 +339,55 @@ export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
       );
       const tmdbData = await tmdbRes.json();
       if (Array.isArray(tmdbData?.results) && tmdbData.results.length > 0) {
-        return tmdbData.results.slice(0, 20).map(item => ({
-          id: `tmdb:${item.id}`,
-          tmdbId: item.id,
-          name: item.title || item.name || 'Title',
-          title: item.title || item.name || 'Title',
-          poster: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : '',
-          background: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : '',
-          description: item.overview || '',
-          release_date: item.release_date || item.first_air_date || '',
-          first_air_date: item.first_air_date || '',
-          status: item.status || '',
-          year: (item.release_date || item.first_air_date || '').slice(0, 4),
-          releaseInfo: (item.release_date || item.first_air_date || '').slice(0, 4),
-          imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
-          type: type === 'series' ? 'series' : 'movie',
-        }));
+        return tmdbData.results.slice(0, 20).map(item => mapTmdbCarouselItem(item, type));
       }
     } catch (err) {
       console.warn('[cinemeta] TMDB now playing failed, fallback to new releases:', err?.message);
     }
     return fetchNewReleases(type, 0, forceRefresh);
+  }, forceRefresh);
+  return result || [];
+};
+
+export const fetchComingSoon = async (type = 'movie', forceRefresh = false) => {
+  const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const key = `coming_soon:${type}:${tomorrowIso}`;
+  const result = await swrFetch(key, async () => {
+    try {
+      const isSeries = type === 'series';
+      const dateParam = isSeries ? `first_air_date.gte=${tomorrowIso}` : `primary_release_date.gte=${tomorrowIso}`;
+      const discoverEndpoint = isSeries ? 'discover/tv' : 'discover/movie';
+      const discoverRes = await fetchWithTimeout(
+        `https://api.tmdb.org/3/${discoverEndpoint}?api_key=${TMDB_API_KEY}&${dateParam}&sort_by=popularity.desc&include_adult=false&page=1`,
+        7000
+      );
+      if (discoverRes.ok) {
+        const discoverData = await discoverRes.json();
+        const items = (Array.isArray(discoverData?.results) ? discoverData.results : [])
+          .filter(item => item && item.poster_path)
+          .slice(0, 20)
+          .map(item => mapTmdbCarouselItem(item, type, { isUpcoming: true, isComingSoon: true }));
+        if (items.length > 0) return items;
+      }
+
+      if (!isSeries) {
+        const upcomingRes = await fetchWithTimeout(
+          `https://api.tmdb.org/3/movie/upcoming?api_key=${TMDB_API_KEY}&page=1`,
+          7000
+        );
+        if (upcomingRes.ok) {
+          const upcomingData = await upcomingRes.json();
+          const filtered = (Array.isArray(upcomingData?.results) ? upcomingData.results : [])
+            .filter(item => item && item.poster_path && (!item.release_date || item.release_date >= tomorrowIso))
+            .slice(0, 20)
+            .map(item => mapTmdbCarouselItem(item, 'movie', { isUpcoming: true, isComingSoon: true }));
+          if (filtered.length > 0) return filtered;
+        }
+      }
+    } catch (err) {
+      console.warn('[cinemeta] TMDB coming soon failed:', err?.message);
+    }
+    return [];
   }, forceRefresh);
   return result || [];
 };

@@ -68,6 +68,8 @@ const StatusChip = ({
 
   const palette = getPalette();
   const isSmall = size === 'small';
+  // Ink on the filled accent chip follows the theme (dark ink on light tones).
+  const gradientInk = type === 'primary' ? (theme.colors.onPrimary || '#FFFFFF') : '#FFFFFF';
 
   if (gradient) {
     return (
@@ -85,10 +87,10 @@ const StatusChip = ({
           <Ionicons
             name={icon}
             size={isSmall ? 10 : 12}
-            color="#FFFFFF"
+            color={gradientInk}
           />
         )}
-        <Text style={[styles.text, { color: '#FFFFFF' }, isSmall && styles.textSmall]}>
+        <Text style={[styles.text, { color: gradientInk }, isSmall && styles.textSmall]}>
           {status}
         </Text>
       </LinearGradient>

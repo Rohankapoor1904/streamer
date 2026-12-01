@@ -486,6 +486,16 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
         targetPostLink: item.targetPostLink || null,
         targetPostTitle: item.targetPostTitle || null,
         headers: item.headers || null,
+        // Remembered resolution + server so the player (and any stream refresh /
+        // next episode) continues on the same choice instead of the first stream.
+        quality: item.quality || undefined,
+        server: item.server || undefined,
+        selectedStream: (item.quality || item.server) ? {
+          quality: item.quality || undefined,
+          server: item.server || undefined,
+          addonName: item.targetProviderName || item.targetAddonName || undefined,
+          addonId: item.targetAddonId || (item.targetProvider ? `provider.${item.targetProvider}` : undefined),
+        } : undefined,
       });
       return;
     }
@@ -515,6 +525,14 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
       targetPostLink: item.targetPostLink || null,
       targetPostTitle: item.targetPostTitle || null,
       headers: item.headers || null,
+      quality: item.quality || undefined,
+      server: item.server || undefined,
+      selectedStream: (item.quality || item.server) ? {
+        quality: item.quality || undefined,
+        server: item.server || undefined,
+        addonName: item.targetProviderName || item.targetAddonName || undefined,
+        addonId: item.targetAddonId || (item.targetProvider ? `provider.${item.targetProvider}` : undefined),
+      } : undefined,
     });
     return;
   } catch (err) {

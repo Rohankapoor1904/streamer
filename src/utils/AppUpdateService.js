@@ -203,17 +203,19 @@ export const checkForAppUpdates = async ({ force = false } = {}) => {
 
         if (data.files && typeof data.files === 'object') {
             // Never hand a 32-bit device the arm64 APK: only fall back to universal.
-            resolvedAbi = data.files[abi] ? abi : (data.files.universal ? 'universal' : abi);
-            const abiFile = data.files[resolvedAbi];
-            if (abiFile) {
-                // Prioritize primary direct server URL, fallback to abi-specific fallback_url
-                downloadUrl = withAbiParam(data.download_url || data.direct_download_url, resolvedAbi)
-                    || abiFile.fallback_url || downloadUrl;
-                fallbackUrl = abiFile.fallback_url && abiFile.fallback_url !== downloadUrl ? abiFile.fallback_url : '';
-                fileSize = abiFile.size || fileSize;
-                md5 = normalizeHex(abiFile.md5) || md5;
-                sha256 = normalizeHex(abiFile.sha256) || sha256;
+            resolvedAbi = data.files[abi] ? abi : (data.files.universal ? 'universal' : null);
+            const abiFile = resolvedAbi ? data.files[resolvedAbi] : null;
+            if (!abiFile) {
+                console.warn(`[AppUpdateService] No compatible APK for device ABI "${abi}"`);
+                return null;
             }
+            // Prioritize primary direct server URL, fallback to abi-specific fallback_url
+            downloadUrl = withAbiParam(data.download_url || data.direct_download_url, resolvedAbi)
+                || abiFile.fallback_url || '';
+            fallbackUrl = abiFile.fallback_url && abiFile.fallback_url !== downloadUrl ? abiFile.fallback_url : '';
+            fileSize = abiFile.size || fileSize;
+            md5 = normalizeHex(abiFile.md5) || md5;
+            sha256 = normalizeHex(abiFile.sha256) || sha256;
         }
 
         if (!isSafeUpdateUrl(downloadUrl)) {

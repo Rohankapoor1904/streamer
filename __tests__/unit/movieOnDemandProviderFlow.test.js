@@ -42,4 +42,21 @@ describe('Movie On-Demand Provider Stream Flow Verification', () => {
     const cleaned = streamListSrc.replace(/\/\/[^\n]*/g, '');
     expect(cleaned).toMatch(/extensionManager\.getProviderPosts\(\s*effectiveMeta,\s*streamType,\s*abortControllerRef\.current\?\.signal,\s*addSource,\s*handleProviderStatus,\s*null,\s*0\s*\)/);
   });
+
+  test('StreamListScreen general search does not eagerly auto-fetch addon streams and aborts provider discovery on tap', () => {
+    const loadStart = streamListSrc.indexOf('// General Search view:');
+    const loadEnd = streamListSrc.indexOf('const handleSearchAllProviders', loadStart);
+    expect(loadStart).toBeGreaterThan(-1);
+    expect(loadEnd).toBeGreaterThan(loadStart);
+    const generalBranch = streamListSrc.substring(loadStart, loadEnd);
+    expect(generalBranch).not.toContain('fetchStreamsFromAddon');
+
+    const tapStart = streamListSrc.indexOf('const handleSourceTap = useCallback(');
+    const tapEnd = streamListSrc.indexOf('const handlePlay = useCallback(', tapStart);
+    expect(tapStart).toBeGreaterThan(-1);
+    expect(tapEnd).toBeGreaterThan(tapStart);
+    const tapSnippet = streamListSrc.substring(tapStart, tapEnd);
+    expect(tapSnippet).toContain('abortControllerRef.current.abort()');
+    expect(tapSnippet).toContain('setLoadingStreams(false)');
+  });
 });

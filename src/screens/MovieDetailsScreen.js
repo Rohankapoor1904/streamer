@@ -3,10 +3,13 @@ import { useFocusEffect } from '@react-navigation/native';
 import {
   Alert,
   DeviceEventEmitter,
+  LayoutAnimation,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
+  UIManager,
   View,
   Linking,
 } from 'react-native';
@@ -33,6 +36,10 @@ import { WATCHED_CHANGED_EVENT } from '../utils/continueWatching';
 
 const HERO_HEIGHT = 380;
 const EPISODE_PAGE_SIZE = 12;
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 const formatRuntime = (runtime) => {
   if (!runtime) return '';
@@ -240,7 +247,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
     }
     try {
       const fullMeta = await fetchMetaDetail(fetchType, item.id);
-      if (fullMeta) setMeta(fullMeta);
+      if (fullMeta) {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setMeta(fullMeta);
+      }
     } catch (err) {
       console.error('Failed to load full meta:', err);
     }
@@ -712,7 +722,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               />
               <TouchableOpacity
                 style={[styles.bannerCloseBtn, { backgroundColor: 'rgba(10, 13, 20, 0.75)', borderColor: theme.colors.glassBorder }]}
-                onPress={() => setPlayTrailerOnBanner(false)}
+                onPress={() => {
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  setPlayTrailerOnBanner(false);
+                }}
               >
                 <Ionicons name="close" size={18} color="#fff" />
               </TouchableOpacity>
@@ -762,7 +775,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 <View style={styles.bannerPlayContainer} pointerEvents="box-none">
                   <TouchableOpacity
                     activeOpacity={0.82}
-                    onPress={() => setPlayTrailerOnBanner(true)}
+                    onPress={() => {
+                      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                      setPlayTrailerOnBanner(true);
+                    }}
                   >
                     <LinearGradient
                       colors={['rgba(255,255,255,0.25)', 'rgba(0,0,0,0.6)']}
@@ -861,7 +877,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                     else if (/\b(720p|hd)\b/i.test(qStr)) detectedQuality = '720p HD';
                     else detectedQuality = qStr.toUpperCase();
                   }
-                  const badgeText = detectedQuality || (Array.isArray(meta.genres) && meta.genres[0]) || (Array.isArray(meta.genre) && meta.genre[0]) || meta.rated || null;
+                  const badgeText = detectedQuality || meta.rated || null;
                   if (!badgeText) return null;
                   return (
                     <View style={[styles.metaBadge, { backgroundColor: 'rgba(255,255,255,0.06)', borderColor: 'rgba(255,255,255,0.1)' }]}>
@@ -973,7 +989,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 </Text>
                 {meta.description && meta.description.length > 180 && (
                   <TouchableOpacity
-                    onPress={() => setIsPlotExpanded(!isPlotExpanded)}
+                    onPress={() => {
+                      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                      setIsPlotExpanded(!isPlotExpanded);
+                    }}
                     style={styles.readMoreBtn}
                   >
                     <Text style={[styles.readMoreText, { color: theme.colors.primary }]}>
@@ -1002,39 +1021,6 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   ))}
                 </View>
               )}
-
-              {/* Cast Chips */}
-              {(() => {
-                const castItems = Array.isArray(meta?.cast)
-                  ? meta.cast
-                  : (typeof meta?.cast === 'string' && meta.cast.trim() ? meta.cast.split(',').map(s => s.trim()) : []);
-                if (!castItems.length) return null;
-                return (
-                  <View style={styles.crewSection}>
-                    <Text style={[styles.crewTitle, { color: theme.colors.textSecondary }]}>Cast</Text>
-                    <View style={styles.crewRow}>
-                      {castItems.slice(0, 5).map((person, i) => {
-                        const name = typeof person === 'string' ? person : (person?.name || '');
-                        if (!name) return null;
-                        return (
-                          <View
-                            key={i}
-                            style={[
-                              styles.crewPill,
-                              {
-                                backgroundColor: theme.colors.cardBackgroundAlt || theme.colors.surfaceElevated,
-                                borderColor: theme.colors.borderLight || theme.colors.border,
-                              }
-                            ]}
-                          >
-                            <Text style={[styles.crewPillText, { color: theme.colors.text }]}>{name}</Text>
-                          </View>
-                        );
-                      })}
-                    </View>
-                  </View>
-                );
-              })()}
 
               {/* Director / Writer */}
               {(() => {
@@ -1115,6 +1101,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                                 ]}
                                 activeOpacity={0.8}
                                 onPress={() => {
+                                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                                   setSelectedSeason(s);
                                   setSelectedEpisode(null);
                                 }}
@@ -1253,7 +1240,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                             },
                           ]}
                           activeOpacity={0.8}
-                          onPress={() => setVisibleEpisodeCount((count) => count + EPISODE_PAGE_SIZE)}
+                          onPress={() => {
+                            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                            setVisibleEpisodeCount((count) => count + EPISODE_PAGE_SIZE);
+                          }}
                         >
                           <Ionicons name="chevron-down-circle-outline" size={16} color={theme.colors.primary} />
                           <Text style={[styles.loadMoreEpisodesText, { color: theme.colors.primary }]}>
@@ -1310,7 +1300,7 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     paddingTop: 14,
-    paddingBottom: 110,
+    paddingBottom: 48,
   },
   logoContainer: {
     marginBottom: 14,

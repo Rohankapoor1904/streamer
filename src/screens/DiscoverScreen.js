@@ -30,7 +30,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Network from 'expo-network';
-import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, searchMetas, getOptimizedImageUrl } from '../utils/cinemeta';
+import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, fetchComingSoon, searchMetas, getOptimizedImageUrl, getCachedListSync } from '../utils/cinemeta';
 import { useTheme } from '../context/ThemeContext';
 import { useDownloadApp } from '../context/DownloadContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
@@ -43,9 +43,10 @@ import EmptyState from '../components/EmptyState';
 import { FlashList } from '@shopify/flash-list';
 import { useProfiles, isKidsSafeItem } from '../utils/profiles';
 
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const HERO_HEIGHT = 320;
 const ITEMS_PER_PAGE = 50; // Stremio returns 50 items per page
+const EMPTY_INITIAL_GRID = [];
 
 const ALL_GENRES = [
     'All',
@@ -96,7 +97,7 @@ const HorizontalPoster = memo(({ item, theme }) => {
             style={[styles.horizontalPoster, { backgroundColor: theme?.colors?.skeletonBase || '#111622' }]}
             contentFit="cover"
             cachePolicy="memory-disk"
-            transition={200}
+            transition={60}
             onError={() => setImgError(true)}
         />
     );
@@ -186,7 +187,7 @@ const GridItem = memo(({ item, theme }) => {
     );
 });
 
-const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab }) => {
+const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab, isSearch = false }) => {
     const pulseAnim = useRef(new Animated.Value(0.35)).current;
     useEffect(() => {
         const loop = Animated.loop(
@@ -198,6 +199,23 @@ const DiscoverSkeleton = memo(({ theme, activeGenre, activeTab }) => {
         loop.start();
         return () => loop.stop();
     }, [pulseAnim]);
+
+    if (isSearch) {
+        return (
+            <View style={{ paddingHorizontal: 16, marginTop: 24 }}>
+                {[0, 3].map((offset) => (
+                    <View key={offset} style={{ flexDirection: 'row', gap: 14, marginBottom: offset === 0 ? 24 : 0 }}>
+                        {[1, 2, 3].map((k) => (
+                            <View key={offset + k} style={{ width: 130 }}>
+                                <Animated.View style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase, borderRadius: 12, opacity: pulseAnim }]} />
+                                <Animated.View style={{ width: k === 2 ? 75 : 90, height: 12, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginTop: 8, opacity: pulseAnim }} />
+                            </View>
+                        ))}
+                    </View>
+                ))}
+            </View>
+        );
+    }
 
     const showHeroSkeleton = !activeGenre || activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular';
     const skeletonCards = [1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -524,22 +542,30 @@ const DiscoverScreen = ({ navigation }) => {
     const [isFilterModalVisible, setIsFilterModalVisible] = useState(false);
     const [selectedCwItem, setSelectedCwItem] = useState(null);
 
-    // Dynamic feed states
-    const [nowPlayingList, setNowPlayingList] = useState([]);
-    const [trendingCarouselList, setTrendingCarouselList] = useState([]);
+    // Seed feeds synchronously from pre-warmed in-memory cache so initial frame renders
+    // full Hero artwork + carousels immediately without blank/skeleton wait.
+    const [nowPlayingList, setNowPlayingList] = useState(() => (getCachedListSync('now_playing:movie') || []).slice(0, 15));
+    const [trendingCarouselList, setTrendingCarouselList] = useState(() => (getCachedListSync('trending:movie:0') || []).slice(0, 15));
+    const [comingSoonList, setComingSoonList] = useState(() => {
+        const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+        return (getCachedListSync(`coming_soon:movie:${tomorrowIso}`) || []).slice(0, 15);
+    });
     const [activeCategory, setActiveCategory] = useState('trending'); // 'trending' | 'new' | 'popular'
     const activeCategoryRef = useRef('trending');
 
     const safeFetchTrending = typeof fetchTrending === 'function' ? fetchTrending : fetchPopular;
     const safeFetchNewReleases = typeof fetchNewReleases === 'function' ? fetchNewReleases : fetchPopular;
     const safeFetchNowPlaying = typeof fetchNowPlaying === 'function' ? fetchNowPlaying : fetchPopular;
+    const safeFetchComingSoon = typeof fetchComingSoon === 'function' ? fetchComingSoon : (async () => []);
 
     // Pagination state
-    const [catalogData, setCatalogData] = useState([]);
+    const [catalogData, setCatalogData] = useState(() => getCachedListSync('trending:movie:0') || getCachedListSync('popular:movie:0') || []);
     const [, setSkip] = useState(0);
-    const [isFetching, setIsFetching] = useState(false);
+    const [isFetching, setIsFetching] = useState(() => !(getCachedListSync('trending:movie:0') || getCachedListSync('popular:movie:0'))?.length);
     const [, setHasMore] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
+    const [belowFoldReady, setBelowFoldReady] = useState(false);
+    const belowFoldTimerRef = useRef(null);
 
     const [isCellular, setIsCellular] = useState(false);
     const [continueList, setContinueList] = useState([]);
@@ -596,8 +622,8 @@ const DiscoverScreen = ({ navigation }) => {
     // In-memory tab feeds cache (movies vs series) for instantaneous, buttery smooth tab switching
     // matching the Download screen's instant SegmentedControl feel without layout destruction.
     const tabCacheRef = useRef({
-        movie: { catalog: [], nowPlaying: [], trending: [], skip: 0, hasMore: true },
-        series: { catalog: [], nowPlaying: [], trending: [], skip: 0, hasMore: true },
+        movie: { catalog: [], nowPlaying: [], trending: [], comingSoon: [], skip: 0, hasMore: true },
+        series: { catalog: [], nowPlaying: [], trending: [], comingSoon: [], skip: 0, hasMore: true },
     });
     
     // Dynamic genre list based on active tab
@@ -615,6 +641,7 @@ const DiscoverScreen = ({ navigation }) => {
             tabCacheRef.current[prevTab].catalog = catalogData;
             tabCacheRef.current[prevTab].nowPlaying = nowPlayingList;
             tabCacheRef.current[prevTab].trending = trendingCarouselList;
+            tabCacheRef.current[prevTab].comingSoon = comingSoonList;
             tabCacheRef.current[prevTab].skip = skipRef.current;
             tabCacheRef.current[prevTab].hasMore = hasMoreRef.current;
         }
@@ -630,12 +657,23 @@ const DiscoverScreen = ({ navigation }) => {
             setCatalogData(cached.catalog);
             setNowPlayingList(cached.nowPlaying || []);
             setTrendingCarouselList(cached.trending || []);
+            setComingSoonList(cached.comingSoon || []);
             skipRef.current = cached.skip || 0;
             setSkip(cached.skip || 0);
             hasMoreRef.current = cached.hasMore !== undefined ? cached.hasMore : true;
             setHasMore(cached.hasMore !== undefined ? cached.hasMore : true);
+            if (!cached.comingSoon || cached.comingSoon.length === 0) {
+                safeFetchComingSoon(tabKey, false)
+                    .then((items) => {
+                        const valid = Array.isArray(items) ? items.slice(0, 15) : [];
+                        if (tabCacheRef.current[tabKey]) tabCacheRef.current[tabKey].comingSoon = valid;
+                        if (activeTabRef.current === tabKey) setComingSoonList(valid);
+                    })
+                    .catch(() => {});
+            }
         } else {
             setCatalogData([]);
+            setComingSoonList([]);
             skipRef.current = 0;
             setSkip(0);
             hasMoreRef.current = true;
@@ -644,7 +682,7 @@ const DiscoverScreen = ({ navigation }) => {
             loadCarousels(tabKey, false);
             loadCatalogPage(0, true, tabKey, 'All', activeCategoryRef.current, false);
         }
-    }, [activeTab, catalogData, nowPlayingList, trendingCarouselList, loadCarousels, loadCatalogPage]);
+    }, [activeTab, catalogData, nowPlayingList, trendingCarouselList, comingSoonList, loadCarousels, loadCatalogPage, safeFetchComingSoon]);
 
     // Prefetch alternative tab in background so tab switching is 100% instant like Downloads page
     const prefetchAlternativeTab = useCallback(async (tabToPrefetch) => {
@@ -652,28 +690,31 @@ const DiscoverScreen = ({ navigation }) => {
         const existing = tabCacheRef.current[tabToPrefetch];
         if (existing && existing.catalog && existing.catalog.length > 0) return;
         try {
-            const [nowPlaying, trending, popular] = await Promise.all([
+            const [nowPlaying, trending, comingSoon, popular] = await Promise.all([
                 safeFetchNowPlaying(tabToPrefetch, false).catch(() => []),
                 safeFetchTrending(tabToPrefetch, 0, false).catch(() => []),
+                safeFetchComingSoon(tabToPrefetch, false).catch(() => []),
                 fetchPopular(tabToPrefetch, 0, false).catch(() => []),
             ]);
             const validNowPlaying = Array.isArray(nowPlaying) ? nowPlaying.slice(0, 15) : [];
             const validTrending = Array.isArray(trending) ? trending.slice(0, 15) : [];
+            const validComingSoon = Array.isArray(comingSoon) ? comingSoon.slice(0, 15) : [];
             const validPopular = Array.isArray(popular) ? popular : [];
             if (tabCacheRef.current[tabToPrefetch]) {
                 tabCacheRef.current[tabToPrefetch].nowPlaying = validNowPlaying;
                 tabCacheRef.current[tabToPrefetch].trending = validTrending;
+                tabCacheRef.current[tabToPrefetch].comingSoon = validComingSoon;
                 tabCacheRef.current[tabToPrefetch].catalog = validPopular;
                 tabCacheRef.current[tabToPrefetch].skip = validPopular.length;
                 tabCacheRef.current[tabToPrefetch].hasMore = validPopular.length >= ITEMS_PER_PAGE;
             }
         } catch (_) {}
-    }, [safeFetchNowPlaying, safeFetchTrending]);
+    }, [safeFetchNowPlaying, safeFetchTrending, safeFetchComingSoon]);
 
     useEffect(() => {
         const timer = setTimeout(() => {
             prefetchAlternativeTab('series');
-        }, 1500);
+        }, 2600);
         return () => clearTimeout(timer);
     }, [prefetchAlternativeTab]);
 
@@ -698,22 +739,28 @@ const DiscoverScreen = ({ navigation }) => {
 
     const loadCarousels = useCallback(async (tab, forceRefresh = false) => {
         try {
-            const [nowPlaying, trending] = await Promise.all([
+            const [nowPlaying, trending, comingSoon] = await Promise.all([
                 safeFetchNowPlaying(tab, forceRefresh),
                 safeFetchTrending(tab, 0, forceRefresh),
+                safeFetchComingSoon(tab, forceRefresh),
             ]);
             const validNowPlaying = Array.isArray(nowPlaying) ? nowPlaying.slice(0, 15) : [];
             const validTrending = Array.isArray(trending) ? trending.slice(0, 15) : [];
-            setNowPlayingList(validNowPlaying);
-            setTrendingCarouselList(validTrending);
+            const validComingSoon = Array.isArray(comingSoon) ? comingSoon.slice(0, 15) : [];
+            if (activeTabRef.current === tab) {
+                setNowPlayingList(validNowPlaying);
+                setTrendingCarouselList(validTrending);
+                setComingSoonList(validComingSoon);
+            }
             if (tabCacheRef.current[tab]) {
                 tabCacheRef.current[tab].nowPlaying = validNowPlaying;
                 tabCacheRef.current[tab].trending = validTrending;
+                tabCacheRef.current[tab].comingSoon = validComingSoon;
             }
         } catch (e) {
             console.warn('[DiscoverScreen] loadCarousels error:', e);
         }
-    }, [safeFetchNowPlaying, safeFetchTrending]);
+    }, [safeFetchNowPlaying, safeFetchTrending, safeFetchComingSoon]);
 
     const loadCatalogPage = useCallback(async (currentSkip, isReset, tab, genre, category = activeCategoryRef.current, forceRefresh = false) => {
         if (isFetchingRef.current && !isReset) return;
@@ -778,6 +825,9 @@ const DiscoverScreen = ({ navigation }) => {
     }, [loadCatalogPage]);
 
     // Reset and load fresh data when tab or genre changes.
+    // On initial mount, wait for splash/navigation interactions to settle so
+    // carousel/catalog fetches and 50-card grid mounts don't stutter the handoff.
+    const isInitialCatalogLoadRef = useRef(true);
     useEffect(() => {
         activeTabRef.current = activeTab;
         activeGenreRef.current = activeGenre;
@@ -785,17 +835,35 @@ const DiscoverScreen = ({ navigation }) => {
             const cached = tabCacheRef.current[activeTab];
             if (activeGenre === 'All' && cached && cached.catalog && cached.catalog.length > 0) {
                 // Cached tab data exists: skip network reset to prevent flicker
-                return;
+                return undefined;
             }
-            setCatalogData([]);
+            const hadSeededInitialData = isInitialCatalogLoadRef.current && catalogData.length > 0;
+            if (isInitialCatalogLoadRef.current) {
+                isInitialCatalogLoadRef.current = false;
+            }
+            if (!hadSeededInitialData) {
+                setCatalogData([]);
+            }
             skipRef.current = 0;
             setSkip(0);
             hasMoreRef.current = true;
             setHasMore(true);
             isFetchingRef.current = false;
+            if (hadSeededInitialData && nowPlayingList.length > 0 && trendingCarouselList.length > 0) {
+                // Seeded catalog/carousels already painted from warm cache: defer network
+                // revalidation past splash reveal so OkHttp CookieManager/Chromium init
+                // never stalls the Hero Zoom Reveal on Android's UI thread.
+                const revalidateTimer = setTimeout(() => {
+                    loadCarousels(activeTab, false);
+                    loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
+                }, 1300);
+                return () => clearTimeout(revalidateTimer);
+            }
+            // Empty cache (first install or category reset): fetch immediately
             loadCarousels(activeTab, false);
             loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
         }
+        return undefined;
     }, [activeTab, activeGenre, loadCarousels, loadCatalogPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const handleLoadMore = useCallback(() => {
@@ -919,15 +987,41 @@ const DiscoverScreen = ({ navigation }) => {
 
     const [heroImgError, setHeroImgError] = useState(false);
     const [heroLogoError, setHeroLogoError] = useState(false);
+    const [heroLogoLoaded, setHeroLogoLoaded] = useState(false);
 
-    // Reset error flags whenever the featured item changes
+    // Reset error flags whenever the featured item changes and notify splash handoff on first painted frame
     const currentFeaturedId = featuredItem ? (featuredItem.id || featuredItem.name || 'featured') : null;
     const prevFeaturedIdRef = useRef(currentFeaturedId);
+    const hasSignaledReadyRef = useRef(false);
+    const signalDiscoverReady = useCallback(() => {
+        if (hasSignaledReadyRef.current) return;
+        hasSignaledReadyRef.current = true;
+        requestAnimationFrame(() => {
+            DeviceEventEmitter.emit('DiscoverContentReady');
+            if (!belowFoldTimerRef.current) {
+                belowFoldTimerRef.current = setTimeout(() => {
+                    belowFoldTimerRef.current = null;
+                    setBelowFoldReady(true);
+                }, 500);
+            }
+        });
+    }, []);
+    useEffect(() => {
+        const fallbackReady = setTimeout(signalDiscoverReady, 140);
+        return () => {
+            clearTimeout(fallbackReady);
+            if (belowFoldTimerRef.current) {
+                clearTimeout(belowFoldTimerRef.current);
+                belowFoldTimerRef.current = null;
+            }
+        };
+    }, [signalDiscoverReady]);
     useEffect(() => {
         if (prevFeaturedIdRef.current !== currentFeaturedId) {
             prevFeaturedIdRef.current = currentFeaturedId;
             setHeroImgError(false);
             setHeroLogoError(false);
+            setHeroLogoLoaded(false);
         }
     }, [currentFeaturedId]);
 
@@ -942,7 +1036,7 @@ const DiscoverScreen = ({ navigation }) => {
 
         if (!featuredItem) {
             return (
-                <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
+                <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]} onLayout={signalDiscoverReady}>
                     <View style={[styles.heroImage, styles.heroImageSkeleton, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
                         <Ionicons name="film-outline" size={48} color={theme.colors.textTertiary} />
                     </View>
@@ -954,7 +1048,7 @@ const DiscoverScreen = ({ navigation }) => {
         const isHeroUnreleased = Boolean(featuredReleaseInfo?.isUnreleased);
 
         return (
-            <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]}>
+            <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]} onLayout={signalDiscoverReady}>
                 {/* Tap target for whole banner image & backdrop */}
                 <TouchableOpacity
                     style={StyleSheet.absoluteFill}
@@ -971,14 +1065,15 @@ const DiscoverScreen = ({ navigation }) => {
                         style={[styles.heroImage, { position: 'absolute' }]}
                         contentFit="cover"
                         cachePolicy="memory-disk"
-                        transition={400}
+                        priority="high"
+                        transition={0}
                         onError={() => setHeroImgError(true)}
                     />
                 )}
                 {/* Top Soft Vignette Gradient */}
                 <LinearGradient
-                    colors={['rgba(7,9,14,0.65)', 'transparent']}
-                    style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 80 }}
+                    colors={['rgba(7,9,14,0.45)', 'transparent']}
+                    style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 64 }}
                     pointerEvents="none"
                 />
                 {/* Top Badge: Positioned at top-left of Hero Banner */}
@@ -1014,8 +1109,8 @@ const DiscoverScreen = ({ navigation }) => {
 
                 {/* Bottom Rich Deep Gradient Blend */}
                 <LinearGradient
-                    colors={['transparent', 'rgba(7,9,14,0.3)', 'rgba(7,9,14,0.82)', 'rgba(7,9,14,0.98)']}
-                    locations={[0, 0.35, 0.75, 1]}
+                    colors={['transparent', 'rgba(7,9,14,0.12)', 'rgba(7,9,14,0.62)', 'rgba(7,9,14,0.92)']}
+                    locations={[0, 0.44, 0.78, 1]}
                     style={styles.heroGradient}
                     pointerEvents="none"
                 />
@@ -1031,14 +1126,26 @@ const DiscoverScreen = ({ navigation }) => {
                         
                         if (secureLogo && !heroLogoError) {
                             return (
-                                <Image
-                                    source={{ uri: secureLogo }}
-                                    style={styles.heroTitleLogo}
-                                    contentFit="contain"
-                                    cachePolicy="memory-disk"
-                                    transition={200}
-                                    onError={() => setHeroLogoError(true)}
-                                />
+                                <View style={styles.heroTitleSlot}>
+                                    {!heroLogoLoaded && (
+                                        <Text style={[styles.heroTitle, { color: theme.colors.text }]} numberOfLines={2}>
+                                            {featuredItem.name}
+                                        </Text>
+                                    )}
+                                    <Image
+                                        source={{ uri: secureLogo }}
+                                        style={[
+                                            styles.heroTitleLogo,
+                                            !heroLogoLoaded && { position: 'absolute', opacity: 0 },
+                                        ]}
+                                        contentFit="contain"
+                                        cachePolicy="memory-disk"
+                                        priority="high"
+                                        transition={0}
+                                        onLoad={() => setHeroLogoLoaded(true)}
+                                        onError={() => setHeroLogoError(true)}
+                                    />
+                                </View>
                             );
                         }
                         return <Text style={[styles.heroTitle, { color: theme.colors.text }]} numberOfLines={2}>{featuredItem.name}</Text>;
@@ -1047,12 +1154,12 @@ const DiscoverScreen = ({ navigation }) => {
                     {/* Metadata Pills */}
                     <View style={styles.heroMeta}>
                         {featuredItem.year ? (
-                            <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.12)', borderColor: 'rgba(255, 255, 255, 0.15)', borderWidth: 1 }]}>
+                            <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.16)', borderColor: 'rgba(255, 255, 255, 0.24)', borderWidth: 1 }]}>
                                 <Text style={styles.heroPillText}>{featuredItem.year}</Text>
                             </View>
                         ) : null}
                         {featuredItem.imdbRating ? (
-                            <View style={[styles.heroPill, styles.ratingPill, { borderColor: 'rgba(251, 191, 36, 0.35)', borderWidth: 1 }]}>
+                            <View style={[styles.heroPill, styles.ratingPill, { backgroundColor: 'rgba(251, 191, 36, 0.16)', borderColor: 'rgba(251, 191, 36, 0.48)', borderWidth: 1 }]}>
                                 <Ionicons name="star" size={10} color={theme.colors.gold} />
                                 <Text style={[styles.heroPillText, { color: theme.colors.gold }]}>
                                     {featuredItem.imdbRating}
@@ -1072,8 +1179,8 @@ const DiscoverScreen = ({ navigation }) => {
                             const badgeText = qLabel || (Array.isArray(featuredItem.genres) && featuredItem.genres[0]) || (Array.isArray(featuredItem.genre) && featuredItem.genre[0]) || (featuredItem.type === 'series' ? 'TV Series' : 'Movie');
                             if (!badgeText) return null;
                             return (
-                                <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.08)', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 1 }]}>
-                                    <Text style={[styles.heroPillText, { color: '#E2E8F0', letterSpacing: 0.5 }]}>{badgeText}</Text>
+                                <View style={[styles.heroPill, { backgroundColor: 'rgba(255, 255, 255, 0.14)', borderColor: 'rgba(255, 255, 255, 0.22)', borderWidth: 1 }]}>
+                                    <Text style={[styles.heroPillText, { color: '#F8FAFC', letterSpacing: 0.5 }]}>{badgeText}</Text>
                                 </View>
                             );
                         })()}
@@ -1103,8 +1210,8 @@ const DiscoverScreen = ({ navigation }) => {
                             style={[
                                 styles.heroSecondaryBtn,
                                 {
-                                    backgroundColor: theme.colors.glassBackground,
-                                    borderColor: theme.colors.glassBorder,
+                                    backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.13)' : theme.colors.glassBackground,
+                                    borderColor: theme.dark ? 'rgba(255, 255, 255, 0.24)' : theme.colors.glassBorder,
                                 }
                             ]}
                             activeOpacity={0.85}
@@ -1191,30 +1298,34 @@ const DiscoverScreen = ({ navigation }) => {
         </AnimatedCard>
     ), [theme, handleItemPress]);
 
-    const renderCarouselItem = useCallback(({ item }) => (
-        <AnimatedCard
-            style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
-            onPress={() => handleItemPress(item, activeTab)}
-        >
-            <View style={styles.horizontalPosterWrap}>
-                <HorizontalPoster item={item} theme={theme} />
-                {item.imdbRating ? (
-                    <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
-                        <Ionicons name="star" size={8} color={theme.colors.gold} />
-                        <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
-                    </View>
-                ) : null}
-            </View>
-            <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                {item.name || item.title}
-            </Text>
-            {item.year || item.releaseInfo ? (
-                <Text style={{ fontSize: 11, color: theme.colors.textTertiary, marginTop: 2 }}>
-                    {item.year || item.releaseInfo}
+    const renderCarouselItem = useCallback(({ item }) => {
+        const relInfo = item?.isComingSoon ? getReleaseStatusInfo(item) : null;
+        const subtitleText = relInfo?.formattedDate || item.year || item.releaseInfo;
+        return (
+            <AnimatedCard
+                style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
+                onPress={() => handleItemPress(item, item.type || activeTab)}
+            >
+                <View style={styles.horizontalPosterWrap}>
+                    <HorizontalPoster item={item} theme={theme} />
+                    {item.imdbRating ? (
+                        <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
+                            <Ionicons name="star" size={8} color={theme.colors.gold} />
+                            <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
+                        </View>
+                    ) : null}
+                </View>
+                <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                    {item.name || item.title}
                 </Text>
-            ) : null}
-        </AnimatedCard>
-    ), [theme, activeTab, handleItemPress]);
+                {subtitleText ? (
+                    <Text style={{ fontSize: 11, color: item?.isComingSoon ? theme.colors.gold : theme.colors.textTertiary, marginTop: 2 }} numberOfLines={1}>
+                        {subtitleText}
+                    </Text>
+                ) : null}
+            </AnimatedCard>
+        );
+    }, [theme, activeTab, handleItemPress]);
 
     const handleShowCwMenu = useCallback((selected) => {
         setSelectedCwItem(selected);
@@ -1245,6 +1356,15 @@ const DiscoverScreen = ({ navigation }) => {
         );
     };
 
+    const visibleNowPlaying = useMemo(
+        () => (belowFoldReady ? nowPlayingList : nowPlayingList.slice(0, 5)),
+        [belowFoldReady, nowPlayingList]
+    );
+    const visibleTrendingCarousel = useMemo(
+        () => (belowFoldReady ? trendingCarouselList : trendingCarouselList.slice(0, 4)),
+        [belowFoldReady, trendingCarouselList]
+    );
+
     const listHeaderComponent = useMemo(() => {
         return (
             <>
@@ -1274,8 +1394,8 @@ const DiscoverScreen = ({ navigation }) => {
                             contentContainerStyle={{ paddingRight: 8 }}
                             keyboardShouldPersistTaps="handled"
                             initialNumToRender={4}
-                            maxToRenderPerBatch={4}
-                            windowSize={4}
+                            maxToRenderPerBatch={3}
+                            windowSize={2}
                             removeClippedSubviews={Platform.OS === 'android'}
                             renderItem={renderCwItem}
                         />
@@ -1283,7 +1403,7 @@ const DiscoverScreen = ({ navigation }) => {
                 )}
 
                 {/* My List / Saved Bookmarks Section (Phase 1) */}
-                {likedItems && likedItems.length > 0 && !query.trim() && (
+                {belowFoldReady && likedItems && likedItems.length > 0 && !query.trim() && (
                     <View style={styles.cwSectionWrap}>
                         <View style={styles.cwHeaderRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1355,15 +1475,15 @@ const DiscoverScreen = ({ navigation }) => {
                             </View>
                         </View>
                         <FlatList
-                            data={nowPlayingList}
+                            data={visibleNowPlaying}
                             horizontal
                             keyExtractor={(i) => i.id || i.tmdbId}
                             showsHorizontalScrollIndicator={false}
                             contentContainerStyle={styles.horizontalList}
                             keyboardShouldPersistTaps="handled"
                             initialNumToRender={4}
-                            maxToRenderPerBatch={4}
-                            windowSize={4}
+                            maxToRenderPerBatch={3}
+                            windowSize={2}
                             removeClippedSubviews={Platform.OS === 'android'}
                             renderItem={renderCarouselItem}
                         />
@@ -1385,20 +1505,58 @@ const DiscoverScreen = ({ navigation }) => {
                             </View>
                         </View>
                         <FlatList
-                            data={trendingCarouselList}
+                            data={visibleTrendingCarousel}
                             horizontal
                             keyExtractor={(i) => i.id || i.name}
                             showsHorizontalScrollIndicator={false}
                             contentContainerStyle={styles.horizontalList}
                             keyboardShouldPersistTaps="handled"
                             initialNumToRender={4}
-                            maxToRenderPerBatch={4}
-                            windowSize={4}
+                            maxToRenderPerBatch={3}
+                            windowSize={2}
                             removeClippedSubviews={Platform.OS === 'android'}
                             renderItem={renderCarouselItem}
                         />
                     </View>
                 )}
+
+                {/* Coming Soon Movies / Series Carousel */}
+                {belowFoldReady && (() => {
+                    const visibleComingSoon = activeProfile?.isKids
+                        ? (comingSoonList || []).filter(isKidsSafeItem)
+                        : (comingSoonList || []);
+                    if (!visibleComingSoon.length || query.trim()) return null;
+                    return (
+                        <View style={styles.cwSectionWrap}>
+                            <View style={styles.cwHeaderRow}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <Ionicons name="time-outline" size={18} color={theme.colors.gold} />
+                                    <Text style={[styles.cwSectionTitle, { color: theme.colors.text }]}>
+                                        Coming Soon
+                                    </Text>
+                                </View>
+                                <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(245, 158, 11, 0.15)' }}>
+                                    <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.gold }}>
+                                        {activeTab === 'movie' ? 'MOVIES' : 'SERIES'}
+                                    </Text>
+                                </View>
+                            </View>
+                            <FlatList
+                                data={visibleComingSoon}
+                                horizontal
+                                keyExtractor={(i) => `coming-${i.id || i.tmdbId || i.name}`}
+                                showsHorizontalScrollIndicator={false}
+                                contentContainerStyle={styles.horizontalList}
+                                keyboardShouldPersistTaps="handled"
+                                initialNumToRender={4}
+                                maxToRenderPerBatch={4}
+                                windowSize={4}
+                                removeClippedSubviews={Platform.OS === 'android'}
+                                renderItem={renderCarouselItem}
+                            />
+                        </View>
+                    );
+                })()}
 
                 {/* Category Selector Filter Pills */}
                 {!query.trim() && (
@@ -1485,16 +1643,17 @@ const DiscoverScreen = ({ navigation }) => {
             </>
         );
     }, [
-        featuredItem, heroUri, heroImgError, heroLogoError, query, activeGenre, activeTab, theme,
+        featuredItem, heroUri, heroImgError, heroLogoError, heroLogoLoaded, query, activeGenre, activeTab, theme,
         continueList, likedItems, renderCwItem, navigation,
-        nowPlayingList, renderCarouselItem,
-        trendingCarouselList,
+        visibleNowPlaying, renderCarouselItem,
+        visibleTrendingCarousel, nowPlayingList.length, trendingCarouselList.length,
+        comingSoonList, activeProfile, belowFoldReady,
         activeCategory, handleCategoryChange, sortBy,
     ]);
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <AmbientGlow color={theme.colors.primary} />
+            <AmbientGlow color={theme.colors.primary} opacity={isDark ? 0.24 : 0.1} height={280} />
             <KeyboardAvoidingView
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 style={{ flex: 1 }}
@@ -1593,7 +1752,9 @@ const DiscoverScreen = ({ navigation }) => {
                             onChange={handleTabSwitch}
                             colors={{
                                 primary: theme.colors.primary,
+                                primaryGradient: theme.colors.primaryGradient,
                                 primaryLight: theme.colors.primaryLight,
+                                onPrimary: theme.colors.onPrimary,
                                 trackBg: theme.colors.surfaceElevated || theme.colors.surface,
                                 trackBorder: theme.colors.glassBorder || theme.colors.border,
                                 labelMuted: theme.colors.textSecondary,
@@ -1621,6 +1782,8 @@ const DiscoverScreen = ({ navigation }) => {
                                         ]}
                                         activeOpacity={0.75}
                                         onPress={() => {
+                                            if (activeGenre === genre) return;
+                                            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                                             activeGenreRef.current = genre;
                                             setActiveGenre(genre);
                                         }}
@@ -1638,30 +1801,20 @@ const DiscoverScreen = ({ navigation }) => {
                                 );
                             })}
                         </ScrollView>
+                        <LinearGradient
+                            colors={['transparent', theme.colors.background]}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 0 }}
+                            style={styles.genreRightFade}
+                            pointerEvents="none"
+                        />
                     </View>
                 )}
 
                 {/* Content Area */}
                 {isSearching ? (
                     isFetching && !hasSearchResults ? (
-                        <View style={{ paddingHorizontal: 16, marginTop: 24 }}>
-                            <View style={{ flexDirection: 'row', gap: 14, marginBottom: 24 }}>
-                                {[1, 2, 3].map((k) => (
-                                    <View key={k} style={{ width: 130 }}>
-                                        <View style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase, borderRadius: 12, opacity: 0.5 }]} />
-                                        <View style={{ width: 90, height: 12, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginTop: 8, opacity: 0.4 }} />
-                                    </View>
-                                ))}
-                            </View>
-                            <View style={{ flexDirection: 'row', gap: 14 }}>
-                                {[4, 5, 6].map((k) => (
-                                    <View key={k} style={{ width: 130 }}>
-                                        <View style={[styles.horizontalPoster, { backgroundColor: theme.colors.skeletonBase, borderRadius: 12, opacity: 0.5 }]} />
-                                        <View style={{ width: 75, height: 12, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginTop: 8, opacity: 0.4 }} />
-                                    </View>
-                                ))}
-                            </View>
-                        </View>
+                        <DiscoverSkeleton theme={theme} activeGenre={activeGenre} activeTab={activeTab} isSearch />
                     ) : hasSearchResults ? (
                         <ScrollView contentContainerStyle={{ paddingBottom: 100 }} keyboardShouldPersistTaps="handled">
                             {searchSeries.length > 0 && (
@@ -1713,12 +1866,13 @@ const DiscoverScreen = ({ navigation }) => {
                     ) : (
                         <FlashList
                             key={`discover-grid-${numColumns}`}
-                            data={sortedCatalogData}
+                            data={belowFoldReady ? sortedCatalogData : EMPTY_INITIAL_GRID}
                             keyExtractor={(item) => item.id || item.imdb_id || item.name}
                             renderItem={renderGridItem}
                             numColumns={numColumns}
                             estimatedItemSize={210}
-                            drawDistance={Math.round(SCREEN_HEIGHT * 0.8)}
+                            estimatedListSize={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT }}
+                            drawDistance={240}
                             contentContainerStyle={styles.listContainer}
                             onEndReached={handleLoadMore}
                             onEndReachedThreshold={0.5}
@@ -1727,7 +1881,7 @@ const DiscoverScreen = ({ navigation }) => {
                             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={theme.colors.primary} />}
                             ListHeaderComponent={listHeaderComponent}
                             ListEmptyComponent={
-                                !isFetching ? (
+                                belowFoldReady && !isFetching ? (
                                     <EmptyState
                                         icon="film-outline"
                                         title="No Titles Found"
@@ -2136,12 +2290,21 @@ const styles = StyleSheet.create({
     },
     // Genre Tabs (pill style)
     genreContainer: {
+        position: 'relative',
         marginBottom: 6,
     },
     genreTabs: {
         paddingHorizontal: 16,
+        paddingRight: 32,
         paddingVertical: 4,
         gap: 8,
+    },
+    genreRightFade: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        right: 0,
+        width: 28,
     },
     genreTab: {
         flexDirection: 'row',
@@ -2209,6 +2372,10 @@ const styles = StyleSheet.create({
         fontSize: 10,
         fontWeight: '600',
         letterSpacing: 0.3,
+    },
+    heroTitleSlot: {
+        minHeight: 40,
+        justifyContent: 'flex-end',
     },
     heroTitleLogo: {
         maxWidth: '85%',
@@ -2358,6 +2525,9 @@ const styles = StyleSheet.create({
         paddingVertical: 2.5,
         borderRadius: 999,
         borderCurve: 'continuous',
+        backgroundColor: 'rgba(10, 13, 20, 0.84)',
+        borderWidth: 0.5,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 2.5,
@@ -2406,6 +2576,8 @@ const styles = StyleSheet.create({
         position: 'relative',
         borderRadius: 14,
         overflow: 'hidden',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.12)',
     },
     horizontalPoster: {
         width: '100%',

@@ -11,7 +11,28 @@ for (let i = 0; i < ALPHABET.length; i++) {
 
 const CHUNK_SIZE = 3 * 1024;
 
+// SPEED FIX: native btoa/atob (Hermes on RN >= 0.74, every browser/WebView)
+// encode/decode multi-MB provider responses far faster than a per-character
+// JS loop. The original loops below stay as fallbacks.
+const globalScope = typeof globalThis !== 'undefined' ? globalThis : {};
+const nativeBtoa = typeof globalScope.btoa === 'function' ? globalScope.btoa.bind(globalScope) : null;
+const nativeAtob = typeof globalScope.atob === 'function' ? globalScope.atob.bind(globalScope) : null;
+const BINARY_CHUNK = 0x2000;
+
+const bytesToBinaryString = (bytes) => {
+  const parts = [];
+  for (let offset = 0; offset < bytes.length; offset += BINARY_CHUNK) {
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(offset, offset + BINARY_CHUNK)));
+  }
+  return parts.join('');
+};
+
 export const bytesToBase64 = (bytes) => {
+  if (nativeBtoa && bytes && typeof bytes.subarray === 'function') {
+    try {
+      return nativeBtoa(bytesToBinaryString(bytes));
+    } catch (_) { /* fall through to the JS encoder */ }
+  }
   const chunks = [];
   for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
     const end = Math.min(offset + CHUNK_SIZE, bytes.length);
@@ -33,7 +54,22 @@ export const bytesToBase64 = (bytes) => {
 };
 
 export const base64ToBytes = (value) => {
-  const clean = value.replace(/[^A-Za-z0-9+/]/g, '');
+  if (typeof value !== 'string' || value.length === 0) {
+    return new Uint8Array(0);
+  }
+  const needsSanitize = /[^A-Za-z0-9+/=]/.test(value);
+  const normalized = needsSanitize ? value.replace(/[^A-Za-z0-9+/=]/g, '') : value;
+  if (nativeAtob) {
+    try {
+      const binary = nativeAtob(normalized);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        out[i] = binary.charCodeAt(i);
+      }
+      return out;
+    } catch (_) { /* fall through to the JS decoder */ }
+  }
+  const clean = needsSanitize ? normalized.replace(/=/g, '') : (normalized.endsWith('=') ? normalized.replace(/=+$/, '') : normalized);
   const byteLength = Math.floor((clean.length * 3) / 4);
   const bytes = new Uint8Array(Math.max(byteLength, 0));
 

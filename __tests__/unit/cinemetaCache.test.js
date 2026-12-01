@@ -1,4 +1,13 @@
-import { cache, getCached, setCache, MAX_CACHE_ENTRIES } from '../../src/utils/cinemeta';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  cache,
+  getCached,
+  getCachedListSync,
+  getCachedOnboardingSync,
+  prefetchStartupCatalog,
+  setCache,
+  MAX_CACHE_ENTRIES,
+} from '../../src/utils/cinemeta';
 
 describe('Cinemeta In-Memory LRU Cache', () => {
   beforeEach(() => {
@@ -56,5 +65,24 @@ describe('Cinemeta In-Memory LRU Cache', () => {
     setCache('same-key', { version: 2 });
     expect(cache.size).toBe(1);
     expect(getCached('same-key').data).toEqual({ version: 2 });
+  });
+
+  it('pre-warms startup feeds via multiGet and exposes synchronous list reads', async () => {
+    await AsyncStorage.setItem(
+      '@cinemeta_trending:movie:0',
+      JSON.stringify({ data: [{ id: 'tt1', name: 'Sample Movie' }], ts: Date.now() })
+    );
+    await AsyncStorage.setItem(
+      '@cinemeta_now_playing:movie',
+      JSON.stringify({ data: [{ id: 'tt2', name: 'Cinema Movie' }], ts: Date.now() })
+    );
+
+    expect(getCachedListSync('trending:movie:0')).toBeNull();
+    await AsyncStorage.setItem('@adm_onboarding_completed', 'true');
+    await prefetchStartupCatalog('movie');
+
+    expect(getCachedOnboardingSync()).toBe(true);
+    expect(getCachedListSync('trending:movie:0')).toEqual([{ id: 'tt1', name: 'Sample Movie' }]);
+    expect(getCachedListSync('now_playing:movie')).toEqual([{ id: 'tt2', name: 'Cinema Movie' }]);
   });
 });

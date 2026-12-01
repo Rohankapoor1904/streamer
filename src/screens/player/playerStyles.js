@@ -368,10 +368,13 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         flexWrap: 'nowrap',
         alignItems: 'center',
-        justifyContent: 'space-between',
+        // SPACING: evenly distributed inside a count-based max width (set inline
+        // in BottomMenuRow), so the row fills the bar with balanced gaps.
+        justifyContent: 'space-evenly',
+        alignSelf: 'center',
         width: '100%',
         paddingHorizontal: 4,
-        paddingBottom: 6,
+        paddingBottom: 4,
     },
     bottomMenuScroll: {
         width: '100%',
@@ -808,7 +811,7 @@ const styles = StyleSheet.create({
     chipButtonAccent: { backgroundColor: '#3B82F6', borderColor: '#3B82F6' },
     chipLabel: { color: '#fff', fontSize: 12, fontWeight: '600' },
     chipLabelAccent: { color: '#FFFFFF' },
-    closeSettingsBtn: { alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, borderCurve: 'continuous', backgroundColor: '#3B82F6' },
+    closeSettingsBtn: { flexShrink: 0, alignSelf: 'center', marginTop: 6, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 999, borderCurve: 'continuous', backgroundColor: '#3B82F6' },
     closeSettingsText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
     trackButton: {
         flexDirection: 'row',

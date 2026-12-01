@@ -33,11 +33,12 @@ describe('Theme and Toggle Polish Unit Tests', () => {
 
     it('generates dark and OLED themes with new accents correctly', () => {
       const coralDark = getTheme({ mode: 'dark', accent: 'coral' });
-      expect(coralDark.colors.primary).toBe('#FF4D6D');
+      // v8: dark/AMOLED use the calibrated (softened) tone, not the raw brand swatch
+      expect(coralDark.colors.primary).toBe(ACCENT_PALETTES.coral.tones.dark);
       expect(coralDark.colors.background).toBe('#07090E');
 
       const sunsetOled = getTheme({ mode: 'pureBlack', accent: 'sunset' });
-      expect(sunsetOled.colors.primary).toBe('#FF640A');
+      expect(sunsetOled.colors.primary).toBe(ACCENT_PALETTES.sunset.tones.dark);
       expect(sunsetOled.colors.background).toBe('#000000');
     });
   });
@@ -47,7 +48,7 @@ describe('Theme and Toggle Polish Unit Tests', () => {
 
     it('never pauses an actively playing movie via user inactivity timer', () => {
       // Must guard against pausing while isPlaying is true
-      expect(playerCode).toContain('if (isPlaying) {\n                lastUserInteractionTimeRef.current = Date.now();\n                return;\n            }');
+      expect(playerCode).toMatch(/if\s*\(isPlaying\)\s*\{\s*lastUserInteractionTimeRef\.current\s*=\s*Date\.now\(\);\s*return;\s*\}/);
     });
 
     it('includes active playback stall watchdog with buffering spinner and auto-recovery', () => {
