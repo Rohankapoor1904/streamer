@@ -45,6 +45,11 @@ const ERROR_DEBOUNCE_MIDPLAY_MS = 20000;
 // first decoded frames and resume target arrival.
 const MIN_OVERLAY_DISPLAY_MS = 1400;
 
+// After the cinematic overlay fades out, VLC often still reports bufferRate < 100
+// for another 1–3s while the video decoder warms up. Suppress the mid-play spinner
+// during this window so users never see "title loading → round spinner → video".
+const MIDPLAY_SPINNER_GRACE_MS = 2500;
+
 // Default UA used when a stream does not carry its own User-Agent header.
 const DEFAULT_VLC_USER_AGENT =
     'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
@@ -622,8 +627,17 @@ const shouldShowMidPlayBuffering = ({
     lastProgressRealTimeMs,
     lastSeekIssuedMs = 0,
     isPlaying = true,
+    overlayDismissedAtMs = 0,
+    postDismissGraceMs = 0,
 }) => {
     if (!isPlaying || !overlayDismissed || !isBufferingSignal || lastBufferRate >= 100) {
+        return false;
+    }
+    if (
+        postDismissGraceMs > 0 &&
+        overlayDismissedAtMs > 0 &&
+        (nowMs - overlayDismissedAtMs) < postDismissGraceMs
+    ) {
         return false;
     }
     if (hasResumeWatchdog || pendingSeekActive) {
@@ -737,6 +751,7 @@ export {
     ERROR_DEBOUNCE_INITIAL_MS,
     ERROR_DEBOUNCE_MIDPLAY_MS,
     MIN_OVERLAY_DISPLAY_MS,
+    MIDPLAY_SPINNER_GRACE_MS,
     DEFAULT_VLC_USER_AGENT,
     TV_VLC_OPTIONS,
     MOBILE_VLC_OPTIONS,

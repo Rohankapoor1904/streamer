@@ -68,8 +68,16 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
             expect(playerScreenSrc).toContain('muted={muted || volume <= 0.001}');
         });
 
-        test('onVlcPlaying sets isFirstFrameRendered ref to true', () => {
-            expect(playerScreenSrc).toContain('isFirstFrameRenderedRef.current = true;');
+        test('first-frame ref is marked on real progress, not on onVlcPlaying', () => {
+            const playingStart = playerScreenSrc.indexOf('const onVlcPlaying = useCallback');
+            const playingEnd = playerScreenSrc.indexOf('const onVlcLoad = useCallback', playingStart);
+            const playingBody = playerScreenSrc.slice(playingStart, playingEnd);
+            expect(playingBody).not.toContain('isFirstFrameRenderedRef.current = true;');
+
+            const progressStart = playerScreenSrc.indexOf('const onVlcProgress = useCallback');
+            const progressEnd = playerScreenSrc.indexOf('const onVlcBuffer = useCallback', progressStart);
+            const progressBody = playerScreenSrc.slice(progressStart, progressEnd);
+            expect(progressBody).toContain('isFirstFrameRenderedRef.current = true;');
         });
     });
 

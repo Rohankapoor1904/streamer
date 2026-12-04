@@ -296,14 +296,22 @@ const WafWebViewDialog = () => {
     if (!url) return;
     let cancelled = false;
 
+    let polling = false;
     const poll = async () => {
-      if (cancelled || settledRef.current || !webViewReadyRef.current) return;
-      const cookieMap = await getCookies(url);
-      const currentVal = cookieMap[cookieName];
-      const initialVal = initialCookiesRef.current[cookieName];
-      if (currentVal && (!initialVal || currentVal !== initialVal)) {
-        console.log(`[WafWebViewDialog] Silent background solver detected "${cookieName}" -> auto resolving`);
-        resolveWithPage();
+      if (cancelled || polling || settledRef.current || !webViewReadyRef.current) return;
+      polling = true;
+      try {
+        const cookieMap = await getCookies(url);
+        const currentVal = cookieMap?.[cookieName];
+        const initialVal = initialCookiesRef.current[cookieName];
+        if (currentVal && (!initialVal || currentVal !== initialVal)) {
+          console.log(`[WafWebViewDialog] Silent background solver detected "${cookieName}" -> auto resolving`);
+          resolveWithPage();
+        }
+      } catch (_) {
+        // Cookie read can fail mid-navigation; retry on the next tick.
+      } finally {
+        polling = false;
       }
     };
 

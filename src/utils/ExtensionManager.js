@@ -940,9 +940,25 @@ export class ExtensionManager {
         AsyncStorage.getItem(USER_PROVIDER_OVERRIDES_KEY),
       ]);
 
-      if (storedSource) this.activeSource = JSON.parse(storedSource);
+      if (storedSource) {
+        try {
+          this.activeSource = JSON.parse(storedSource);
+        } catch (_) {
+          // Corrupt/legacy value: drop it so the next launch starts clean instead
+          // of re-throwing and resetting ALL provider state.
+          this.activeSource = null;
+          await AsyncStorage.removeItem(ACTIVE_SOURCE_KEY).catch(() => {});
+        }
+      }
       if (storedDisabled) {
-        this.disabledProviders = new Set(JSON.parse(storedDisabled));
+        try {
+          const parsedDisabled = JSON.parse(storedDisabled);
+          this.disabledProviders = new Set(Array.isArray(parsedDisabled) ? parsedDisabled : []);
+        } catch (_) {
+          const defaultDisabled = DEFAULT_MANIFEST.filter(p => p.disabled).map(p => p.value);
+          this.disabledProviders = new Set(defaultDisabled);
+          await AsyncStorage.removeItem(DISABLED_PROVIDERS_KEY).catch(() => {});
+        }
       } else {
         const defaultDisabled = DEFAULT_MANIFEST.filter(p => p.disabled).map(p => p.value);
         this.disabledProviders = new Set(defaultDisabled);
@@ -969,11 +985,20 @@ export class ExtensionManager {
       }
 
       if (storedProviders) {
-        const parsed = JSON.parse(storedProviders);
-        const existingKeys = new Set((parsed || []).map(p => (p?.value || '').toLowerCase()));
+        let parsed = [];
+        try {
+          const rawParsed = JSON.parse(storedProviders);
+          parsed = Array.isArray(rawParsed) ? rawParsed : [];
+        } catch (_) {
+          // Corrupt provider list: fall back to defaults and drop the bad value
+          // so a single bad write can't brick provider loading forever.
+          parsed = [];
+          await AsyncStorage.removeItem(PROVIDERS_KEY).catch(() => {});
+        }
+        const existingKeys = new Set(parsed.map(p => (p?.value || '').toLowerCase()));
         const missing = DEFAULT_MANIFEST.filter(p => !existingKeys.has((p?.value || '').toLowerCase()))
           .map(p => ({ ...p, installed: true, source: this.activeSource }));
-        const combined = [...(Array.isArray(parsed) ? parsed : []), ...missing];
+        const combined = [...parsed, ...missing];
         this.installedProviders = combined.length > 0
           ? combined
           : DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: this.activeSource }));

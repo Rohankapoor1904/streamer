@@ -109,6 +109,7 @@ import {
     CONTROL_HIDE_MS,
     SPEED_OPTIONS,
     MIN_OVERLAY_DISPLAY_MS,
+    MIDPLAY_SPINNER_GRACE_MS,
     TV_PROGRESS_THROTTLE_MS,
     MOBILE_PROGRESS_THROTTLE_MS,
     BUFFERING_DEBOUNCE_MS,
@@ -390,6 +391,19 @@ export default function PlayerScreen() {
     }, []);
     const [currentSeason, setCurrentSeason] = useState(season !== undefined ? Number(season) : 1);
     const [currentEpisode, setCurrentEpisode] = useState(episode !== undefined ? Number(episode) : 1);
+    // Keep internal season/episode in sync when the route params change (e.g.
+    // the Player screen is reused for another episode). Only reacts to prop
+    // changes so it never fights the internal next-episode switch state.
+    const prevRouteSeasonEpisodeRef = useRef({ season, episode });
+    useEffect(() => {
+        const prev = prevRouteSeasonEpisodeRef.current;
+        if (prev.season === season && prev.episode === episode) return;
+        prevRouteSeasonEpisodeRef.current = { season, episode };
+        const propSeason = season !== undefined && season !== null ? Number(season) : null;
+        const propEpisode = episode !== undefined && episode !== null ? Number(episode) : null;
+        if (Number.isFinite(propSeason)) setCurrentSeason(propSeason);
+        if (Number.isFinite(propEpisode)) setCurrentEpisode(propEpisode);
+    }, [season, episode]);
     const initialEpisodes = useMemo(() => {
         if (Array.isArray(meta?.videos) && meta.videos.length > 0) return meta.videos;
         if (Array.isArray(route.params?.episodeList) && route.params.episodeList.length > 0) return route.params.episodeList;
@@ -1273,6 +1287,10 @@ export default function PlayerScreen() {
     // ever restoring isBuffering=true (which re-shows the overlay when audio
     // is already playing). Set permanently on first overlay dismiss.
     const overlayDismissedRef = useRef(false);
+    // Timestamp of the actual overlay dismissal. Used to grant a short grace
+    // window before the mid-play spinner is allowed to appear, so a slow video
+    // decoder does not flash a round spinner right after the intro fades out.
+    const overlayDismissedAtRef = useRef(0);
     // Wall-clock fallback: if VLC keeps reporting ct=0 for more than 2.5s but
     // progress callbacks ARE firing (audio is playing), force-dismiss the overlay.
     const overlayFallbackTimerRef = useRef(null);
@@ -1311,6 +1329,7 @@ export default function PlayerScreen() {
         progressTicksRef.current = 0;
         isFirstFrameRenderedRef.current = false;
         overlayDismissedRef.current = false;
+        overlayDismissedAtRef.current = 0;
         isResolvingNextEpRef.current = false;
         vlcNativeDurationRef.current = 0;
         isVlcSeekableRef.current = true;
@@ -1757,7 +1776,12 @@ export default function PlayerScreen() {
         return () => {
             isCancelled = true;
         };
-    }, [routeId, currentSeason, currentEpisode, safeUrl, title, mediaTitle, getEffectiveDuration]);
+        // NOTE: getEffectiveDuration must NOT be a dependency here. Its identity
+        // changes on every `duration` / route.params update, which re-ran this
+        // effect mid-playback, re-read Continue Watching progress and issued a
+        // second seek — causing episodes to jump back to a stale position right
+        // after starting (especially next-episode / resume flows).
+    }, [routeId, currentSeason, currentEpisode, safeUrl, title, mediaTitle]);
 
     const saveCurrentProgress = useCallback((pos, dur, silent = false) => {
         if (!routeId || !safeUrl) return Promise.resolve();
@@ -2419,12 +2443,13 @@ export default function PlayerScreen() {
                     useNativeDriver: true,
                 }).start();
             } else if (showInitialLoad) {
-                // Smoothly wipe the title/logo from 0 to ~0.9 — sized so the
-                // reveal is nearly complete when the MIN_OVERLAY_DISPLAY_MS
-                // window ends and dismissal fades the overlay out.
+                // Smoothly wipe the title/logo from 0 to ~0.9. Duration is kept
+                // just under MIN_OVERLAY_DISPLAY_MS (1400ms) so the wipe finishes
+                // naturally before dismissal instead of jumping/snapping when the
+                // overlay fades out.
                 Animated.timing(progressAnim, {
                     toValue: 0.9,
-                    duration: 3200,
+                    duration: 1100,
                     easing: Easing.out(Easing.ease),
                     useNativeDriver: true,
                 }).start();
@@ -2527,6 +2552,7 @@ export default function PlayerScreen() {
         }
 
         overlayDismissedRef.current = true;
+        overlayDismissedAtRef.current = Date.now();
 
         if (overlayDismissTimerRef.current) {
             clearTimeout(overlayDismissTimerRef.current);
@@ -2588,11 +2614,24 @@ export default function PlayerScreen() {
     }, []);
 
     const onVlcPlaying = useCallback(() => {
-        isFirstFrameRenderedRef.current = true;
+        // Do NOT mark the first frame here. VLC fires onPlaying when the playback
+        // clock starts (audio), which can be 0.5–2s before the first video frame
+        // is decoded. Marking it here dismissed the cinematic overlay early and
+        // exposed a blank surface plus the mid-play spinner. First-frame marking
+        // lives in onVlcProgress where the position genuinely advances.
         cancelErrorDebounce();
         cancelAutoRetry();
         lastProgressRealTimeMsRef.current = Date.now();
         clearBufferingUi();
+        // Safety net: some VLC builds report "playing" but never emit progress.
+        // Keep a fallback so the cinematic overlay can never get stuck on screen.
+        if (!overlayDismissedRef.current && !overlayFallbackTimerRef.current) {
+            const playingFallbackMs = isLocalFileRef.current ? 1500 : (Platform.isTV ? 12000 : 9000);
+            overlayFallbackTimerRef.current = setTimeout(() => {
+                overlayFallbackTimerRef.current = null;
+                dismissInitialOverlay();
+            }, playingFallbackMs);
+        }
         if (hasLandedAtResumeTarget()) {
             dismissInitialOverlay();
         }
@@ -2978,6 +3017,8 @@ export default function PlayerScreen() {
                                 lastProgressRealTimeMs: lastProgressRealTimeMsRef.current,
                                 lastSeekIssuedMs: lastSeekIssuedMsRef.current,
                                 isPlaying: isPlayingRef.current,
+                                overlayDismissedAtMs: overlayDismissedAtRef.current,
+                                postDismissGraceMs: MIDPLAY_SPINNER_GRACE_MS,
                             })) {
                                 setIsBuffering(true);
                             }
@@ -5093,8 +5134,10 @@ export default function PlayerScreen() {
         }
         setIsPlaying(false);
         setIsBuffering(true);
-        setCurrentSeason(targetS);
-        setCurrentEpisode(targetE);
+        // Season/episode state is applied only AFTER the target stream resolves
+        // (success paths below). Updating it here made routeId, nextEpisodeObj
+        // and background prefetch point at the new episode while the old video
+        // was still playing during the resolve window (up to 20s).
 
         try {
             // 1. Save continue watching progress / advance card for previous episode
@@ -5506,6 +5549,9 @@ export default function PlayerScreen() {
 
             // 4. Fallback: dismiss loading overlay gracefully and restore previous episode state
             clearNextEpTimeout();
+            // Clear the pending start-from-zero marker so it can't suppress a
+            // future resume for this episode after a failed switch.
+            forceStartFromZeroKeyRef.current = null;
             setCurrentSeason(prevSeason);
             setCurrentEpisode(prevEpisode);
             if (route.params) {
@@ -5592,10 +5638,16 @@ export default function PlayerScreen() {
         torrentFiles,
         navigation,
         resetInitialLoadState,
+        resetSubtitles,
         route.params,
         meta,
         id,
         addons,
+        sortedEpisodes,
+        streamsList,
+        selectedStreamIndex,
+        selectedQuality,
+        saveCurrentProgress,
         cancelErrorDebounce,
         cancelAutoRetry,
         exitOpacity
@@ -5763,10 +5815,18 @@ export default function PlayerScreen() {
         }
         const dur = getEffectiveDuration();
         const ct = seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : lastProgressTimeRef.current);
-        // A video is truly finished only if duration is valid and playback is near the end (within 30s or past 90%)
-        let isLegitimateEnd = dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90);
-        if (dur > 0 && dur <= 60 && (ct >= Math.max(0, dur - 3) || ct / dur >= 0.90)) {
-            isLegitimateEnd = true;
+        // A video is truly finished only if playback is near the end. When the
+        // duration is unknown (dur <= 0 — common for progressive/partial streams
+        // that never report a length), an onEnd after real playback is the real
+        // end; treating it as premature caused a remount loop that never advanced
+        // to the next episode.
+        let isLegitimateEnd;
+        if (dur > 60) {
+            isLegitimateEnd = ct >= dur - 30 || ct / dur >= 0.90;
+        } else if (dur > 0) {
+            isLegitimateEnd = ct >= Math.max(0, dur - 3) || ct / dur >= 0.90;
+        } else {
+            isLegitimateEnd = ct > 30;
         }
 
         if (!isLegitimateEnd) {
@@ -6758,7 +6818,7 @@ export default function PlayerScreen() {
                 )}
 
                 {/* Modernized Floating "Next Episode" Glass Card */}
-                {shouldShowNextEpCard && (
+                {shouldShowNextEpCard && !isInitialLoading && (
                     <Animated.View
                         style={[
                             styles.nextEpisodeCard,

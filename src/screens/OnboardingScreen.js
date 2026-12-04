@@ -185,7 +185,7 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
       <View style={styles.featuresList}>
         {(step.features || []).map((feature, index) => (
           <View
-            key={index}
+            key={feature?.title || feature?.icon || index}
             style={[styles.featureCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
           >
             <View style={[styles.featureIcon, { backgroundColor: theme.colors.primaryLight }]}>

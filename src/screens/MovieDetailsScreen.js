@@ -1007,7 +1007,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 <View style={styles.genreRow}>
                   {genres.map((g, i) => (
                     <View
-                      key={i}
+                      key={typeof g === 'string' ? g : (g?.name || i)}
                       style={[
                         styles.genrePill,
                         {
@@ -1040,7 +1040,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                         if (!name) return null;
                         return (
                           <View
-                            key={i}
+                            key={name}
                             style={[
                               styles.crewPill,
                               {

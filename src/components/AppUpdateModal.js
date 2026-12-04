@@ -152,7 +152,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                                     const displayText = isBullet ? textWithoutBullet : cleanLine;
 
                                     return (
-                                        <View key={idx} style={styles.changelogLineWrap}>
+                                        <View key={`${idx}-${displayText.slice(0, 24)}`} style={styles.changelogLineWrap}>
                                             {isBullet ? (
                                                 <View style={[styles.bulletDot, { backgroundColor: accentColor }]} />
                                             ) : null}

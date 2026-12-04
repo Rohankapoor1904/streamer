@@ -32,10 +32,15 @@ import { settingsLanguageToCode, languageLabels } from '../utils/languages';
 import AnimatedCard from '../components/AnimatedCard';
 import LanguagePill from '../components/LanguagePill';
 import { getReleaseStatusInfo } from '../utils/releaseStatus';
-
-const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
-const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
-const EMBEDDED_GATEWAY_TARGET = '127.0.0.1:3045';
+import {
+  GATEWAY_HOST_KEY,
+  LOOPBACK_HOST_PATTERN,
+  EMBEDDED_GATEWAY_TARGET,
+  parseGatewayTarget,
+  buildGatewayTorrentUrl,
+  resolvePlayableUrl,
+  extractStreamSpecs,
+} from '../utils/streamPlayback';
 
 const normalizeStreamForUI = (stream) => {
   // 1. Detect loopback
@@ -143,54 +148,6 @@ const getStreamDedupKey = (stream) => {
 };
 
 
-const normalizeGatewayHost = (value) => {
-  if (!value || typeof value !== 'string') return '';
-  return value.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-};
-
-const rewriteLoopbackUrl = (rawUrl, replacementHost) => {
-  if (!rawUrl || !replacementHost) return rawUrl;
-  try {
-    const parsed = new URL(rawUrl);
-    if (!LOOPBACK_HOST_PATTERN.test(parsed.hostname)) return rawUrl;
-    parsed.hostname = replacementHost;
-    return parsed.toString();
-  } catch (_) { return rawUrl; }
-};
-
-const parseGatewayTarget = (value) => {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  try {
-    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    const parsed = new URL(withScheme);
-    if (!parsed.hostname) return null;
-    const port = Number(parsed.port);
-    return { host: parsed.hostname, port: Number.isInteger(port) && port > 0 ? port : 3045 };
-  } catch (_) {
-    const cleaned = trimmed.replace(/^https?:\/\//i, '').split('/')[0];
-    const [host, rawPort] = cleaned.split(':');
-    const port = Number(rawPort);
-    if (!host) return null;
-    return { host, port: Number.isInteger(port) && port > 0 ? port : 3045 };
-  }
-};
-
-const buildGatewayTorrentUrl = (target, infoHash, fileIdx, trackers = []) => {
-  if (!target || !target.host || !infoHash) return '';
-  const queryParts = [`infoHash=${encodeURIComponent(infoHash)}`];
-  if (fileIdx !== undefined && fileIdx !== null && `${fileIdx}` !== '') {
-    queryParts.push(`fileIdx=${encodeURIComponent(String(fileIdx))}`);
-  }
-  if (Array.isArray(trackers)) {
-    trackers.forEach((t) => {
-      if (typeof t === 'string' && t.trim()) queryParts.push(`tr=${encodeURIComponent(t.trim())}`);
-    });
-  }
-  return `http://${target.host}:${target.port}/api/stream?${queryParts.join('&')}`;
-};
-
 const QUALITY_COLORS = {
   '4K':    '#F59E0B',   // Cinema Amber for 4K
   '2160p': '#F59E0B',
@@ -226,34 +183,6 @@ const getQualityColor = (quality) => {
     if (quality.toUpperCase().includes(key.toUpperCase())) return color;
   }
   return null;
-};
-
-const resolvePlayableUrl = async (rawUrl) => {
-  if (!rawUrl) return rawUrl;
-  try {
-    const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
-    const normalizedHost = normalizeGatewayHost(storedHost || '');
-    if (normalizedHost) {
-      return rewriteLoopbackUrl(rawUrl, normalizedHost);
-    }
-    // Gateway binds loopback only (127.0.0.1); keep loopback URLs untouched.
-    return rawUrl;
-  } catch (_) { return rawUrl; }
-};
-
-const extractStreamSpecs = (title) => {
-  if (!title || typeof title !== 'string') return [];
-  const specs = [];
-  const upper = title.toUpperCase();
-  if (upper.includes('10BIT') || upper.includes('10-BIT')) specs.push('10-Bit');
-  if (upper.includes('HEVC') || upper.includes('X265') || upper.includes('H.265') || upper.includes('H265')) specs.push('HEVC');
-  if (upper.includes('HDR10+') || upper.includes('HDR10') || upper.includes('HDR')) specs.push('HDR');
-  if (upper.includes('DOLBY VISION') || upper.includes('DV') || upper.includes('DOVI')) specs.push('DV');
-  if (upper.includes('ATMOS')) specs.push('Atmos');
-  else if (upper.includes('DDP5.1') || upper.includes('DDP 5.1') || upper.includes('DD5.1') || upper.includes('DD 5.1') || upper.includes('5.1')) specs.push('5.1 Audio');
-  if (upper.includes('DUAL AUDIO') || upper.includes('DUAL-AUDIO')) specs.push('Dual Audio');
-  else if (upper.includes('MULTI AUDIO') || upper.includes('MULTI-AUDIO')) specs.push('Multi Audio');
-  return specs;
 };
 
 const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongPress }) => {

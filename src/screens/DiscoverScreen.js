@@ -1730,7 +1730,7 @@ const DiscoverScreen = ({ navigation }) => {
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                                 {searchHistory.map((hist, idx) => (
                                     <TouchableOpacity
-                                        key={idx}
+                                        key={hist || idx}
                                         style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: theme.colors.cardBackgroundAlt || 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: theme.colors.glassBorder }}
                                         onPress={() => setQuery(hist)}
                                     >
