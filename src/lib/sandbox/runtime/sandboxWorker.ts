@@ -237,6 +237,15 @@ axios.defaults.adapter = sandboxAxiosAdapter;
 
 const Crypto = createCryptoShim(rpc);
 
+const Aes = Object.freeze({
+  sha1: (input: unknown) =>
+    Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA1, String(input ?? '')),
+  sha256: (input: unknown) =>
+    Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, String(input ?? '')),
+  sha512: (input: unknown) =>
+    Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA512, String(input ?? '')),
+});
+
 let providerGlobal: Record<string, unknown> = {};
 
 const kvStore = Object.freeze({
@@ -256,6 +265,7 @@ const providerContext = Object.freeze({
   axios,
   cheerio,
   Crypto,
+  Aes,
   commonHeaders: {} as Record<string, string>,
   getBaseUrl: (providerValue: string) =>
     rpc<string>('getBaseUrl', {providerValue}),

@@ -159,6 +159,18 @@ export const deleteCookie = async (url, name) => {
   } catch (_) {}
 };
 
+export const clearSiteCookies = async (url) => {
+  if (!url) return;
+  try {
+    const existing = await getCookieObjects(url);
+    for (const cookie of existing) {
+      if (cookie?.name) {
+        await deleteCookie(url, cookie.name);
+      }
+    }
+  } catch (_) {}
+};
+
 export const clearAllCookies = async () => {
   const CookieManager = getCookieManager();
   if (CookieManager) {
@@ -169,6 +181,12 @@ export const clearAllCookies = async () => {
   }
   try {
     await AsyncStorage.removeItem(COOKIES_STORAGE_KEY);
+  } catch (_) {}
+  try {
+    const { clearAllJarCookies } = require('../lib/sandbox/providerCookieJar');
+    if (typeof clearAllJarCookies === 'function') {
+      await clearAllJarCookies();
+    }
   } catch (_) {}
 };
 

@@ -433,7 +433,7 @@ const getOrCreateSession = async (infoHash, trackers) => {
         maxConns: IS_TV_DEVICE ? 45 : 100,
         maxWebConns: IS_TV_DEVICE ? 4 : 12,
         destroyStoreOnDestroy: true,
-        storeCacheSlots: IS_TV_DEVICE ? 16 : 32,
+        storeCacheSlots: IS_TV_DEVICE ? 24 : 48,
       });
       torrent.on('error', (err) => {
         log(`[Gateway] torrent ${infoHash} error: ${(err && err.message) || err}`);
@@ -638,16 +638,13 @@ const streamFile = async (req, res, session, fileIdx) => {
   const firstPiece = pieceLength ? Math.floor(globalStart / pieceLength) : 0;
   // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
   // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
-  const numCritical = pieceLength ? Math.min(6, Math.ceil((5 * 1024 * 1024) / pieceLength)) : 3;
+  const numCritical = pieceLength ? Math.min(8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
   try { session.torrent.critical(firstPiece, firstPiece + numCritical); } catch (_) { }
   if (pieceLength) {
     const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
-    // Prioritize a forward sliding window (up to 45 pieces ~90MB) rather than the
-    // entire file. This prevents scattering downloads across 2000+ pieces and ensures
-    // consecutive playback buffer pieces arrive in immediate sequence.
-    // SEEK FIX: the window is MOVED to the new playhead (old one deselected) so a
-    // seek no longer leaves the pre-seek window competing for bandwidth.
-    const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 20 : 45));
+    // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
+    // so consecutive playback buffer pieces arrive cleanly in sequence.
+    const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 25 : 64));
     setReadAheadWindow(session, firstPiece, forwardWindow);
     session._lastRangeStartPiece = firstPiece;
   }
@@ -686,7 +683,7 @@ const streamFile = async (req, res, session, fileIdx) => {
     // This halves CPU time during the warm-up phase on TV SoCs where spinning
     // the piece-check loop at 300 ms is enough to delay DHT peer discovery.
     const isLargeFile = file.length > 2 * 1024 * 1024 * 1024;
-    const POLL_INTERVAL = (IS_TV_DEVICE || isLargeFile) ? 500 : 300;
+    const POLL_INTERVAL = (IS_TV_DEVICE || isLargeFile) ? 300 : 120;
     const check = () => {
       if (req.destroyed || res.destroyed) { resolve(); return; } // client disconnected
       try {

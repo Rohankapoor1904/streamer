@@ -1077,7 +1077,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               <View style={[styles.separator, { backgroundColor: theme.colors.borderLight || theme.colors.border }]} />
 
               {/* Series Controls: Season & Episodes */}
-              {mediaType === 'series' && (
+              {isSeries && (
                 <View style={styles.seriesControls}>
                   {/* Season Switcher Pills */}
                   {meta.videos && (

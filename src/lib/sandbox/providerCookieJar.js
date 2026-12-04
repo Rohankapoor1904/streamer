@@ -17,6 +17,7 @@ const STORAGE_PREFIX = '@adm_provider_cookies_';
 
 // author -> AuthorJar
 const inMemoryJars = new Map();
+const hydrationPromises = new Map();
 
 export const providerAuthor = (author) => {
   if (!author || typeof author !== 'string') return 'default';
@@ -58,25 +59,53 @@ const pathMatches = (requestPath, cookiePath) => {
   return requestPath.startsWith(normalized.endsWith('/') ? normalized : `${normalized}/`);
 };
 
+const mergeJarEntries = (persisted, current) => {
+  const merged = {};
+  for (const domain of Object.keys(persisted || {})) {
+    if (persisted[domain] && typeof persisted[domain] === 'object') {
+      merged[domain] = { ...persisted[domain] };
+    }
+  }
+  for (const domain of Object.keys(current || {})) {
+    if (current[domain] && typeof current[domain] === 'object') {
+      merged[domain] = { ...(merged[domain] || {}), ...current[domain] };
+    }
+  }
+  return merged;
+};
+
+export const ensureJarHydrated = (authorRaw) => {
+  const author = providerAuthor(authorRaw);
+  const existing = hydrationPromises.get(author);
+  if (existing) {
+    return existing;
+  }
+  if (!inMemoryJars.has(author)) {
+    inMemoryJars.set(author, {});
+  }
+  const promise = AsyncStorage.getItem(`${STORAGE_PREFIX}${author}`)
+    .then((raw) => {
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            const current = inMemoryJars.get(author) || {};
+            inMemoryJars.set(author, mergeJarEntries(parsed, current));
+          }
+        } catch (_) {}
+      }
+      return inMemoryJars.get(author) || {};
+    })
+    .catch(() => inMemoryJars.get(author) || {});
+  hydrationPromises.set(author, promise);
+  return promise;
+};
+
 const readJarSync = (author) => {
   let jar = inMemoryJars.get(author);
   if (!jar) {
-    jar = {};
-    inMemoryJars.set(author, jar);
-    // Background hydrate from AsyncStorage
-    AsyncStorage.getItem(`${STORAGE_PREFIX}${author}`)
-      .then((raw) => {
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object') {
-              const current = inMemoryJars.get(author) || {};
-              inMemoryJars.set(author, { ...parsed, ...current });
-            }
-          } catch (_) {}
-        }
-      })
-      .catch(() => {});
+    ensureJarHydrated(author);
+    jar = inMemoryJars.get(author) || {};
   }
   return jar;
 };
@@ -400,5 +429,18 @@ export const deleteJarCookie = (authorRaw, url, name) => {
 export const clearJarCookies = (authorRaw) => {
   const author = providerAuthor(authorRaw);
   inMemoryJars.delete(author);
+  hydrationPromises.delete(author);
   AsyncStorage.removeItem(`${STORAGE_PREFIX}${author}`).catch(() => {});
+};
+
+export const clearAllJarCookies = async () => {
+  inMemoryJars.clear();
+  hydrationPromises.clear();
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const jarKeys = (keys || []).filter(k => typeof k === 'string' && k.startsWith(STORAGE_PREFIX));
+    if (jarKeys.length > 0) {
+      await AsyncStorage.multiRemove(jarKeys);
+    }
+  } catch (_) {}
 };

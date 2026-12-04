@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { useWafStore } from './wafStore';
 import { buildCookieString, getCookies, pickUserAgent, deleteCookie } from './cookieManager';
+import { ensureJarHydrated, getJarCookieMap, deleteJarCookie, storeJarCookies, providerAuthor } from '../lib/sandbox/providerCookieJar';
 
 const isIOS = Platform.OS === 'ios';
 
@@ -22,6 +23,9 @@ const pendingRequests = {};
 const blockedDomains = new Map(); // domain -> expiresAt
 const lastResolvedTimes = new Map(); // domain -> timestamp
 let wafSuppressedUntil = 0;
+let wafSerialTail = Promise.resolve();
+let wafWaitingCount = 0;
+const MAX_WAF_WAITERS = 4;
 
 export const markDomainBlocked = (url, durationMs = 5 * 60 * 1000) => {
   if (!url) return;
@@ -32,11 +36,14 @@ export const markDomainBlocked = (url, durationMs = 5 * 60 * 1000) => {
   } catch (_) {}
 };
 
-export const markDomainResolved = (url) => {
+export const markDomainResolved = (url, authorRaw = 'default') => {
   if (!url) return;
   try {
     const hostname = url.includes('://') ? url.split('/')[2].toLowerCase() : url.toLowerCase();
-    lastResolvedTimes.set(hostname, Date.now());
+    const author = providerAuthor(authorRaw);
+    const now = Date.now();
+    lastResolvedTimes.set(`${author}:${hostname}`, now);
+    lastResolvedTimes.set(hostname, now);
   } catch (_) {}
 };
 
@@ -75,8 +82,11 @@ export const openWebView = (url, options) => {
     return Promise.reject(new Error('WAF_SUPPRESSED'));
   }
 
+  const author = providerAuthor(options?.author);
   const userAgent = pickUserAgent(options?.headers) || CLEAN_ANDROID_UA;
-  const cacheKey = options?.waitForCookie ? `${hostname}:${options.waitForCookie}` : hostname;
+  const cacheKey = options?.waitForCookie
+    ? `${author}:${hostname}:${options.waitForCookie}`
+    : `${author}:${hostname}`;
 
   // Request coalescing: if a WAF resolution is already pending for this domain/cookie, return its promise
   if (cacheKey in pendingRequests) {
@@ -85,14 +95,31 @@ export const openWebView = (url, options) => {
   }
 
   const execute = async () => {
-    const lastResolved = lastResolvedTimes.get(hostname) || 0;
-    const isFresh = Date.now() - lastResolved < 90 * 1000; // 90s freshness grace period
+    // Re-check domain block & global suppression after waiting in the serial queue
+    if (isDomainBlocked(url)) {
+      return Promise.reject(new Error('DOMAIN_BLOCKED'));
+    }
+    if (!options?.force && Date.now() < wafSuppressedUntil) {
+      return Promise.reject(new Error('WAF_SUPPRESSED'));
+    }
 
-    // If cookie already exists and was recently resolved, return it immediately without opening dialog
-    if (options?.waitForCookie) {
-      const cookieMap = await getCookies(url);
-      if (cookieMap[options.waitForCookie] && (isFresh || !options?.force)) {
-        console.log(`[wafResolver] Reusing existing ${options.waitForCookie} cookie for ${hostname}`);
+    const authorResolvedKey = `${author}:${hostname}`;
+    const lastResolved = lastResolvedTimes.get(authorResolvedKey) || lastResolvedTimes.get(hostname) || 0;
+    const isFresh = Date.now() - lastResolved < 10 * 60 * 1000; // 10m freshness grace period
+
+    // Reuse valid solved cookies in the per-author jar or native store without
+    // spawning another WebView challenge unless force: true is requested.
+    await ensureJarHydrated(author);
+    const jarMap = getJarCookieMap(author, url);
+    const nativeMap = await getCookies(url);
+    const cookieMap = { ...nativeMap, ...jarMap };
+    const awaitedCookie = options?.waitForCookie || 'cf_clearance';
+
+    if (!options?.force) {
+      const hasAwaitedCookie = Boolean(cookieMap[awaitedCookie]);
+      const hasNonCookieFreshSession = !options?.waitForCookie && isFresh && Object.keys(cookieMap).length > 0;
+      if (hasAwaitedCookie || hasNonCookieFreshSession) {
+        console.log(`[wafResolver] Reusing existing ${hasAwaitedCookie ? awaitedCookie : 'session'} cookie for ${hostname}`);
         const cookiesStr = buildCookieString(cookieMap);
         return {
           data: '',
@@ -103,10 +130,11 @@ export const openWebView = (url, options) => {
           userAgent,
         };
       }
-      // Only delete old cookie if not fresh
-      if (!isFresh) {
-        await deleteCookie(url, options.waitForCookie);
-      }
+    }
+
+    if (options?.force && options?.waitForCookie) {
+      deleteJarCookie(author, url, options.waitForCookie);
+      await deleteCookie(url, options.waitForCookie);
     }
 
     // Do not queue more than 1 modal dialog if one is already being presented
@@ -118,25 +146,64 @@ export const openWebView = (url, options) => {
 
     return new Promise((resolve, reject) => {
       useWafStore.getState().enqueue({
+        ...options,
         url,
+        author,
+        // Run verification silently in the background WebView by default so
+        // automated checks resolve without interrupting playback/browsing.
+        // Callers can still opt into an interactive prompt with isBackground: false.
         isBackground: options?.isBackground ?? true,
         resolve: (res) => {
-          markDomainResolved(url);
+          const resolvedUrl = res?.url || url;
+          let resolvedHost = hostname;
+          try {
+            resolvedHost = new URL(resolvedUrl).hostname.toLowerCase();
+          } catch (_) {}
+          const entries = [];
+          if (res?.cookieMap && typeof res.cookieMap === 'object') {
+            for (const [name, value] of Object.entries(res.cookieMap)) {
+              if (name) {
+                entries.push({ name, value: String(value ?? ''), domain: resolvedHost, path: '/' });
+              }
+            }
+          } else if (typeof res?.cookies === 'string' && res.cookies.trim()) {
+            for (const part of res.cookies.split(';')) {
+              const idx = part.indexOf('=');
+              if (idx > 0) {
+                const name = part.slice(0, idx).trim();
+                const value = part.slice(idx + 1).trim();
+                if (name) entries.push({ name, value, domain: resolvedHost, path: '/' });
+              }
+            }
+          }
+          if (entries.length > 0) {
+            storeJarCookies(author, resolvedUrl, entries);
+          }
+          markDomainResolved(url, author);
           resolve({
             ...res,
             cookie: res.cookies,
           });
         },
         reject,
-        ...options,
       });
     });
   };
 
-  const promise = execute();
+  if (wafWaitingCount >= MAX_WAF_WAITERS) {
+    return Promise.reject(new Error('WAF_DIALOG_BUSY'));
+  }
+  wafWaitingCount += 1;
+
+  const promise = wafSerialTail.then(
+    () => execute(),
+    () => execute(),
+  );
+  wafSerialTail = promise.catch(() => {});
   pendingRequests[cacheKey] = promise;
 
   promise.finally(() => {
+    wafWaitingCount = Math.max(0, wafWaitingCount - 1);
     if (pendingRequests[cacheKey] === promise) {
       delete pendingRequests[cacheKey];
     }

@@ -89,11 +89,16 @@ if (-not (Try-ClearOldApks $releaseDir)) {
     exit 1
 }
 
-# Clean stale Metro/AAPT2 packaged raw resources to ensure no stale TTF/icon fonts persist
+# Clean stale Metro/AAPT2 packaged raw resources AND merged/processed resource dirs
+# so deleted generated/res never gets paired with a stale mergeReleaseResources cache.
 Write-Output 'Clearing stale packaged resources...'
 $staleResDirs = @(
     (Join-Path $PSScriptRoot 'android\app\build\generated\res'),
     (Join-Path $PSScriptRoot 'android\app\build\intermediates\packaged_res'),
+    (Join-Path $PSScriptRoot 'android\app\build\intermediates\merged_res\release'),
+    (Join-Path $PSScriptRoot 'android\app\build\intermediates\processed_res\release'),
+    (Join-Path $PSScriptRoot 'android\app\build\intermediates\linked_resources_binary_format\release'),
+    (Join-Path $PSScriptRoot 'android\app\build\intermediates\optimized_processed_res\release'),
     (Join-Path $PSScriptRoot 'android\app\build\intermediates\incremental')
 )
 foreach ($dir in $staleResDirs) {
@@ -110,12 +115,45 @@ Get-ChildItem -Path (Join-Path $PSScriptRoot 'nodejs-assets\nodejs-project\node_
 Remove-Item (Join-Path $PSScriptRoot 'nodejs-assets\nodejs-project\package-lock.json') -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $PSScriptRoot 'nodejs-assets\nodejs-project\pnpm-lock.yaml') -Force -ErrorAction SilentlyContinue
 
-# Run Gradle assembleRelease
+# Run Gradle assembleRelease without build-cache so deleted generated/res can never
+# pull an incomplete cached mergeReleaseResources artifact lacking icon TTF fonts.
 $env:NODE_ENV = 'production'
 Set-Location -Path (Join-Path $PSScriptRoot 'android')
-Write-Output 'Running: .\gradlew.bat assembleRelease --no-daemon'
-& .\gradlew.bat assembleRelease --no-daemon "-Dorg.gradle.java.home=$env:JAVA_HOME"
+Write-Output 'Running: .\gradlew.bat assembleRelease --no-daemon --no-build-cache'
+& .\gradlew.bat assembleRelease --no-daemon --no-build-cache "-Dorg.gradle.java.home=$env:JAVA_HOME"
 $buildExit = $LASTEXITCODE
+
+if ($buildExit -eq 0) {
+    Write-Output 'Verifying packaged icon/font TTF assets in release APKs...'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $builtApks = Get-ChildItem -Path (Join-Path $releaseDir '*.apk') -ErrorAction SilentlyContinue
+    if (-not $builtApks) {
+        Write-Error "No release APKs found in $releaseDir"
+        $buildExit = 1
+    } else {
+        foreach ($apk in $builtApks) {
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($apk.FullName)
+            try {
+                $bundleEntry = $zip.Entries | Where-Object { $_.FullName -eq 'assets/index.android.bundle' }
+                $resFonts = @($zip.Entries | Where-Object { $_.FullName -match '^res/.*\.ttf$' })
+                $largeResFonts = @($resFonts | Where-Object { $_.Length -ge 50000 })
+                if (-not $bundleEntry -or $bundleEntry.Length -le 0) {
+                    Write-Error "Missing assets/index.android.bundle in $($apk.Name)"
+                    $buildExit = 1
+                    break
+                }
+                if ($resFonts.Count -lt 15 -or $largeResFonts.Count -lt 10) {
+                    Write-Error "Missing bundled vector-icon/Inter TTF fonts in $($apk.Name) (found $($resFonts.Count) .ttf files, $($largeResFonts.Count) >= 50KB)"
+                    $buildExit = 1
+                    break
+                }
+                Write-Output ("  [OK] {0}: bundle={1} bytes, resTtf={2} (large={3})" -f $apk.Name, $bundleEntry.Length, $resFonts.Count, $largeResFonts.Count)
+            } finally {
+                $zip.Dispose()
+            }
+        }
+    }
+}
 
 # Restart OneDrive after build (only if the exe exists)
 Write-Output 'Restarting OneDrive (if available)...'

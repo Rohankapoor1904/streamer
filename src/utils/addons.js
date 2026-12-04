@@ -348,6 +348,10 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
             }
         }
         if (typeof activeResolver === 'function') {
+            const cachedInApp = getCachedResponse(cacheKey);
+            if (cachedInApp) {
+                return cachedInApp;
+            }
             const streams = await activeResolver({
                 type,
                 id: baseId,
@@ -356,7 +360,11 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
                 gatewayIp: addon?.gatewayIp,
                 signal,
             });
-            return Array.isArray(streams) ? streams : [];
+            const normalized = Array.isArray(streams) ? streams : [];
+            if (normalized.length > 0 && !signal?.aborted) {
+                setCachedResponse(cacheKey, normalized);
+            }
+            return normalized;
         }
 
         // Offline stubs (saved when a manifest fetch failed) have no baseUrl —
@@ -452,9 +460,13 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
             }
 
             if (!response.ok) {
-                // Retry once for server-side 5xx errors which are often transient
-                if (response.status >= 500) {
-                    await new Promise(r => setTimeout(r, 1500));
+                // Retry once for rate limits (429 on shared Wi-Fi IPs) and transient 5xx errors.
+                if (response.status === 429 || response.status >= 500) {
+                    const retryAfterSec = Number(response.headers?.get?.('retry-after'));
+                    const delayMs = response.status === 429 && Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                        ? Math.min(3000, retryAfterSec * 1000)
+                        : 1500;
+                    await new Promise(r => setTimeout(r, delayMs));
                     try {
                         response = await fetchOnce();
                     } catch (_) { return []; }

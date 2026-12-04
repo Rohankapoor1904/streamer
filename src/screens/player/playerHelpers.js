@@ -4,7 +4,6 @@
  */
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Network from 'expo-network';
 
 // --- Constants -----------------------------------------------------------------
 const CONTROL_HIDE_MS = 3500;
@@ -18,10 +17,10 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // which prevents flooding the JS thread and starving VLC bridge event handling.
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
-const BUFFERING_DEBOUNCE_MS = 650;
+const BUFFERING_DEBOUNCE_MS = 1100;
 const SEEK_SETTLE_TIMEOUT_MS = 5000;
-const POST_SEEK_STALL_COOLDOWN_MS = 8500;
-const PROGRESS_LIVENESS_WINDOW_MS = 900;
+const POST_SEEK_STALL_COOLDOWN_MS = 11000;
+const PROGRESS_LIVENESS_WINDOW_MS = 1400;
 // Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
 // rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
 const TV_INTERACTION_DEBOUNCE_MS = 300;
@@ -60,19 +59,23 @@ const TV_VLC_OPTIONS = [
     '--network-caching=3000',
     '--live-caching=3000',
     '--file-caching=2000',
+    '--prefetch-buffer-size=16384',
+    '--prefetch-read-size=1048576',
     '--input-fast-seek',
     '--drop-late-frames',
     '--skip-frames',
 ];
 
 // Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// 3000ms network caching ensures responsive playback without causing buffer underruns,
-// while drop-late-frames and skip-frames maintain audio/video sync on high-bitrate scene spikes.
+// 3000ms network caching keeps initial start responsive while prefetch read-ahead and
+// --http-reconnect prevent buffer underruns and keep audio/video synced.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_jni,mediacodec_ndk,all',
     '--network-caching=3000',
     '--live-caching=3000',
     '--file-caching=2000',
+    '--prefetch-buffer-size=32768',
+    '--prefetch-read-size=2097152',
     '--input-fast-seek',
     '--drop-late-frames',
     '--skip-frames',
@@ -97,6 +100,7 @@ const buildVlcInitOptions = (headers, isNetwork = true) => {
 
     const options = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
     if (isNetwork) {
+        options.push('--http-reconnect');
         if (referer) {
             options.push('--http-referrer=' + referer);
         }
@@ -491,26 +495,24 @@ const normalizeGatewayHost = (value) => {
 const resolvePlayableUrl = async (rawUrl) => {
     if (!rawUrl) return rawUrl;
     try {
+        const parsed = safeParseUrl(rawUrl);
+        if (!parsed || !LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname)) {
+            return rawUrl;
+        }
         const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
-        const normalizedHost = normalizeGatewayHost(storedHost || '');
-        if (normalizedHost) {
-            return rawUrl.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost|\[?::1\]?)([:/])/i, `$1${normalizedHost}$3`);
+        const target = parseGatewayTarget(storedHost || '');
+        if (target && target.host) {
+            const formattedHost = target.host.includes(':') && !target.host.startsWith('[')
+                ? `[${target.host}]`
+                : target.host;
+            const hasExplicitPort = /:(\d+)$/.test(normalizeGatewayHost(storedHost || ''));
+            const nextAuthority = hasExplicitPort
+                ? `${formattedHost}:${target.port}`
+                : `${formattedHost}${parsed.port ? `:${parsed.port}` : ''}`;
+            return rawUrl.replace(/^(https?:\/\/)([^/?#]+)/i, `$1${nextAuthority}`);
         }
-        const parsed = (() => { try { return new URL(rawUrl); } catch (_) { return null; } })();
-        if (parsed && LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname)) {
-            try {
-                let timer;
-                const ipInfo = await Promise.race([
-                    Network.getIpAddressAsync(),
-                    new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1500); }),
-                ]);
-                if (timer) clearTimeout(timer);
-                if (ipInfo && ipInfo !== '0.0.0.0' && ipInfo !== '127.0.0.1' && ipInfo !== '::1') {
-                    parsed.hostname = ipInfo.includes(':') && !ipInfo.startsWith('[') ? `[${ipInfo}]` : ipInfo;
-                    return parsed.toString();
-                }
-            } catch (_) {}
-        }
+        // Gateway binds loopback only (127.0.0.1); never rewrite loopback URLs to
+        // the device's Wi-Fi LAN IP when @adm_gateway_host_v1 is unset.
         return rawUrl;
     } catch (_) { return rawUrl; }
 };
@@ -619,8 +621,9 @@ const shouldShowMidPlayBuffering = ({
     nowMs,
     lastProgressRealTimeMs,
     lastSeekIssuedMs = 0,
+    isPlaying = true,
 }) => {
-    if (!overlayDismissed || !isBufferingSignal || lastBufferRate >= 100) {
+    if (!isPlaying || !overlayDismissed || !isBufferingSignal || lastBufferRate >= 100) {
         return false;
     }
     if (hasResumeWatchdog || pendingSeekActive) {
@@ -669,6 +672,48 @@ const shouldSuppressStallRecovery = ({
         return true;
     }
     return false;
+};
+
+/**
+ * Checks whether a loaded stream can be seeked safely without libVLC
+ * restarting unseekable or lengthless download-only links back to 0:00.
+ */
+const canSeekPlaybackStream = ({
+    effectiveDuration = 0,
+    nativeDuration = 0,
+    isSeekable = true,
+    isNetwork = true,
+    progressTicks = 0,
+    isLocalFile = false,
+}) => {
+    if (!Number.isFinite(effectiveDuration) || effectiveDuration <= 0) {
+        return { canSeek: false, reason: 'unknown-duration' };
+    }
+    if (isSeekable === false) {
+        return { canSeek: false, reason: 'unseekable-stream' };
+    }
+    if (isNetwork && !isLocalFile && progressTicks >= 4 && (!Number.isFinite(nativeDuration) || nativeDuration <= 0)) {
+        return { canSeek: false, reason: 'missing-native-duration' };
+    }
+    return { canSeek: true, reason: 'seekable' };
+};
+
+/**
+ * Computes the normalized libVLC seek ratio [0, 1] using VLC's reported
+ * container duration when available so metadata runtime mismatches don't skew seeks.
+ */
+const computeVlcSeekRatio = ({
+    targetSec = 0,
+    nativeDuration = 0,
+    effectiveDuration = 0,
+    seq = 0,
+    stepEpsilon = 1e-7,
+}) => {
+    const baseDur = Number.isFinite(nativeDuration) && nativeDuration > 0
+        ? nativeDuration
+        : (Number.isFinite(effectiveDuration) && effectiveDuration > 0 ? effectiveDuration : 0);
+    if (baseDur <= 0) return 0;
+    return clamp(targetSec / baseDur + (seq % 10) * stepEpsilon, 0, 1);
 };
 
 export {
@@ -722,4 +767,6 @@ export {
     evaluateSeekArrival,
     shouldShowMidPlayBuffering,
     shouldSuppressStallRecovery,
+    canSeekPlaybackStream,
+    computeVlcSeekRatio,
 };

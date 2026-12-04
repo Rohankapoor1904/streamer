@@ -487,6 +487,7 @@ const InlineStreamList = ({
           targetPostLink: stream.postLink || null,
           targetPostTitle: stream.postTitle || null,
           meta: meta,
+          episodeList: Array.isArray(meta?.videos) ? meta.videos : undefined,
         });
       } else if (stream.url) {
         const playableUrl = await resolvePlayableUrl(stream.url);
@@ -510,6 +511,7 @@ const InlineStreamList = ({
           targetPostLink: stream.postLink || null,
           targetPostTitle: stream.postTitle || null,
           meta: meta,
+          episodeList: Array.isArray(meta?.videos) ? meta.videos : undefined,
         });
       } else {
         Alert.alert('Stream Not Playable', 'The addon cannot provide a playable link for this stream.');
@@ -558,7 +560,7 @@ const InlineStreamList = ({
                   if (selectedStreamDetails.isTorrent) {
                     try { const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY); const parsedTarget = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_TARGET); const target = parsedTarget || parseGatewayTarget(EMBEDDED_GATEWAY_TARGET); downloadUrl = buildGatewayTorrentUrl(target, selectedStreamDetails.infoHash, selectedStreamDetails.fileIdx, selectedStreamDetails.trackers || []); } catch (_) { Alert.alert('Error', 'Could not parse gateway target for download.'); return; }
                   } else { downloadUrl = await resolvePlayableUrl(selectedStreamDetails.url); }
-                  if (downloadUrl) { const filenameHint = selectedStreamDetails.title || selectedStreamDetails.name || meta.name || 'Stream'; const sourceTag = selectedStreamDetails.isTorrent ? 'magnet' : 'stremio-discover'; const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint }); if (success) { setSelectedStreamDetails(null); Alert.alert('Download Added', `"${filenameHint}" added to queue.`); navigation.getParent()?.navigate('Download'); } }
+                  if (downloadUrl) { const filenameHint = selectedStreamDetails.title || selectedStreamDetails.name || meta.name || 'Stream'; const sourceTag = selectedStreamDetails.isTorrent ? 'magnet' : 'stremio-discover'; const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: selectedStreamDetails.headers || null }); if (success) { setSelectedStreamDetails(null); Alert.alert('Download Added', `"${filenameHint}" added to queue.`); navigation.getParent()?.navigate('Download'); } }
                 }}>
                   <Ionicons name="download-outline" size={18} color="#fff" />
                   <Text style={[localStyles.modalButtonText, { color: '#fff' }]}>Download</Text>

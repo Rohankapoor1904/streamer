@@ -13,10 +13,20 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useWafStore } from '../utils/wafStore';
 import {
   buildCookieString,
+  clearSiteCookies,
+  getCookieObjects,
   getCookies,
   saveCookies,
+  setCookieString,
   pickUserAgent,
 } from '../utils/cookieManager';
+import {
+  ensureJarHydrated,
+  getJarCookieHeader,
+  isPublicSuffix,
+  providerAuthor,
+  storeJarCookies,
+} from '../lib/sandbox/providerCookieJar';
 import {
   CLEAN_ANDROID_UA,
   markDomainBlocked,
@@ -39,14 +49,25 @@ const isAllowedNavigation = (targetUrl, requestUrl) => {
   const targetHost = getHostname(targetUrl);
   const requestHost = getHostname(requestUrl);
   if (!targetHost || !requestHost) return false;
-  return targetHost === requestHost || targetHost.endsWith(`.${requestHost}`);
+  if (targetHost === requestHost) return true;
+  if (isPublicSuffix(requestHost)) return false;
+  return targetHost.endsWith(`.${requestHost}`);
 };
 
 const GRAB_HTML_JS =
   '(function(){try{window.ReactNativeWebView.postMessage(JSON.stringify({__waf:true,html:document.documentElement.outerHTML}));}catch(e){}})(); true;';
 
-// Background silent resolution timeout (ms) before either skipping or showing modal
+// Silent resolution timeouts before either completing silently or escalating
 const SILENT_ATTEMPT_TIMEOUT_MS = 4000;
+const SILENT_BACKGROUND_TIMEOUT_MS = 8000;
+
+const isChallengeHtml = (html) => {
+  if (!html || typeof html !== 'string') return true;
+  if (/just a moment|checking your browser|cf-browser-verification|challenge-platform|attention required!?\s*\|?\s*cloudflare|verify you are human/i.test(html)) {
+    return true;
+  }
+  return html.trim().length < 200;
+};
 
 const WafWebViewDialog = () => {
   const [requests, setRequests] = useState(() => useWafStore.getState().requests);
@@ -70,39 +91,60 @@ const WafWebViewDialog = () => {
 
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
+  const [prepared, setPrepared] = useState(false);
   const webViewRef = useRef(null);
   const settledRef = useRef(false);
   const htmlRef = useRef('');
   const pendingResolveRef = useRef(false);
   const fallbackTimerRef = useRef(null);
-  const initialCookiesRef = useRef(new Set());
+  const settleTimerRef = useRef(null);
+  const initialCookiesRef = useRef({});
   const webViewReadyRef = useRef(false);
 
   const userAgent = pickUserAgent(request?.headers) || CLEAN_ANDROID_UA;
 
-  // Reset state on request change
+  // Reset state on request change and isolate WebView cookies to the requesting author
   useEffect(() => {
     settledRef.current = false;
     pendingResolveRef.current = false;
     htmlRef.current = '';
     setLoading(true);
     setShowModal(false);
+    setPrepared(false);
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     webViewReadyRef.current = false;
-    initialCookiesRef.current = new Set();
+    initialCookiesRef.current = {};
     let cancelled = false;
 
     if (request) {
       (async () => {
+        const author = providerAuthor(request.author);
+        await ensureJarHydrated(author);
+        await clearSiteCookies(request.url).catch(() => {});
+        const seed = getJarCookieHeader(author, request.url);
+        if (seed) {
+          await setCookieString(request.url, seed).catch(() => {});
+        }
         const cookieMap = await getCookies(request.url);
         if (!cancelled) {
-          initialCookiesRef.current = new Set(
-            Object.keys(cookieMap).filter(k => cookieMap[k] !== '')
-          );
+          initialCookiesRef.current = { ...cookieMap };
           webViewReadyRef.current = true;
+          setPrepared(true);
         }
       })();
     }
-  }, [request?.id]);
+
+    return () => {
+      cancelled = true;
+      if (settleTimerRef.current) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+    };
+  }, [request?.id, request?.author, request?.url]);
 
   const finalizeResolve = useCallback(
     async (req) => {
@@ -111,9 +153,32 @@ const WafWebViewDialog = () => {
         fallbackTimerRef.current = null;
       }
       try {
-        const cookieMap = await getCookies(req.url);
+        const [cookieObjects, cookieMap] = await Promise.all([
+          getCookieObjects(req.url),
+          getCookies(req.url),
+        ]);
         await saveCookies(req.url, cookieMap);
-        markDomainResolved(req.url);
+        let host = '';
+        try {
+          host = new URL(req.url).hostname;
+        } catch (_) {}
+        const author = providerAuthor(req.author);
+        storeJarCookies(
+          author,
+          req.url,
+          cookieObjects.map((cookie) => {
+            const expires = cookie?.expires ? Date.parse(cookie.expires) : NaN;
+            return {
+              name: cookie.name,
+              value: cookie.value,
+              domain: cookie.domain || host,
+              path: cookie.path,
+              secure: cookie.secure,
+              expiresAt: Number.isNaN(expires) ? null : expires,
+            };
+          }),
+        );
+        markDomainResolved(req.url, author);
         const cookies = buildCookieString(cookieMap);
         console.log(`[WafWebViewDialog] Resolved WAF silently/interactively for ${req.url} with ${Object.keys(cookieMap).length} cookies`);
         const result = {
@@ -130,6 +195,7 @@ const WafWebViewDialog = () => {
           e instanceof Error ? e : new Error('Failed to read page response')
         );
       } finally {
+        await clearSiteCookies(req.url).catch(() => {});
         setShowModal(false);
         useWafStore.getState().remove(req.id);
       }
@@ -137,17 +203,28 @@ const WafWebViewDialog = () => {
     [userAgent]
   );
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback((silentTimeout = false) => {
     if (!request || settledRef.current) return;
+    const isSilentTimeout = silentTimeout === true;
     settledRef.current = true;
     if (fallbackTimerRef.current) {
       clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
     }
-    // Mark domain blocked and suppress future modals for 5 minutes
-    markDomainBlocked(request.url, 5 * 60 * 1000);
-    suppressWaf(2 * 60 * 1000);
-    console.log(`[WafWebViewDialog] WAF challenge cancelled for ${request.url}`);
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    if (isSilentTimeout) {
+      // Background auto-solver could not clear this domain within the quiet window;
+      // cool down just this host briefly without globally suppressing unrelated sites.
+      markDomainBlocked(request.url, 60 * 1000);
+    } else {
+      // User dismissed an interactive challenge — back off both this domain and dialogs.
+      markDomainBlocked(request.url, 5 * 60 * 1000);
+      suppressWaf(2 * 60 * 1000);
+    }
+    console.log(`[WafWebViewDialog] WAF challenge cancelled (${isSilentTimeout ? 'background timeout' : 'user/hard cancel'}) for ${request.url}`);
     setShowModal(false);
     request.reject(new Error('WAF_DIALOG_CANCELLED'));
     useWafStore.getState().remove(request.id);
@@ -156,6 +233,10 @@ const WafWebViewDialog = () => {
   const resolveWithPage = useCallback(() => {
     if (!request || settledRef.current) return;
     settledRef.current = true;
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     const req = request;
     pendingResolveRef.current = true;
     webViewRef.current?.injectJavaScript(GRAB_HTML_JS);
@@ -171,16 +252,41 @@ const WafWebViewDialog = () => {
     (event) => {
       try {
         const msg = JSON.parse(event.nativeEvent.data);
-        if (msg && msg.__waf && typeof msg.html === 'string') {
-          htmlRef.current = msg.html;
-          if (pendingResolveRef.current && request) {
-            pendingResolveRef.current = false;
-            finalizeResolve(request);
+        if (msg && msg.__waf) {
+          if (msg.data !== undefined || msg.token !== undefined) {
+            if (!settledRef.current && request) {
+              settledRef.current = true;
+              const payload = msg.data !== undefined ? msg.data : msg.token;
+              htmlRef.current =
+                typeof payload === 'string'
+                  ? payload
+                  : JSON.stringify(payload);
+              finalizeResolve(request);
+            }
+            return;
+          }
+          if (typeof msg.html === 'string') {
+            htmlRef.current = msg.html;
+            if (pendingResolveRef.current && request) {
+              pendingResolveRef.current = false;
+              finalizeResolve(request);
+            } else if (
+              !settledRef.current &&
+              request &&
+              !request.waitForCookie &&
+              !isChallengeHtml(msg.html)
+            ) {
+              if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+              settleTimerRef.current = setTimeout(() => {
+                settleTimerRef.current = null;
+                resolveWithPage();
+              }, 500);
+            }
           }
         }
       } catch (_) {}
     },
-    [request, finalizeResolve]
+    [request, finalizeResolve, resolveWithPage]
   );
 
   // Background auto-detection of clearance cookie (polls every 800ms)
@@ -193,10 +299,9 @@ const WafWebViewDialog = () => {
     const poll = async () => {
       if (cancelled || settledRef.current || !webViewReadyRef.current) return;
       const cookieMap = await getCookies(url);
-      if (
-        cookieMap[cookieName] &&
-        !initialCookiesRef.current.has(cookieName)
-      ) {
+      const currentVal = cookieMap[cookieName];
+      const initialVal = initialCookiesRef.current[cookieName];
+      if (currentVal && (!initialVal || currentVal !== initialVal)) {
         console.log(`[WafWebViewDialog] Silent background solver detected "${cookieName}" -> auto resolving`);
         resolveWithPage();
       }
@@ -211,30 +316,31 @@ const WafWebViewDialog = () => {
   }, [request?.id, request?.waitForCookie, request?.url, resolveWithPage]);
 
   // Silent Mode Transition Timer:
-  // If background resolution does not auto-solve in 4 seconds:
-  // - If it's a background crawl/search -> silently drop it (0 user disruption)
-  // - If it's an explicit interactive request -> show the modal dialog
+  // Run silently in the background WebView up to the quiet window:
+  // - If it's a background request -> cleanly drop without showing any modal
+  // - If explicitly marked interactive (isBackground === false) -> present modal
   useEffect(() => {
     if (!request) return;
+    const waitMs = request.isBackground ? SILENT_BACKGROUND_TIMEOUT_MS : SILENT_ATTEMPT_TIMEOUT_MS;
     const silentTimer = setTimeout(() => {
       if (settledRef.current) return;
       if (request.isBackground) {
-        console.log(`[WafWebViewDialog] Background crawl WAF challenge unresolvable silently for ${request.url}. Silently skipping without modal.`);
-        cancel();
+        console.log(`[WafWebViewDialog] Background WAF challenge did not settle for ${request.url}; skipping silently.`);
+        cancel(true);
       } else {
         console.log(`[WafWebViewDialog] Interactive WAF challenge requires user input. Showing modal for ${request.url}`);
         setShowModal(true);
       }
-    }, SILENT_ATTEMPT_TIMEOUT_MS);
+    }, waitMs);
 
     return () => clearTimeout(silentTimer);
-  }, [request?.id, request?.isBackground, cancel]);
+  }, [request?.id, request?.isBackground, request?.url, cancel]);
 
   // Back button cancels dialog
   useEffect(() => {
     if (!request || !showModal) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      cancel();
+      cancel(false);
       return true;
     });
     return () => sub.remove();
@@ -243,14 +349,14 @@ const WafWebViewDialog = () => {
   // Optional hard timeout
   useEffect(() => {
     if (!request?.timeoutMs) return;
-    const timer = setTimeout(() => cancel(), request.timeoutMs);
+    const timer = setTimeout(() => cancel(Boolean(request.isBackground)), request.timeoutMs);
     return () => clearTimeout(timer);
   }, [request, cancel]);
 
   if (!request) return null;
 
-  // The WebView element that stays mounted in background or inside modal
-  const webViewElement = (
+  // The WebView element that stays mounted once prepared for the active author's jar
+  const webViewElement = prepared ? (
     <WebView
       ref={webViewRef}
       source={{ uri: request.url, headers: request.headers }}
@@ -263,16 +369,29 @@ const WafWebViewDialog = () => {
       onShouldStartLoadWithRequest={(navigationRequest) =>
         isAllowedNavigation(navigationRequest.url, request.url)
       }
-      injectedJavaScript={GRAB_HTML_JS}
+      injectedJavaScript={
+        request.injectedJavaScript
+          ? `${request.injectedJavaScript};\n${GRAB_HTML_JS}`
+          : GRAB_HTML_JS
+      }
       onMessage={onMessage}
-      onLoadStart={() => setLoading(true)}
+      onLoadStart={() => {
+        setLoading(true);
+        if (settleTimerRef.current) {
+          clearTimeout(settleTimerRef.current);
+          settleTimerRef.current = null;
+        }
+      }}
       onLoadEnd={() => {
         setLoading(false);
+        if (request.injectedJavaScript) {
+          webViewRef.current?.injectJavaScript(`${request.injectedJavaScript};\n true;`);
+        }
         webViewRef.current?.injectJavaScript(GRAB_HTML_JS);
       }}
       style={showModal ? styles.visibleWebView : styles.hiddenWebView}
     />
-  );
+  ) : null;
 
   // If not elevated to interactive modal, render WebView invisibly in background (Headless Solver)
   if (!showModal) {
@@ -289,7 +408,7 @@ const WafWebViewDialog = () => {
       animationType="fade"
       visible={true}
       transparent={true}
-      onRequestClose={cancel}>
+      onRequestClose={() => cancel(false)}>
       <View style={styles.overlay}>
         <View style={styles.container}>
           {/* Header */}
@@ -303,7 +422,7 @@ const WafWebViewDialog = () => {
                   'Complete the challenge below, then tap Done.'}
               </Text>
             </View>
-            <TouchableOpacity onPress={cancel} style={{ padding: 4 }}>
+            <TouchableOpacity onPress={() => cancel(false)} style={{ padding: 4 }}>
               <MaterialIcons name="close" size={24} color="#c1c4c9" />
             </TouchableOpacity>
           </View>

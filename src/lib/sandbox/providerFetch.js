@@ -3,6 +3,7 @@ import { NativeModules } from 'react-native';
 import { COMMON_HEADERS } from '../../utils/wafResolver';
 import {
   buildRequestCookieHeader,
+  ensureJarHydrated,
   storeSetCookies,
   updateRedirectCookieHeader,
   providerAuthor,
@@ -59,6 +60,7 @@ const normalizeHeaders = (entries) => {
     if (/[\r\n]/.test(key) || /[\r\n]/.test(String(value))) {
       throw new Error('Invalid header value');
     }
+    deleteHeader(merged, key);
     merged[key] = String(value);
   }
   return merged;
@@ -181,6 +183,7 @@ export const providerFetch = async (authorRaw, rawUrl, request, signal = null) =
       throw new Error('Provider request aborted');
     }
 
+    await ensureJarHydrated(author);
     const headers = normalizeHeaders(req?.headers ?? []);
     const body = req?.body ?? { kind: 'none' };
     if (

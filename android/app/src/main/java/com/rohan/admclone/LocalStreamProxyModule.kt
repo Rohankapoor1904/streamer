@@ -1,0 +1,917 @@
+package com.rohan.admclone
+
+import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.modules.network.OkHttpClientProvider
+import com.facebook.react.uimanager.ViewManager
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Local loopback HTTP proxy for libVLC progressive HTTP/HTTPS streams.
+ *
+ * Bridges two limitations in libVLC's built-in HTTP access module:
+ *  1. Forwards arbitrary custom HTTP headers (Origin, Authorization, Cookie, Referer, X-*)
+ *     through React Native's shared OkHttp ConnectionPool (HTTP/2 + keep-alive).
+ *  2. Automatically upgrades throttled single-connection Range streams (< 1.8 MB/s) into
+ *     ordered multi-connection parallel Range fetches (up to 4 concurrent workers with
+ *     429/503 host backoff), matching Vega's ParallelDataSource throughput.
+ */
+class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
+
+    companion object {
+        private const val PATH_PREFIX = "/local-stream-proxy/"
+        private const val MAX_REGISTERED_STREAMS = 32
+        private const val MAX_CONNECTIONS = 4
+        private const val SLOW_BYTES_PER_SECOND = 1_800_000L
+        private const val MEASURE_MIN_NANOS = 2_000_000_000L
+        private const val MEASURE_MIN_BYTES = 512L * 1024L
+        private const val MIN_PARALLEL_BYTES = 16L * 1024L * 1024L
+        private const val FIRST_CHUNK_BYTES = 1024 * 1024
+        private const val MAX_CHUNK_BYTES = 4 * 1024 * 1024
+        private const val IO_BUFFER_BYTES = 64 * 1024
+        private const val MAX_CHUNK_ATTEMPTS = 3
+        private const val MAX_NON_RANGE_SKIP_BYTES = 48L * 1024L * 1024L
+
+        private val HOP_BY_HOP_REQUEST_HEADERS = setOf(
+            "host", "connection", "keep-alive", "proxy-authenticate",
+            "proxy-authorization", "te", "trailers", "transfer-encoding",
+            "upgrade", "content-length", "range", "accept-encoding"
+        )
+    }
+
+    private data class StreamEntry(
+        val id: String,
+        val url: String,
+        val headers: Map<String, String>
+    )
+
+    private class UrlProbeState {
+        @Volatile var parallel: Boolean = false
+        @Volatile var unsuitable: Boolean = false
+        @Volatile var requiresBoundedRanges: Boolean = false
+        @Volatile var rangeUnsupported: Boolean = false
+        @Volatile var totalLength: Long = -1L
+        @Volatile var contentType: String = "video/mp4"
+    }
+
+    private val authToken: String = ByteArray(16).let { bytes ->
+        SecureRandom().nextBytes(bytes)
+        bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private val streams = LinkedHashMap<String, StreamEntry>(16, 0.75f, true)
+    private val urlStates = ConcurrentHashMap<String, UrlProbeState>()
+    private val hostLimits = ConcurrentHashMap<String, AtomicInteger>()
+
+    private val serverLock = Any()
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var serverPort: Int = -1
+    @Volatile private var running: Boolean = false
+    private val nextId = AtomicInteger(1)
+
+    private val connectionExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
+        Thread(r, "AdmStreamProxyConn").apply { isDaemon = true }
+    }
+    private val workerExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
+        Thread(r, "AdmStreamProxyWorker").apply { isDaemon = true }
+    }
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClientProvider.getOkHttpClient().newBuilder()
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    override fun getName(): String = "LocalStreamProxyModule"
+
+    override fun invalidate() {
+        stopServer()
+        connectionExecutor.shutdownNow()
+        workerExecutor.shutdownNow()
+        super.invalidate()
+    }
+
+    @ReactMethod
+    fun registerStream(url: String, headers: ReadableMap?, promise: Promise) {
+        try {
+            val parsed = url.toHttpUrlOrNull()
+            if (parsed == null) {
+                promise.reject("INVALID_URL", "Invalid stream URL")
+                return
+            }
+            // Refuse proxying loopback to prevent self-proxy loops.
+            val hostLower = parsed.host.lowercase(Locale.US)
+            if (hostLower == "127.0.0.1" || hostLower == "localhost" || hostLower == "::1") {
+                promise.resolve(url)
+                return
+            }
+
+            val port = ensureServerStarted()
+            val headerMap = LinkedHashMap<String, String>()
+            if (headers != null) {
+                val iter = headers.keySetIterator()
+                while (iter.hasNextKey()) {
+                    val key = iter.nextKey().trim()
+                    if (key.isEmpty() || HOP_BY_HOP_REQUEST_HEADERS.contains(key.lowercase(Locale.US))) {
+                        continue
+                    }
+                    val valStr = try {
+                        headers.getString(key)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (!valStr.isNullOrEmpty() && !valStr.contains('\r') && !valStr.contains('\n')) {
+                        headerMap[key] = valStr
+                    }
+                }
+            }
+
+            val streamId = "s${nextId.getAndIncrement()}"
+            synchronized(streams) {
+                streams[streamId] = StreamEntry(streamId, url, headerMap)
+                while (streams.size > MAX_REGISTERED_STREAMS) {
+                    val eldest = streams.keys.firstOrNull() ?: break
+                    streams.remove(eldest)
+                }
+            }
+
+            promise.resolve("http://127.0.0.1:$port$PATH_PREFIX$authToken/$streamId/video")
+        } catch (t: Throwable) {
+            promise.reject("PROXY_START_FAILED", t.message ?: "Failed to start local stream proxy", t)
+        }
+    }
+
+    @ReactMethod
+    fun unregisterStream(proxyUrlOrId: String?) {
+        if (proxyUrlOrId.isNullOrBlank()) return
+        val key = if (proxyUrlOrId.contains(PATH_PREFIX)) {
+            val afterPrefix = proxyUrlOrId.substringAfter(PATH_PREFIX)
+            val segments = afterPrefix.split('/')
+            segments.getOrNull(1) ?: ""
+        } else {
+            proxyUrlOrId.trim()
+        }
+        if (key.isNotEmpty()) {
+            synchronized(streams) {
+                streams.remove(key)
+            }
+        }
+    }
+
+    private fun ensureServerStarted(): Int {
+        synchronized(serverLock) {
+            val existing = serverSocket
+            if (running && existing != null && !existing.isClosed && serverPort > 0) {
+                return serverPort
+            }
+            val ss = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+            serverSocket = ss
+            serverPort = ss.localPort
+            running = true
+            val acceptThread = Thread({
+                while (running && !ss.isClosed) {
+                    try {
+                        val client = ss.accept()
+                        client.tcpNoDelay = true
+                        client.soTimeout = 30_000
+                        connectionExecutor.execute { handleClientSocket(client) }
+                    } catch (_: IOException) {
+                        if (!running) break
+                    } catch (_: Throwable) {
+                    }
+                }
+            }, "AdmStreamProxyAccept").apply { isDaemon = true }
+            acceptThread.start()
+            return serverPort
+        }
+    }
+
+    private fun stopServer() {
+        synchronized(serverLock) {
+            running = false
+            try {
+                serverSocket?.close()
+            } catch (_: Throwable) {
+            }
+            serverSocket = null
+            serverPort = -1
+        }
+        synchronized(streams) {
+            streams.clear()
+        }
+        urlStates.clear()
+    }
+
+    private fun isValidLoopbackHost(hostHeader: String?): Boolean {
+        if (hostHeader.isNullOrBlank()) return true
+        val hostOnly = if (hostHeader.startsWith("[")) {
+            hostHeader.substringBefore(']') + "]"
+        } else {
+            hostHeader.substringBefore(':')
+        }.lowercase(Locale.US)
+        return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1" || hostOnly == "[::1]"
+    }
+
+    private fun handleClientSocket(socket: Socket) {
+        try {
+            socket.use { sock ->
+                val input = BufferedInputStream(sock.getInputStream(), 8192)
+                val output = sock.getOutputStream()
+
+                val requestLine = readHttpLine(input) ?: return
+                val parts = requestLine.split(' ')
+                if (parts.size < 2) return
+                val method = parts[0].uppercase(Locale.US)
+                val rawPath = parts[1].substringBefore('?')
+
+                val reqHeaders = HashMap<String, String>()
+                while (true) {
+                    val line = readHttpLine(input) ?: break
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        reqHeaders[line.substring(0, colon).trim().lowercase(Locale.US)] =
+                            line.substring(colon + 1).trim()
+                    }
+                }
+
+                if (!isValidLoopbackHost(reqHeaders["host"])) {
+                    writeSimpleError(output, 403, "Forbidden")
+                    return
+                }
+
+                if (!rawPath.startsWith(PATH_PREFIX)) {
+                    writeSimpleError(output, 404, "Not Found")
+                    return
+                }
+                val rel = rawPath.removePrefix(PATH_PREFIX)
+                val segs = rel.split('/')
+                if (segs.size < 2 || segs[0] != authToken) {
+                    writeSimpleError(output, 403, "Forbidden")
+                    return
+                }
+                val streamId = segs[1]
+                val entry = synchronized(streams) { streams[streamId] }
+                if (entry == null) {
+                    writeSimpleError(output, 404, "Stream Not Found")
+                    return
+                }
+
+                if (method == "OPTIONS") {
+                    val resp = "HTTP/1.1 204 No Content\r\n" +
+                        "Accept-Ranges: bytes\r\n" +
+                        "Connection: close\r\n\r\n"
+                    output.write(resp.toByteArray(Charsets.US_ASCII))
+                    output.flush()
+                    return
+                }
+
+                if (method != "GET" && method != "HEAD") {
+                    writeSimpleError(output, 405, "Method Not Allowed")
+                    return
+                }
+
+                val rangeHeader = reqHeaders["range"]
+                proxyStreamRequest(sock, output, entry, method, rangeHeader)
+            }
+        } catch (_: Throwable) {
+            // Normal on client disconnect / fast VLC seek cancel
+        }
+    }
+
+    private fun readHttpLine(input: InputStream): String? {
+        val baos = ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b < 0) {
+                return if (baos.size() == 0) null else baos.toString("ISO-8859-1")
+            }
+            if (b == '\n'.code) {
+                val bytes = baos.toByteArray()
+                val len = if (bytes.isNotEmpty() && bytes[bytes.size - 1] == '\r'.code.toByte()) {
+                    bytes.size - 1
+                } else {
+                    bytes.size
+                }
+                return String(bytes, 0, len, Charsets.ISO_8859_1)
+            }
+            baos.write(b)
+            if (baos.size() > 16 * 1024) return null
+        }
+    }
+
+    private fun writeSimpleError(output: OutputStream, code: Int, message: String) {
+        val body = message.toByteArray(Charsets.UTF_8)
+        val hdr = "HTTP/1.1 $code $message\r\n" +
+            "Content-Type: text/plain\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(hdr.toByteArray(Charsets.US_ASCII))
+        output.write(body)
+        output.flush()
+    }
+
+    private fun parseRangeHeader(rangeHeader: String?, totalLength: Long): Pair<Long, Long?> {
+        if (rangeHeader.isNullOrBlank()) return 0L to null
+        val trimmed = rangeHeader.trim()
+        if (!trimmed.startsWith("bytes=", ignoreCase = true)) return 0L to null
+        val spec = trimmed.substring(6).substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return 0L to null
+        val startStr = spec.substring(0, dash).trim()
+        val endStr = spec.substring(dash + 1).trim()
+        if (startStr.isEmpty() && endStr.isNotEmpty()) {
+            val suffix = endStr.toLongOrNull() ?: return 0L to null
+            if (totalLength > 0 && suffix > 0) {
+                val start = maxOf(0L, totalLength - suffix)
+                return start to (totalLength - 1)
+            }
+            return 0L to null
+        }
+        val start = startStr.toLongOrNull() ?: 0L
+        val end = if (endStr.isNotEmpty()) endStr.toLongOrNull() else null
+        return maxOf(0L, start) to end
+    }
+
+    private fun parseTotalLength(contentRange: String?, contentLength: Long, start: Long, status: Int): Long {
+        if (!contentRange.isNullOrBlank()) {
+            val slash = contentRange.lastIndexOf('/')
+            if (slash > 0) {
+                val totalStr = contentRange.substring(slash + 1).trim()
+                val total = totalStr.toLongOrNull()
+                if (total != null && total > 0) return total
+            }
+        }
+        if (status == 200 && contentLength > 0) return contentLength
+        if (status == 206 && contentLength > 0 && start == 0L) return -1L
+        return -1L
+    }
+
+    private fun isMediaStreamSuitableForParallel(contentType: String?, totalLength: Long): Boolean {
+        val ct = (contentType ?: "").lowercase(Locale.US)
+        if (ct.contains("mpegurl") || ct.contains("dash+xml") || ct.contains("text/") || ct.contains("json")) {
+            return false
+        }
+        return totalLength >= MIN_PARALLEL_BYTES
+    }
+
+    private fun buildUpstreamRequest(url: String, headers: Map<String, String>, method: String, rangeSpec: String?): Request {
+        val builder = Request.Builder().url(url).method(method, null)
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        if (!rangeSpec.isNullOrBlank()) {
+            builder.header("Range", rangeSpec)
+        }
+        // Prevent gzip on byte-range media transfers
+        builder.header("Accept-Encoding", "identity")
+        return builder.build()
+    }
+
+    private fun proxyStreamRequest(
+        socket: Socket,
+        output: OutputStream,
+        entry: StreamEntry,
+        method: String,
+        rawRangeHeader: String?
+    ) {
+        val cancelled = AtomicBoolean(false)
+        val urlState = urlStates.getOrPut(entry.url) { UrlProbeState() }
+        val (reqStart, reqEnd) = parseRangeHeader(rawRangeHeader, urlState.totalLength)
+
+        // If a previous open already detected slow single-socket throttling on this URL,
+        // start large range requests in parallel right away.
+        val limit = hostLimitFor(entry.url).get()
+        if (
+            method == "GET" &&
+            urlState.totalLength > 0 &&
+            (urlState.requiresBoundedRanges || (!urlState.unsuitable && urlState.parallel && limit > 1))
+        ) {
+            val endInclusive = reqEnd ?: (urlState.totalLength - 1)
+            if (reqStart >= urlState.totalLength || reqStart > endInclusive) {
+                writeRangeNotSatisfiable(output, urlState.totalLength)
+                return
+            }
+            val remaining = endInclusive - reqStart + 1
+            val outStatus = if (rawRangeHeader != null) 206 else 200
+            if (!urlState.unsuitable && urlState.parallel && limit > 1 && remaining >= MIN_PARALLEL_BYTES) {
+                writeResponseHeaders(
+                    output = output,
+                    status = outStatus,
+                    contentType = urlState.contentType,
+                    start = reqStart,
+                    endInclusive = endInclusive,
+                    totalLength = urlState.totalLength,
+                    contentLength = remaining
+                )
+                streamParallelChunks(
+                    socket = socket,
+                    output = output,
+                    entry = entry,
+                    startPos = reqStart,
+                    endInclusive = endInclusive,
+                    urlState = urlState,
+                    cancelled = cancelled
+                )
+                return
+            }
+            if (urlState.requiresBoundedRanges) {
+                writeResponseHeaders(
+                    output = output,
+                    status = outStatus,
+                    contentType = urlState.contentType,
+                    start = reqStart,
+                    endInclusive = endInclusive,
+                    totalLength = urlState.totalLength,
+                    contentLength = remaining
+                )
+                streamBoundedChunks(
+                    socket = socket,
+                    output = output,
+                    entry = entry,
+                    startPos = reqStart,
+                    endInclusive = endInclusive,
+                    cancelled = cancelled
+                )
+                return
+            }
+        }
+
+        // Initial request: ask for the requested range (or full stream from 0- if none)
+        val effectiveRange = rawRangeHeader ?: if (method == "GET") "bytes=0-" else null
+        var call: Call? = null
+        try {
+            val req = buildUpstreamRequest(entry.url, entry.headers, method, effectiveRange)
+            call = httpClient.newCall(req)
+            var response = call.execute()
+            var probedBoundedOnOpen = false
+
+            // Vega RangeFallback parity: if open-ended bytes=0- is rejected with 403, probe
+            // bounded Range first so seeks stay range-capable; only drop Range if bounded fails too.
+            if (response.code == 403 && effectiveRange == "bytes=0-") {
+                response.close()
+                val boundedReq = buildUpstreamRequest(
+                    entry.url,
+                    entry.headers,
+                    method,
+                    "bytes=0-${MAX_CHUNK_BYTES - 1}"
+                )
+                call = httpClient.newCall(boundedReq)
+                response = call.execute()
+                if (response.code == 206) {
+                    probedBoundedOnOpen = true
+                } else if (response.code == 403) {
+                    response.close()
+                    val fallbackReq = buildUpstreamRequest(entry.url, entry.headers, method, null)
+                    call = httpClient.newCall(fallbackReq)
+                    response = call.execute()
+                }
+            } else if (response.code == 403 && effectiveRange == null) {
+                response.close()
+                val fallbackReq = buildUpstreamRequest(entry.url, entry.headers, method, "bytes=0-${MAX_CHUNK_BYTES - 1}")
+                call = httpClient.newCall(fallbackReq)
+                response = call.execute()
+                if (response.code == 206) {
+                    probedBoundedOnOpen = true
+                }
+            }
+
+            response.use { res ->
+                val status = res.code
+                val ct = res.header("Content-Type") ?: "video/mp4"
+                urlState.contentType = ct
+                val body = res.body
+                val respLen = body?.contentLength() ?: -1L
+                val crHeader = res.header("Content-Range")
+                val acceptRanges = res.header("Accept-Ranges")?.lowercase(Locale.US) == "bytes" || status == 206
+                val totalLength = parseTotalLength(crHeader, respLen, reqStart, status)
+                if (totalLength > 0) {
+                    urlState.totalLength = totalLength
+                }
+
+                if (probedBoundedOnOpen && status == 206 && totalLength > 0) {
+                    urlState.requiresBoundedRanges = true
+                }
+
+                // Download-only hosts that ignore Range and return HTTP 200 OK from byte 0
+                // would silently restart playback at 0:00 if forwarded raw. Skip small forward
+                // seeks (+10s / +30s) cleanly to serve 206, or reject huge skips with 416.
+                if (method == "GET" && rawRangeHeader != null && reqStart > 0 && status == 200) {
+                    urlState.rangeUnsupported = true
+                    urlState.unsuitable = true
+                    if (reqStart > MAX_NON_RANGE_SKIP_BYTES || body == null) {
+                        writeRangeNotSatisfiable(output, totalLength)
+                        return
+                    }
+                    val stream = body.byteStream()
+                    val buffer = ByteArray(IO_BUFFER_BYTES)
+                    var remainingSkip = reqStart
+                    while (remainingSkip > 0L && !cancelled.get() && !socket.isClosed) {
+                        val toRead = minOf(remainingSkip, buffer.size.toLong()).toInt()
+                        val skipped = stream.read(buffer, 0, toRead)
+                        if (skipped < 0) {
+                            writeRangeNotSatisfiable(output, reqStart - remainingSkip)
+                            return
+                        }
+                        remainingSkip -= skipped
+                    }
+                    val effectiveEnd = when {
+                        reqEnd != null -> reqEnd
+                        totalLength > reqStart -> totalLength - 1
+                        respLen > reqStart -> respLen - 1
+                        else -> -1L
+                    }
+                    val effectiveOutLen = if (effectiveEnd >= reqStart) effectiveEnd - reqStart + 1 else -1L
+                    writeResponseHeaders(
+                        output = output,
+                        status = 206,
+                        contentType = ct,
+                        start = reqStart,
+                        endInclusive = effectiveEnd,
+                        totalLength = totalLength,
+                        contentLength = effectiveOutLen,
+                        acceptRanges = true,
+                        rawContentRange = null
+                    )
+                    var leftToCopy = effectiveOutLen
+                    while (!cancelled.get() && !socket.isClosed) {
+                        val maxRead = if (leftToCopy >= 0) minOf(leftToCopy, buffer.size.toLong()).toInt() else buffer.size
+                        if (maxRead == 0) break
+                        val read = stream.read(buffer, 0, maxRead)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        output.write(buffer, 0, read)
+                        if (leftToCopy >= 0) leftToCopy -= read
+                    }
+                    output.flush()
+                    return
+                }
+
+                // Never emit unsolicited 206 Partial Content for a non-Range GET request.
+                val outStatus = when {
+                    rawRangeHeader == null && status == 206 -> 200
+                    rawRangeHeader != null && status == 206 -> 206
+                    else -> status
+                }
+                val computedEnd = when {
+                    reqEnd != null -> reqEnd
+                    totalLength > 0 -> totalLength - 1
+                    respLen > 0 -> reqStart + respLen - 1
+                    else -> -1L
+                }
+                val outLength = when {
+                    urlState.requiresBoundedRanges && totalLength > reqStart -> (computedEnd - reqStart + 1)
+                    respLen >= 0 -> respLen
+                    computedEnd >= reqStart -> (computedEnd - reqStart + 1)
+                    else -> -1L
+                }
+
+                if (status == 200 && rawRangeHeader == null && !acceptRanges) {
+                    urlState.rangeUnsupported = true
+                }
+
+                writeResponseHeaders(
+                    output = output,
+                    status = outStatus,
+                    contentType = ct,
+                    start = reqStart,
+                    endInclusive = computedEnd,
+                    totalLength = totalLength,
+                    contentLength = outLength,
+                    acceptRanges = acceptRanges,
+                    rawContentRange = if (outStatus == 206) crHeader else null
+                )
+
+                if (method == "HEAD" || body == null || status >= 400) {
+                    return
+                }
+
+                val stream = body.byteStream()
+                val buffer = ByteArray(IO_BUFFER_BYTES)
+                var currentPos = reqStart
+                var measuredBytes = 0L
+                val startNs = System.nanoTime()
+                val canUpgradeToParallel =
+                    !urlState.unsuitable &&
+                        !urlState.requiresBoundedRanges &&
+                        acceptRanges &&
+                        totalLength > 0 &&
+                        isMediaStreamSuitableForParallel(ct, totalLength) &&
+                        (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES &&
+                        hostLimitFor(entry.url).get() > 1
+
+                while (!cancelled.get() && !socket.isClosed) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    currentPos += read
+                    measuredBytes += read
+
+                    if (canUpgradeToParallel && measuredBytes >= MEASURE_MIN_BYTES) {
+                        val elapsedNs = System.nanoTime() - startNs
+                        if (elapsedNs >= MEASURE_MIN_NANOS) {
+                            val bytesPerSec = (measuredBytes * 1_000_000_000L) / maxOf(1L, elapsedNs)
+                            if (bytesPerSec < SLOW_BYTES_PER_SECOND) {
+                                urlState.parallel = true
+                                output.flush()
+                                // Close slow single-socket upstream call cleanly and continue the exact
+                                // same response socket via multi-connection ordered Range workers.
+                                try { call?.cancel() } catch (_: Throwable) {}
+                                streamParallelChunks(
+                                    socket = socket,
+                                    output = output,
+                                    entry = entry,
+                                    startPos = currentPos,
+                                    endInclusive = computedEnd,
+                                    urlState = urlState,
+                                    cancelled = cancelled
+                                )
+                                return
+                            }
+                            // Connection is already fast enough on 1 socket; stop measuring.
+                            break
+                        }
+                    }
+                }
+
+                // Drain remaining bytes if we broke out of measurement loop above
+                while (!cancelled.get() && !socket.isClosed) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    currentPos += read
+                }
+                if (urlState.requiresBoundedRanges && computedEnd >= currentPos) {
+                    streamBoundedChunks(
+                        socket = socket,
+                        output = output,
+                        entry = entry,
+                        startPos = currentPos,
+                        endInclusive = computedEnd,
+                        cancelled = cancelled
+                    )
+                    return
+                }
+                output.flush()
+            }
+        } catch (ioe: IOException) {
+            cancelled.set(true)
+            try { call?.cancel() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun writeResponseHeaders(
+        output: OutputStream,
+        status: Int,
+        contentType: String,
+        start: Long,
+        endInclusive: Long,
+        totalLength: Long,
+        contentLength: Long,
+        acceptRanges: Boolean = true,
+        rawContentRange: String? = null
+    ) {
+        val statusText = when (status) {
+            200 -> "OK"
+            206 -> "Partial Content"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            416 -> "Range Not Satisfiable"
+            else -> "Error"
+        }
+        val sb = StringBuilder(256)
+        sb.append("HTTP/1.1 ").append(status).append(' ').append(statusText).append("\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        if (acceptRanges) {
+            sb.append("Accept-Ranges: bytes\r\n")
+        } else {
+            sb.append("Accept-Ranges: none\r\n")
+        }
+        if (status == 206) {
+            if (!rawContentRange.isNullOrBlank()) {
+                sb.append("Content-Range: ").append(rawContentRange).append("\r\n")
+            } else if (endInclusive >= start) {
+                val totalPart = if (totalLength > 0) totalLength.toString() else "*"
+                sb.append("Content-Range: bytes ").append(start).append('-').append(endInclusive)
+                    .append('/').append(totalPart).append("\r\n")
+            }
+        }
+        if (contentLength >= 0) {
+            sb.append("Content-Length: ").append(contentLength).append("\r\n")
+        }
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun writeRangeNotSatisfiable(output: OutputStream, totalLength: Long) {
+        val totalPart = if (totalLength > 0) totalLength.toString() else "*"
+        val hdr = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+            "Accept-Ranges: none\r\n" +
+            "Content-Range: bytes */$totalPart\r\n" +
+            "Content-Length: 0\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(hdr.toByteArray(Charsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun streamBoundedChunks(
+        socket: Socket,
+        output: OutputStream,
+        entry: StreamEntry,
+        startPos: Long,
+        endInclusive: Long,
+        cancelled: AtomicBoolean
+    ) {
+        var cursor = startPos
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        while (cursor <= endInclusive && !cancelled.get() && !socket.isClosed) {
+            val chunkEnd = minOf(endInclusive, cursor + MAX_CHUNK_BYTES - 1)
+            val req = buildUpstreamRequest(entry.url, entry.headers, "GET", "bytes=$cursor-$chunkEnd")
+            val call = httpClient.newCall(req)
+            try {
+                call.execute().use { res ->
+                    if (res.code != 206) {
+                        throw IOException("Bounded range chunk failed with status ${res.code}")
+                    }
+                    val stream = res.body?.byteStream() ?: throw IOException("Empty bounded chunk body")
+                    var remainingInChunk = chunkEnd - cursor + 1
+                    while (remainingInChunk > 0 && !cancelled.get() && !socket.isClosed) {
+                        val toRead = minOf(remainingInChunk, buffer.size.toLong()).toInt()
+                        val read = stream.read(buffer, 0, toRead)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        output.write(buffer, 0, read)
+                        cursor += read
+                        remainingInChunk -= read
+                    }
+                    if (remainingInChunk > 0) {
+                        throw IOException("Bounded chunk truncated early")
+                    }
+                }
+            } catch (e: IOException) {
+                cancelled.set(true)
+                try { call.cancel() } catch (_: Throwable) {}
+                throw e
+            }
+        }
+        output.flush()
+    }
+
+    private fun hostLimitFor(url: String): AtomicInteger {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "unknown"
+        return hostLimits.getOrPut(host) { AtomicInteger(MAX_CONNECTIONS) }
+    }
+
+    private fun lowerHostLimit(url: String): Int {
+        val atom = hostLimitFor(url)
+        while (true) {
+            val cur = atom.get()
+            if (cur <= 1) return 1
+            val next = maxOf(1, cur / 2)
+            if (atom.compareAndSet(cur, next)) return next
+        }
+    }
+
+    private fun streamParallelChunks(
+        socket: Socket,
+        output: OutputStream,
+        entry: StreamEntry,
+        startPos: Long,
+        endInclusive: Long,
+        urlState: UrlProbeState,
+        cancelled: AtomicBoolean
+    ) {
+        if (startPos > endInclusive) return
+        val inFlightCalls = ConcurrentHashMap.newKeySet<Call>()
+        val futures = ArrayDeque<Future<ByteArray>>()
+        var nextChunkStart = startPos
+        var chunkSize = FIRST_CHUNK_BYTES
+
+        fun submitNextChunk() {
+            if (cancelled.get() || socket.isClosed || nextChunkStart > endInclusive) return
+            val cStart = nextChunkStart
+            val cEnd = minOf(endInclusive, cStart + chunkSize - 1)
+            nextChunkStart = cEnd + 1
+            chunkSize = minOf(MAX_CHUNK_BYTES, chunkSize * 2)
+
+            val fut = workerExecutor.submit(Callable {
+                fetchChunkBytes(entry, cStart, cEnd, cancelled, inFlightCalls, urlState)
+            })
+            futures.addLast(fut)
+        }
+
+        try {
+            val initialConcurrency = maxOf(1, minOf(MAX_CONNECTIONS, hostLimitFor(entry.url).get()))
+            for (i in 0 until initialConcurrency) {
+                submitNextChunk()
+            }
+            while (futures.isNotEmpty() && !cancelled.get() && !socket.isClosed) {
+                val fut = futures.removeFirst()
+                val bytes = fut.get()
+                if (cancelled.get() || socket.isClosed) break
+                output.write(bytes)
+                // Keep sliding window topped up only while host hasn't been throttled to 1
+                val limit = maxOf(1, hostLimitFor(entry.url).get())
+                while (futures.size < limit && nextChunkStart <= endInclusive) {
+                    submitNextChunk()
+                }
+            }
+            output.flush()
+        } catch (t: Throwable) {
+            cancelled.set(true)
+            throw t
+        } finally {
+            cancelled.set(true)
+            inFlightCalls.forEach { try { it.cancel() } catch (_: Throwable) {} }
+            futures.forEach { try { it.cancel(true) } catch (_: Throwable) {} }
+        }
+    }
+
+    private fun fetchChunkBytes(
+        entry: StreamEntry,
+        start: Long,
+        end: Long,
+        cancelled: AtomicBoolean,
+        inFlightCalls: MutableSet<Call>,
+        urlState: UrlProbeState
+    ): ByteArray {
+        val expectedLen = (end - start + 1).toInt()
+        var lastErr: IOException? = null
+        for (attempt in 1..MAX_CHUNK_ATTEMPTS) {
+            if (cancelled.get()) throw IOException("Proxy request cancelled")
+            val req = buildUpstreamRequest(entry.url, entry.headers, "GET", "bytes=$start-$end")
+            val call = httpClient.newCall(req)
+            inFlightCalls.add(call)
+            try {
+                call.execute().use { res ->
+                    if (res.code == 429 || res.code == 503) {
+                        lowerHostLimit(entry.url)
+                        Thread.sleep(300L * attempt)
+                        throw IOException("Upstream rate limited (${res.code})")
+                    }
+                    if (res.code != 206) {
+                        if (res.code == 200) {
+                            urlState.unsuitable = true
+                        }
+                        throw IOException("Unexpected range status ${res.code}")
+                    }
+                    val body = res.body ?: throw IOException("Empty chunk body")
+                    val bytes = body.bytes()
+                    if (bytes.size > expectedLen) {
+                        return bytes.copyOfRange(0, expectedLen)
+                    }
+                    return bytes
+                }
+            } catch (e: IOException) {
+                lastErr = e
+                if (cancelled.get()) throw e
+            } finally {
+                inFlightCalls.remove(call)
+            }
+        }
+        throw lastErr ?: IOException("Chunk download failed")
+    }
+}
+
+class LocalStreamProxyPackage : ReactPackage {
+    override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
+        listOf(LocalStreamProxyModule(reactContext))
+
+    override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
+        emptyList()
+}

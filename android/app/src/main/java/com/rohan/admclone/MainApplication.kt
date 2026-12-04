@@ -82,6 +82,7 @@ class MainApplication : Application(), ReactApplication {
               try {
                 add(ForegroundBridgePackage())
                 add(ProviderHttpPackage())
+                add(LocalStreamProxyPackage())
               } catch (e: Throwable) {
                 // ignore if package cannot be added
               }

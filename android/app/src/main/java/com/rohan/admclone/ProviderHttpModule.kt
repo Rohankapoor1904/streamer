@@ -73,7 +73,7 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
     private val requests = ConcurrentHashMap<String, FetchTask>()
-    private val executor = Executors.newFixedThreadPool(8)
+    private val executor = Executors.newFixedThreadPool(20)
 
     @ReactMethod
     fun cancel(requestId: String) {
@@ -112,11 +112,12 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
                     }
                 }
 
+                val connectTimeoutMs = minOf(timeoutMs, 10_000L)
                 val client = OkHttpClientProvider.getOkHttpClient().newBuilder()
                     .cookieJar(recordingJar)
                     .followRedirects(followRedirects)
                     .followSslRedirects(followRedirects)
-                    .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                     .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .build()

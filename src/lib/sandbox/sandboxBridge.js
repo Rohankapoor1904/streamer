@@ -4,6 +4,8 @@ import {
 } from './protocol';
 import { handleProviderRpc } from './providerRpc';
 
+const MAX_ACTIVE_INVOKES = 3;
+
 const randomToken = () => {
   let token = '';
   for (let i = 0; i < 4; i++) {
@@ -17,6 +19,8 @@ class SandboxBridge {
     this.injector = null;
     this.ready = false;
     this.queue = [];
+    this.waitQueue = [];
+    this.activeTokens = new Set();
     this.pending = new Map();
     this.reloadRequester = null;
     this.readyTimer = null;
@@ -50,6 +54,8 @@ class SandboxBridge {
       this.readyTimer = null;
     }
     this.queue.length = 0;
+    this.waitQueue.length = 0;
+    this.activeTokens.clear();
     for (const [token, entry] of this.pending) {
       clearTimeout(entry.timer);
       entry.signal?.removeEventListener?.('abort', entry.onAbort);
@@ -100,10 +106,22 @@ class SandboxBridge {
         return;
       }
       this.queue.length = 0;
+      this.waitQueue.length = 0;
+      this.activeTokens.clear();
       for (const token of Array.from(this.pending.keys())) {
         this.settle(token, new Error('Provider sandbox failed to start'));
       }
     }, 10_000);
+  }
+
+  pumpQueue() {
+    while (this.activeTokens.size < MAX_ACTIVE_INVOKES && this.waitQueue.length > 0) {
+      const nextToken = this.waitQueue.shift();
+      const entry = this.pending.get(nextToken);
+      if (!entry || entry.signal?.aborted) continue;
+      this.activeTokens.add(nextToken);
+      entry.startDispatch?.();
+    }
   }
 
   settle(token, error, result) {
@@ -112,9 +130,13 @@ class SandboxBridge {
       return;
     }
     this.pending.delete(token);
+    const wasActive = this.activeTokens.delete(token);
     clearTimeout(entry.timer);
     if (entry.onAbort && entry.signal) {
       entry.signal.removeEventListener('abort', entry.onAbort);
+    }
+    if (wasActive) {
+      this.pumpQueue();
     }
     if (error) {
       entry.reject(error);
@@ -212,49 +234,70 @@ class SandboxBridge {
     const token = randomToken();
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.post({ type: 'cancel', token });
-        this.settle(token, new Error(`Provider ${providerValue} timed out`));
-        this.timeoutStrikes += 1;
-        const now = Date.now();
-        if (this.timeoutStrikes >= 2 && now - this.lastReloadAt > 120_000) {
-          this.timeoutStrikes = 0;
-          this.lastReloadAt = now;
-          this.reloadRequester?.();
-        }
-      }, SANDBOX_INVOKE_TIMEOUT_MS + 2_000);
-
-      const onAbort = () => {
-        this.post({ type: 'cancel', token });
-        this.settle(token, new Error('Provider request aborted'));
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-
-      this.pending.set(token, {
+      let started = false;
+      const entry = {
         providerValue,
         author,
         resolve,
         reject,
-        timer,
-        onAbort,
+        timer: null,
+        onAbort: null,
         signal,
-      });
+        startDispatch: () => {
+          if (started || !this.pending.has(token)) return;
+          started = true;
+          entry.timer = setTimeout(() => {
+            this.post({ type: 'cancel', token });
+            this.settle(token, new Error(`Provider ${providerValue} timed out`));
+            this.timeoutStrikes += 1;
+            const now = Date.now();
+            if (this.timeoutStrikes >= 3 && now - this.lastReloadAt > 120_000) {
+              this.timeoutStrikes = 0;
+              this.lastReloadAt = now;
+              this.reloadRequester?.();
+            }
+          }, SANDBOX_INVOKE_TIMEOUT_MS + 2_000);
 
-      this.post({
-        type: 'invoke',
-        token,
-        moduleCode,
-        exportName,
-        args,
-        state: state || {},
-        timeoutMs: SANDBOX_INVOKE_TIMEOUT_MS,
-      });
+          this.post({
+            type: 'invoke',
+            token,
+            moduleCode,
+            exportName,
+            args,
+            state: state || {},
+            timeoutMs: SANDBOX_INVOKE_TIMEOUT_MS,
+          });
+        },
+      };
+
+      entry.onAbort = () => {
+        if (started) {
+          this.post({ type: 'cancel', token });
+        }
+        this.settle(token, new Error('Provider request aborted'));
+      };
+      signal?.addEventListener('abort', entry.onAbort, { once: true });
+
+      this.pending.set(token, entry);
+
+      if (this.activeTokens.size < MAX_ACTIVE_INVOKES) {
+        this.activeTokens.add(token);
+        entry.startDispatch();
+      } else {
+        this.waitQueue.push(token);
+      }
     });
   }
 
   /** Called by the host component when the WebView reloads. */
   handleReload() {
     this.ready = false;
+    this.queue.length = 0;
+    this.waitQueue.length = 0;
+    this.activeTokens.clear();
+    for (const token of Array.from(this.pending.keys())) {
+      this.settle(token, new Error('Provider sandbox reloaded'));
+    }
     this.startReadyTimer();
   }
 }

@@ -141,6 +141,48 @@ const resolveProviderBaseUrl = (providerValue, urlsJson, domains, fallbacks = nu
   return readFrom(urlsJson) || readFrom(domains) || readFrom(fallbacks) || '';
 };
 
+const toAbsoluteProviderUrl = (rawLink, providerBaseUrl) => {
+  if (!rawLink || typeof rawLink !== 'string') return '';
+  const link = rawLink.trim();
+  if (!link) return '';
+  if (isOpaqueEncodedLink(link) || /^https?:\/\//i.test(link)) {
+    return link;
+  }
+  if (link.startsWith('//')) {
+    const proto = /^http:\/\//i.test(providerBaseUrl || '') ? 'http:' : 'https:';
+    return `${proto}${link}`;
+  }
+  if (!providerBaseUrl) return link;
+  return `${providerBaseUrl.replace(/\/+$/, '')}/${link.replace(/^\/+/, '')}`;
+};
+
+const extractSimpleEpisodeNum = (title = '') => {
+  const s = String(title || '').trim();
+  if (!s) return null;
+  const m = s.match(/(?:episode|ep|e|part|chapter|\d+x)[ .:_#-]*(\d{1,4})(?!\d)|^\s*(\d{1,4})(?:\s*$|\s*[.:_-])/i);
+  const raw = m ? (m[1] || m[2]) : null;
+  if (!raw) return null;
+  const num = parseInt(raw, 10);
+  return Number.isFinite(num) ? num : null;
+};
+
+const isListDescendingByEpisode = (list) => {
+  if (!Array.isArray(list) || list.length < 2) return false;
+  let asc = 0;
+  let desc = 0;
+  let prev = null;
+  for (const item of list) {
+    const n = extractSimpleEpisodeNum(item?.title || item?.name || '');
+    if (n === null) continue;
+    if (prev !== null) {
+      if (n < prev) desc += 1;
+      else if (n > prev) asc += 1;
+    }
+    prev = n;
+  }
+  return desc > 0 && desc >= asc * 2;
+};
+
 // Opaque, encoded link params produced by provider modules (e.g. movieBoxWeb
 // meta encodes {subject, resource} with JSON.stringify). They are NOT
 // relative URLs — prepending the provider base URL corrupts them into
@@ -578,6 +620,15 @@ export class ExtensionManager {
     this.episodesCache = new Map(); // `${providerValue}:${episodesLink}` -> { data, timestamp }
     this.streamCache = new Map(); // `${providerValue}:${postLink}:${season}:${episode}` -> { streams, timestamp }
     this.inFlightPrefetches = new Map(); // deduplicate active background prefetches
+    // Deduplicate concurrent module downloads for the same provider. Phase-1
+    // search, the deferred warmup prefetch and stream resolution all call
+    // getProviderModules() independently; without this each one re-downloaded
+    // the same 4-6 provider files over the network.
+    this.inFlightModules = new Map(); // providerValue -> Promise<bundle|null>
+    // Cache of the post-patch stream source so the (many) string replaces in
+    // _patchProviderStreamModule run once per module version, not per invoke.
+    this.patchedStreamSources = new Map(); // providerValue -> { raw, patched }
+    this.inFlightDomainRegistries = null;
   }
 
   clearRuntimeCaches() {
@@ -585,6 +636,10 @@ export class ExtensionManager {
     this.episodesCache.clear();
     this.streamCache.clear();
     this.inFlightPrefetches.clear();
+    this.patchedStreamSources.clear();
+    // Downloads already in flight may still settle; let them finish and write
+    // their bundles rather than orphaning the promises.
+    this.inFlightModules.clear();
   }
 
   /**
@@ -774,55 +829,68 @@ export class ExtensionManager {
     const isFresh = (ts) => typeof ts === 'number' && (Date.now() - ts) < REGISTRY_TTL_MS;
 
     if (
-      (this.cachedUrlsData && isFresh(this.cachedUrlsData?._fetchedAt)) ||
-      (this.cachedDomainsData && isFresh(this.cachedDomainsData?._fetchedAt))
+      this.cachedUrlsData && isFresh(this.cachedUrlsData?._fetchedAt) &&
+      this.cachedDomainsData && isFresh(this.cachedDomainsData?._fetchedAt)
     ) {
       return { urlsJson: this.cachedUrlsData, domains: this.cachedDomainsData };
     }
 
-    try {
-      const [uStr, dStr, uTs, dTs] = await Promise.all([
-        AsyncStorage.getItem(URLS_KEY),
-        AsyncStorage.getItem(DOMAINS_KEY),
-        AsyncStorage.getItem(URLS_TS_KEY),
-        AsyncStorage.getItem(DOMAINS_TS_KEY),
-      ]);
-      if (uStr) this.cachedUrlsData = { ...JSON.parse(uStr), ...(isFresh(Number(uTs)) ? { _fetchedAt: Number(uTs) } : {}) };
-      if (dStr) this.cachedDomainsData = { ...JSON.parse(dStr), ...(isFresh(Number(dTs)) ? { _fetchedAt: Number(dTs) } : {}) };
-    } catch (_) {}
-
-    const tasks = [];
-    const urlsExpired = !isFresh(this.cachedUrlsData?._fetchedAt);
-    if (!this.cachedUrlsData || urlsExpired) {
-      tasks.push(
-        axios.get('https://raw.githubusercontent.com/vega-org/vega-providers/main/urls.json', { timeout: 8000 })
-          .then(res => {
-            if (res.data && typeof res.data === 'object') {
-              this.cachedUrlsData = { ...res.data, _fetchedAt: Date.now() };
-              AsyncStorage.setItem(URLS_KEY, JSON.stringify(res.data)).catch(() => {});
-              AsyncStorage.setItem(URLS_TS_KEY, String(Date.now())).catch(() => {});
-            }
-          })
-          .catch(e => console.warn('[ExtensionManager] urls.json fetch failed:', e?.message || e))
-      );
-    }
-    const domainsExpired = !isFresh(this.cachedDomainsData?._fetchedAt);
-    if (!this.cachedDomainsData || domainsExpired) {
-      tasks.push(
-        axios.get('https://raw.githubusercontent.com/Moat6/providers/main/modflix.json', { timeout: 8000 })
-          .then(res => {
-            if (res.data && typeof res.data === 'object') {
-              this.cachedDomainsData = { ...res.data, _fetchedAt: Date.now() };
-              AsyncStorage.setItem(DOMAINS_KEY, JSON.stringify(res.data)).catch(() => {});
-              AsyncStorage.setItem(DOMAINS_TS_KEY, String(Date.now())).catch(() => {});
-            }
-          })
-          .catch(e => console.warn('[ExtensionManager] modflix domains fetch failed:', e?.message || e))
-      );
+    if (this.inFlightDomainRegistries) {
+      return this.inFlightDomainRegistries;
     }
 
-    if (tasks.length > 0) await Promise.allSettled(tasks);
-    return { urlsJson: this.cachedUrlsData, domains: this.cachedDomainsData };
+    const loadRegistries = (async () => {
+      try {
+        const [uStr, dStr, uTs, dTs] = await Promise.all([
+          AsyncStorage.getItem(URLS_KEY),
+          AsyncStorage.getItem(DOMAINS_KEY),
+          AsyncStorage.getItem(URLS_TS_KEY),
+          AsyncStorage.getItem(DOMAINS_TS_KEY),
+        ]);
+        if (uStr) this.cachedUrlsData = { ...JSON.parse(uStr), ...(isFresh(Number(uTs)) ? { _fetchedAt: Number(uTs) } : {}) };
+        if (dStr) this.cachedDomainsData = { ...JSON.parse(dStr), ...(isFresh(Number(dTs)) ? { _fetchedAt: Number(dTs) } : {}) };
+      } catch (_) {}
+
+      const tasks = [];
+      const urlsExpired = !isFresh(this.cachedUrlsData?._fetchedAt);
+      if (!this.cachedUrlsData || urlsExpired) {
+        tasks.push(
+          axios.get('https://raw.githubusercontent.com/vega-org/vega-providers/main/urls.json', { timeout: 8000 })
+            .then(res => {
+              if (res.data && typeof res.data === 'object') {
+                this.cachedUrlsData = { ...res.data, _fetchedAt: Date.now() };
+                AsyncStorage.setItem(URLS_KEY, JSON.stringify(res.data)).catch(() => {});
+                AsyncStorage.setItem(URLS_TS_KEY, String(Date.now())).catch(() => {});
+              }
+            })
+            .catch(e => console.warn('[ExtensionManager] urls.json fetch failed:', e?.message || e))
+        );
+      }
+      const domainsExpired = !isFresh(this.cachedDomainsData?._fetchedAt);
+      if (!this.cachedDomainsData || domainsExpired) {
+        tasks.push(
+          axios.get('https://raw.githubusercontent.com/Moat6/providers/main/modflix.json', { timeout: 8000 })
+            .then(res => {
+              if (res.data && typeof res.data === 'object') {
+                this.cachedDomainsData = { ...res.data, _fetchedAt: Date.now() };
+                AsyncStorage.setItem(DOMAINS_KEY, JSON.stringify(res.data)).catch(() => {});
+                AsyncStorage.setItem(DOMAINS_TS_KEY, String(Date.now())).catch(() => {});
+              }
+            })
+            .catch(e => console.warn('[ExtensionManager] modflix domains fetch failed:', e?.message || e))
+        );
+      }
+
+      if (tasks.length > 0) await Promise.allSettled(tasks);
+      return { urlsJson: this.cachedUrlsData, domains: this.cachedDomainsData };
+    })().finally(() => {
+      if (this.inFlightDomainRegistries === loadRegistries) {
+        this.inFlightDomainRegistries = null;
+      }
+    });
+
+    this.inFlightDomainRegistries = loadRegistries;
+    return loadRegistries;
   }
 
   async resolveBaseUrl(providerValue) {
@@ -1184,6 +1252,14 @@ export class ExtensionManager {
     if (!streamCode || typeof streamCode !== 'string') return streamCode;
     const pVal = String(providerValue || '').toLowerCase();
     if (pVal === 'world4u' || pVal === 'world4ufree' || pVal === 'w4u') {
+      // The patch layer is ~9 full-source string scans+replaces. getProviderModules
+      // used to call it on every single invoke (every stream resolution / episode
+      // switch), which is pure waste once the bundle is already patched. Memoize
+      // on the exact source string so it runs once per downloaded module version.
+      const memo = this.patchedStreamSources.get(pVal);
+      if (memo && memo.raw === streamCode) {
+        return memo.patched;
+      }
       let patched = streamCode;
 
       // 1. Prefer photolinx over Cloudflare-blocked mediafire in fastilinks (both minified and non-minified variants)
@@ -1234,6 +1310,7 @@ export class ExtensionManager {
         () => 'cookie:((photolinxRes&&photolinxRes.headers&&(photolinxRes.headers.get("x-set-cookie")||photolinxRes.headers.get("set-cookie")))||"")'
       );
 
+      this.patchedStreamSources.set(pVal, { raw: streamCode, patched });
       return patched;
     }
     return streamCode;
@@ -1246,9 +1323,20 @@ export class ExtensionManager {
     const allFiles = [...requiredFiles, ...optionalFiles];
 
     const modules = {};
+    const providerRecord = this.installedProviders.find(
+      provider => provider?.value === providerValue,
+    );
+    const customRelPath = typeof providerRecord?.path === 'string'
+      ? providerRecord.path.trim().replace(/^\/+|\/+$/g, '')
+      : '';
+    const baseRepoUrl = validatedSourceUrl.toString().replace(/\/+$/, '');
+    const filesBaseUrl = customRelPath && !customRelPath.includes('..')
+      ? `${baseRepoUrl}/${customRelPath}`
+      : `${baseRepoUrl}/dist/${providerValue}`;
+
     const downloadPromises = allFiles.map(async fileName => {
       try {
-        const url = `${validatedSourceUrl.toString().replace(/\/+$/, '')}/dist/${providerValue}/${fileName}.js?t=${Date.now()}`;
+        const url = `${filesBaseUrl}/${fileName}.js?t=${Date.now()}`;
         const response = await axios.get(url, {
           timeout: 15000,
           responseType: 'text',
@@ -1256,9 +1344,6 @@ export class ExtensionManager {
           maxBodyLength: 2 * 1024 * 1024,
         });
         if (response.data) {
-          const providerRecord = this.installedProviders.find(
-            provider => provider?.value === providerValue,
-          );
           const expectedIntegrity = providerRecord?.integrity?.[fileName]
             || providerRecord?.integrity?.[`${fileName}.js`]
             || (typeof providerRecord?.integrity === 'string' ? providerRecord.integrity : null);
@@ -1366,6 +1451,24 @@ export class ExtensionManager {
   }
 
   async getProviderModules(providerValue) {
+    // Concurrent callers (Phase-1 discovery, deferred warmup prefetch, stream
+    // resolution) must share one load instead of each re-reading AsyncStorage
+    // and, on a cold cache, each downloading the same bundle.
+    const inFlight = this.inFlightModules.get(providerValue);
+    if (inFlight) {
+      return inFlight;
+    }
+    const load = this._loadProviderModules(providerValue).finally(() => {
+      // Only clear if this exact promise is still the registered one.
+      if (this.inFlightModules.get(providerValue) === load) {
+        this.inFlightModules.delete(providerValue);
+      }
+    });
+    this.inFlightModules.set(providerValue, load);
+    return load;
+  }
+
+  async _loadProviderModules(providerValue) {
     const expectedVersion = this.installedProviders?.find(p => p?.value === providerValue)?.version || null;
 
     const memoryCached = this.cachedModules.get(providerValue);
@@ -1664,11 +1767,7 @@ export class ExtensionManager {
       }
 
       const postDetails = parsePostTitleDetails(bestPost.title || '', null, bestPost);
-      const toAbsolute = (link) => {
-        if (!link) return '';
-        if (isOpaqueEncodedLink(link) || link.startsWith('http://') || link.startsWith('https://') || !providerBaseUrl) return link;
-        return `${providerBaseUrl.replace(/\/+$/, '')}/${String(link).replace(/^\/+/, '')}`;
-      };
+      const toAbsolute = (link) => toAbsoluteProviderUrl(link, providerBaseUrl);
 
       // Next-best matched posts — used as fallbacks when the primary post's
       // stream extraction comes back empty (dead page, renamed file, WAF).
@@ -1825,21 +1924,13 @@ export class ExtensionManager {
     const metaName = meta?.name || meta?.title || 'Media';
 
     try {
-      let absolutePostLink = postLink;
-      if (absolutePostLink && !isOpaqueEncodedLink(absolutePostLink) &&
-          !absolutePostLink.startsWith('http://') && !absolutePostLink.startsWith('https://') && providerBaseUrl) {
-        absolutePostLink = `${providerBaseUrl.replace(/\/+$/, '')}/${absolutePostLink.replace(/^\/+/, '')}`;
-      }
+      const absolutePostLink = toAbsoluteProviderUrl(postLink, providerBaseUrl);
 
       const streamTargets = [];
       const seenTargetLinks = new Set();
       const addTarget = (t) => {
         if (t?.link && typeof t.link === 'string') {
-          let trimmed = t.link.trim();
-          if (trimmed && !isOpaqueEncodedLink(trimmed) &&
-              !trimmed.startsWith('http://') && !trimmed.startsWith('https://') && providerBaseUrl) {
-            trimmed = `${providerBaseUrl.replace(/\/+$/, '')}/${trimmed.replace(/^\/+/, '')}`;
-          }
+          const trimmed = toAbsoluteProviderUrl(t.link, providerBaseUrl);
           if (trimmed && !seenTargetLinks.has(trimmed)) {
             seenTargetLinks.add(trimmed);
             streamTargets.push({ ...t, link: trimmed });
@@ -1887,7 +1978,7 @@ export class ExtensionManager {
         if (!title || typeof title !== 'string') return false;
 
         const epRegex = new RegExp(
-          `(\\bepisode[\\s._-]*0?${n}\\b|\\bep[\\s._-]*0?${n}\\b|\\be0?${n}\\b|\\be${pad}\\b|\\bs\\d+e0?${n}\\b|\\bs\\d+e${pad}\\b|\\bep\\s*#?\\s*0?${n}\\b|\\bepisode\\s*#?\\s*0?${n}\\b|^\\s*0?${n}\\s*[.:-]|\\b0?${n}\\s*of\\s*\\d+\\b)`,
+          `(\\bepisode[\\s._:#-]*0?${n}\\b|\\bep[\\s._:#-]*0?${n}\\b|\\be0?${n}\\b|\\be${pad}\\b|\\b(?:part|pt|chapter)[\\s._:#-]*0?${n}\\b|\\bs\\d+e0?${n}\\b|\\bs\\d+e${pad}\\b|\\b\\d+x0?${n}\\b|\\b\\d+x${pad}\\b|\\bep\\s*#?\\s*0?${n}\\b|\\bepisode\\s*#?\\s*0?${n}\\b|^\\s*0?${n}\\s*(?:$|[.:-])|\\b0?${n}\\s*of\\s*\\d+\\b)`,
           'i'
         );
         return epRegex.test(title);
@@ -1965,13 +2056,31 @@ export class ExtensionManager {
 
           if (detailMeta?.linkList?.length > 0) {
             if (streamType === 'series') {
-              const targetSeasons = detailMeta.linkList.filter(s => s && matchSeason(s.title || '', season));
+              let targetSeasons = detailMeta.linkList.filter(s => s && matchSeason(s.title || '', season));
+              if (targetSeasons.length === 0) {
+                // Some series providers title linkList entries only by quality/language
+                // (e.g. "1080p", "Hindi Dubbed", "Episodes") without mentioning a season number.
+                targetSeasons = detailMeta.linkList.filter(
+                  s => s && !/\b(?:season|s)[\s._-]*0?\d+\b/i.test(s.title || ''),
+                );
+              }
               const activeSeasons = targetSeasons;
 
               const hasExplicitOtherEp = (t, ep) => {
                 if (!t || typeof t !== 'string') return false;
-                const m = t.match(/\b(?:episode|ep|e)[\s._-]*0?(\d+)\b/i);
+                const m = t.match(/\b(?:episode|ep|e|part|pt|chapter|\d+x)[\s._:#-]*0?(\d+)\b/i);
                 return m ? parseInt(m[1], 10) !== Number(ep) : false;
+              };
+
+              const pickIndexedEpisode = (list, epNum) => {
+                const idxNum = Number(epNum);
+                if (!Array.isArray(list) || idxNum <= 0 || list.length < idxNum) return null;
+                const ordered = isListDescendingByEpisode(list) ? [...list].reverse() : list;
+                const candidate = ordered[idxNum - 1];
+                if (candidate && !hasExplicitOtherEp(candidate.title || candidate.name || '', epNum)) {
+                  return candidate;
+                }
+                return null;
               };
 
               // PARALLEL: every quality/season entry's episode list is fetched at the
@@ -1980,29 +2089,28 @@ export class ExtensionManager {
               const fastPrefQ = meta?.fastPreferred ? qualityKeyOf(meta?.preferredQuality || meta?.quality) : '';
               const collectSeason = async (seasonEntry) => {
                 const collected = [];
-                const addTarget = (t) => { collected.push(t); };
+                const pushCollected = (t) => { collected.push(t); };
                 const seasonTitle = seasonEntry.title || '';
                 const seasonQuality = seasonEntry.quality || extractDistinctQuality(seasonTitle) || normalizeQuality(seasonTitle);
                 const seasonSize = seasonEntry.size || extractDistinctSize(seasonTitle) || parsePostTitleDetails(seasonTitle, seasonQuality).size || null;
 
                 if (Array.isArray(seasonEntry.directLinks) && seasonEntry.directLinks.length > 0) {
                   let targetEps = seasonEntry.directLinks.filter(e => e && matchEpisode(e.title || e.name || '', episode));
-                  if (targetEps.length === 0 && Number(episode) > 0 && seasonEntry.directLinks.length >= Number(episode)) {
-                    const indexedEp = seasonEntry.directLinks[Number(episode) - 1];
-                    if (indexedEp && !hasExplicitOtherEp(indexedEp.title || indexedEp.name || '', episode)) {
-                      targetEps = [indexedEp];
-                    }
+                  if (targetEps.length === 0) {
+                    const indexedEp = pickIndexedEpisode(seasonEntry.directLinks, episode);
+                    if (indexedEp) targetEps = [indexedEp];
                   }
                   for (const ep of targetEps) {
                     const epTitle = ep.title || ep.name || seasonTitle;
                     const epQuality = ep.quality || extractDistinctQuality(epTitle, seasonQuality) || seasonQuality;
                     const epSize = ep.size || extractDistinctSize(epTitle) || seasonSize;
                     const formattedTitle = `${metaName} S${String(season || 1).padStart(2, '0')}E${String(episode || 1).padStart(2, '0')} [${epQuality}]${epSize ? ` • ${epSize}` : ''}`;
-                    addTarget({ link: ep.link, quality: epQuality, title: formattedTitle, size: epSize });
+                    pushCollected({ link: ep.link || ep.url, quality: epQuality, title: formattedTitle, size: epSize });
                   }
                 } else if (seasonEntry.episodesLink) {
                   try {
-                    const epCacheKey = `${String(provider.value).toLowerCase()}:${seasonEntry.episodesLink}`;
+                    const absEpisodesLink = toAbsoluteProviderUrl(seasonEntry.episodesLink, providerBaseUrl);
+                    const epCacheKey = `${String(provider.value).toLowerCase()}:${absEpisodesLink}`;
                     const cachedEpEntry = this.episodesCache.get(epCacheKey);
                     let episodesList = null;
                     if (cachedEpEntry && Date.now() - cachedEpEntry.timestamp < 30 * 60 * 1000) {
@@ -2018,7 +2126,7 @@ export class ExtensionManager {
                       try {
                         episodesList = await withTimeout(
                           providerManager.getEpisodes({
-                            url: seasonEntry.episodesLink,
+                            url: absEpisodesLink,
                             providerValue: provider.value,
                             signal: epController ? epController.signal : abortSignal,
                           }),
@@ -2041,21 +2149,23 @@ export class ExtensionManager {
                     }
                     if (Array.isArray(episodesList)) {
                       let targetEps = episodesList.filter(e => e && matchEpisode(e.title || e.name || '', episode));
-                      if (targetEps.length === 0 && Number(episode) > 0 && episodesList.length >= Number(episode)) {
-                        const indexedEp = episodesList[Number(episode) - 1];
-                        if (indexedEp && !hasExplicitOtherEp(indexedEp.title || indexedEp.name || '', episode)) {
-                          targetEps = [indexedEp];
-                        }
+                      if (targetEps.length === 0) {
+                        const indexedEp = pickIndexedEpisode(episodesList, episode);
+                        if (indexedEp) targetEps = [indexedEp];
                       }
                       for (const ep of targetEps) {
                         const epTitle = ep.title || ep.name || seasonTitle;
                         const epQuality = ep.quality || extractDistinctQuality(epTitle, seasonQuality) || seasonQuality;
                         const epSize = ep.size || extractDistinctSize(epTitle) || seasonSize;
                         const formattedTitle = `${metaName} S${String(season || 1).padStart(2, '0')}E${String(episode || 1).padStart(2, '0')} [${epQuality}]${epSize ? ` • ${epSize}` : ''}`;
-                        addTarget({ link: ep.link, quality: epQuality, title: formattedTitle, size: epSize });
+                        pushCollected({ link: ep.link || ep.url, quality: epQuality, title: formattedTitle, size: epSize });
                       }
                     }
-                  } catch (_) {}
+                  } catch (epErr) {
+                    if (!abortSignal?.aborted && !isNetworkOfflineError(epErr)) {
+                      console.warn(`[ExtensionManager] ${provider.display_name} getEpisodes warning:`, epErr?.message || epErr);
+                    }
+                  }
                 }
                 return collected;
               };
@@ -2087,6 +2197,36 @@ export class ExtensionManager {
                     const dlSize = dl.size || extractDistinctSize(dlTitle) || entrySize;
                     const formattedTitle = `${metaName} [${dlQuality}]${dlSize ? ` • ${dlSize}` : ''}`;
                     addTarget({ link: dl.link || dl.url || dl.episodesLink, quality: dlQuality, title: formattedTitle, size: dlSize });
+                  }
+                } else if (entry.episodesLink && !entry.link && !entry.url) {
+                  // Movie linkList entries with episodesLink must still resolve through
+                  // getEpisodes before calling getStream (same contract as Vega SeasonList).
+                  try {
+                    const absEpisodesLink = toAbsoluteProviderUrl(entry.episodesLink, providerBaseUrl);
+                    const episodesList = await withTimeout(
+                      providerManager.getEpisodes({
+                        url: absEpisodesLink,
+                        providerValue: provider.value,
+                        signal: abortSignal,
+                      }),
+                      25000,
+                      `${provider.display_name}::getEpisodes`,
+                    );
+                    if (Array.isArray(episodesList) && episodesList.length > 0) {
+                      for (const ep of episodesList) {
+                        const epTitle = ep.title || ep.name || entryTitle;
+                        const epQuality = ep.quality || extractDistinctQuality(epTitle, entryQuality) || entryQuality;
+                        const epSize = ep.size || extractDistinctSize(epTitle) || entrySize;
+                        const formattedTitle = `${metaName} [${epQuality}]${epSize ? ` • ${epSize}` : ''}`;
+                        addTarget({ link: ep.link || ep.url, quality: epQuality, title: formattedTitle, size: epSize });
+                      }
+                    } else {
+                      const formattedTitle = `${metaName} [${entryQuality}]${entrySize ? ` • ${entrySize}` : ''}`;
+                      addTarget({ link: absEpisodesLink, quality: entryQuality, title: formattedTitle, size: entrySize });
+                    }
+                  } catch (_) {
+                    const formattedTitle = `${metaName} [${entryQuality}]${entrySize ? ` • ${entrySize}` : ''}`;
+                    addTarget({ link: entry.episodesLink, quality: entryQuality, title: formattedTitle, size: entrySize });
                   }
                 } else if (entry.link || entry.url || entry.episodesLink) {
                   const formattedTitle = `${metaName} [${entryQuality}]${entrySize ? ` • ${entrySize}` : ''}`;
@@ -2220,11 +2360,14 @@ export class ExtensionManager {
       for (const target of activeTargets) {
         if (abortSignal?.aborted) break;
         const p = (async () => {
+          let onStreamAbort = null;
+          const streamController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          if (streamController && abortSignal) {
+            onStreamAbort = () => streamController.abort();
+            if (abortSignal.aborted) streamController.abort();
+            else abortSignal.addEventListener('abort', onStreamAbort, { once: true });
+          }
           try {
-            const streamController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            if (streamController && abortSignal) {
-              abortSignal.addEventListener('abort', () => streamController.abort(), { once: true });
-            }
             const rawStreams = await withTimeout(
               providerManager.getStream({
                 link: target.link,
@@ -2254,6 +2397,10 @@ export class ExtensionManager {
             }
           } catch (strErr) {
             console.warn(`[ExtensionManager] ${provider.display_name} getStream warning:`, strErr?.message || strErr);
+          } finally {
+            if (onStreamAbort && abortSignal && typeof abortSignal.removeEventListener === 'function') {
+              abortSignal.removeEventListener('abort', onStreamAbort);
+            }
           }
         })().finally(() => targetExecuting.delete(p));
 

@@ -1,9 +1,41 @@
 import { MAX_STATE_BYTES } from '../lib/sandbox/protocol';
 import { sandboxBridge, setSandboxStateHandler } from '../lib/sandbox/sandboxBridge';
-import { setBaseUrlResolver } from '../lib/sandbox/providerRpc';
-import { getJarCookieHeader } from '../lib/sandbox/providerCookieJar';
+import { getScopedKvKey, setBaseUrlResolver } from '../lib/sandbox/providerRpc';
+import { ensureJarHydrated, getJarCookieHeader, getJarCookieMap } from '../lib/sandbox/providerCookieJar';
 import { extensionManager } from './ExtensionManager';
-import { COMMON_HEADERS } from './wafResolver';
+import { COMMON_HEADERS, openWebView } from './wafResolver';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const serializeInProcessBody = (body, headerPairs, bytesToBase64) => {
+  const hasContentType = () => headerPairs.some(([k]) => String(k).toLowerCase() === 'content-type');
+  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+    if (!hasContentType()) headerPairs.push(['Content-Type', 'application/x-www-form-urlencoded;charset=UTF-8']);
+    return { kind: 'text', value: body.toString() };
+  }
+  if (typeof FormData !== 'undefined' && body instanceof FormData && Array.isArray(body._parts)) {
+    const boundary = `----admFormBoundary${Math.random().toString(36).slice(2, 12)}`;
+    const chunks = [];
+    for (const [name, val] of body._parts) {
+      chunks.push(`--${boundary}\r\n`);
+      if (val && typeof val === 'object' && val.uri !== undefined) {
+        chunks.push(`Content-Disposition: form-data; name="${name}"; filename="${val.name || 'file'}"\r\nContent-Type: ${val.type || 'application/octet-stream'}\r\n\r\n${val.string || ''}\r\n`);
+      } else {
+        chunks.push(`Content-Disposition: form-data; name="${name}"\r\n\r\n${String(val ?? '')}\r\n`);
+      }
+    }
+    chunks.push(`--${boundary}--\r\n`);
+    return { kind: 'text', value: chunks.join(''), contentType: `multipart/form-data; boundary=${boundary}` };
+  }
+  if (ArrayBuffer.isView(body)) {
+    const u8 = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    return { kind: 'base64', value: bytesToBase64(u8) };
+  }
+  if (typeof body === 'object') {
+    if (!hasContentType()) headerPairs.push(['Content-Type', 'application/json']);
+    return { kind: 'text', value: JSON.stringify(body) };
+  }
+  return { kind: 'text', value: String(body) };
+};
 
 const getErrorMessage = (error, fallback) => {
   if (error instanceof Error && error.message) {
@@ -25,12 +57,12 @@ const getErrorMessage = (error, fallback) => {
 // errors buried real provider failures in the Error Logs viewer.
 const isExpectedCancellation = (error) => {
   const message = String(error?.message || error || '');
-  return /abort|cancel|suppressed|domain.blocked/i.test(message) || error?.name === 'AbortError';
+  return /abort|cancel|suppressed|domain.blocked|waf_dialog_busy|waf_concurrent_dialog_dropped/i.test(message) || error?.name === 'AbortError';
 };
 
 const isExpectedNetworkFailure = (error) => {
   const message = String(error?.message || error || '');
-  return /failed to connect|connection reset|econnreset|econnrefused|enotfound|etimedout|timeout|network request failed|not verified|certificate|ssl|unreachable/i.test(message);
+  return /failed to connect|connection reset|connection closed|socket closed|unable to resolve host|no address associated|provider url is not valid|econnreset|econnrefused|enotfound|etimedout|timeout|network request failed|not verified|certificate|ssl|unreachable|(?:http|status code)\s*40[34]\b/i.test(message);
 };
 
 const logProviderError = (fnLabel, error) => {
@@ -143,8 +175,14 @@ export class ProviderManager {
   }
 
   async getModule(providerValue, key) {
-    const modules = await extensionManager.getProviderModules(providerValue);
-    return modules?.[key];
+    const bundle = await extensionManager.getProviderModules(providerValue);
+    return bundle?.[key];
+  }
+
+  async getModuleWithAuthor(providerValue, key) {
+    const bundle = await extensionManager.getProviderModules(providerValue);
+    const author = bundle?.sourceAuthor || extensionManager.activeSource?.author || 'vega-org';
+    return { moduleCode: bundle?.[key], author, bundle };
   }
 
   async executeModule(
@@ -169,9 +207,9 @@ export class ProviderManager {
     } catch (sandboxErr) {
       if (signal?.aborted) throw sandboxErr;
       const msg = String(sandboxErr?.message || sandboxErr || '');
-      const isSandboxFailure =
-        /failed to start|unavailable|torn down|timed out|not ready/i.test(msg) ||
-        !sandboxBridge.ready;
+      const isSandboxInfraError =
+        /Provider sandbox (?:failed to start|was torn down|reloaded|is unavailable|not ready)|^Provider\s+.+\s+timed out$/i.test(msg);
+      const isSandboxFailure = isSandboxInfraError;
       if (isSandboxFailure) {
         // Security: the in-process runner is NOT a real sandbox — provider code
         // can reach the host JS realm through constructor chains. Only allow it
@@ -213,19 +251,14 @@ export class ProviderManager {
     const { providerFetch } = require('../lib/sandbox/providerFetch');
     const { base64ToBytes, bytesToBase64 } = require('../lib/sandbox/base64');
 
+    const { providerAuthor } = require('../lib/sandbox/providerCookieJar');
+    const resolvedAuthor = providerAuthor(author || extensionManager.activeSource?.author || 'vega-org');
+
     const customFetch = async (input, init = {}) => {
       const url = typeof input === 'string' ? input : (input?.url || String(input));
       const method = (init?.method || input?.method || 'GET').toUpperCase();
       const rawHeaders = init?.headers || input?.headers || {};
-      const body = init?.body || input?.body;
-
-      let bodyArg = { kind: 'none' };
-      if (typeof body === 'string') {
-        bodyArg = { kind: 'text', value: body };
-      } else if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
-        const u8 = body instanceof Uint8Array ? body : new Uint8Array(body);
-        bodyArg = { kind: 'base64', value: bytesToBase64(u8) };
-      }
+      const body = init?.body !== undefined ? init.body : input?.body;
 
       let headerPairs = [];
       if (Array.isArray(rawHeaders)) {
@@ -238,7 +271,23 @@ export class ProviderManager {
         }
       }
 
+      let bodyArg = { kind: 'none' };
+      if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
+        if (typeof body === 'string') {
+          bodyArg = { kind: 'text', value: body };
+        } else if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
+          const u8 = body instanceof Uint8Array ? body : new Uint8Array(body);
+          bodyArg = { kind: 'base64', value: bytesToBase64(u8) };
+        } else {
+          bodyArg = serializeInProcessBody(body, headerPairs, bytesToBase64);
+          if (bodyArg.contentType && !headerPairs.some(([k]) => String(k).toLowerCase() === 'content-type')) {
+            headerPairs.push(['Content-Type', bodyArg.contentType]);
+          }
+        }
+      }
+
       const fetchResult = await providerFetch(
+        resolvedAuthor,
         url,
         {
           method,
@@ -247,32 +296,50 @@ export class ProviderManager {
           redirect: init?.redirect || 'follow',
         },
         signal,
-        providerValue,
-        author,
       );
 
       const responseBytes = base64ToBytes(fetchResult.bodyBase64 || '');
       const isNoBody = fetchResult.status === 204 || fetchResult.status === 304;
 
       const headerMap = new Map();
+      const plainHeaders = {};
+      const addHeaderEntry = (rawK, rawV) => {
+        const k = String(rawK || '').toLowerCase();
+        const v = String(rawV ?? '');
+        if (!k) return;
+        if (headerMap.has(k)) {
+          headerMap.set(k, `${headerMap.get(k)}, ${v}`);
+        } else {
+          headerMap.set(k, v);
+        }
+        if (k === 'set-cookie' || k === 'x-set-cookie') {
+          const existing = plainHeaders[k];
+          plainHeaders[k] = Array.isArray(existing) ? [...existing, v] : [v];
+        } else {
+          plainHeaders[k] = headerMap.get(k);
+        }
+      };
       if (Array.isArray(fetchResult.headers)) {
-        fetchResult.headers.forEach(([k, v]) => headerMap.set(String(k).toLowerCase(), String(v)));
+        fetchResult.headers.forEach(([k, v]) => addHeaderEntry(k, v));
       } else if (fetchResult.headers && typeof fetchResult.headers === 'object') {
-        Object.entries(fetchResult.headers).forEach(([k, v]) => headerMap.set(String(k).toLowerCase(), String(v)));
+        Object.entries(fetchResult.headers).forEach(([k, v]) => addHeaderEntry(k, v));
       }
+
+      const headersWrapper = {
+        ...plainHeaders,
+        get: (name) => headerMap.get(String(name || '').toLowerCase()) || null,
+        forEach: (cb) => headerMap.forEach((v, k) => cb(v, k)),
+        entries: () => headerMap.entries(),
+        keys: () => headerMap.keys(),
+        values: () => headerMap.values(),
+      };
 
       return {
         ok: fetchResult.status >= 200 && fetchResult.status < 300,
         status: fetchResult.status,
         statusText: fetchResult.statusText || '',
         url: fetchResult.url || url,
-        headers: {
-          get: (name) => headerMap.get(String(name || '').toLowerCase()) || null,
-          forEach: (cb) => headerMap.forEach((v, k) => cb(v, k)),
-          entries: () => headerMap.entries(),
-          keys: () => headerMap.keys(),
-          values: () => headerMap.values(),
-        },
+        headers: headersWrapper,
         text: async () => {
           if (isNoBody) return '';
           if (typeof TextDecoder !== 'undefined') {
@@ -306,6 +373,7 @@ export class ProviderManager {
         method: (config.method || 'GET').toUpperCase(),
         headers: config.headers,
         body: config.data,
+        redirect: config.maxRedirects === 0 ? 'manual' : 'follow',
       });
 
       let data;
@@ -328,7 +396,11 @@ export class ProviderManager {
         statusText: response.statusText,
         headers: response.headers,
         config,
-        request: { url: targetUrl, responseURL: response.url },
+        request: {
+          url: targetUrl,
+          responseURL: response.url,
+          res: { responseUrl: response.url },
+        },
       };
 
       if (config.validateStatus && !config.validateStatus(response.status)) {
@@ -361,14 +433,38 @@ export class ProviderManager {
         getRandomBytesAsync: (byteCount) => Crypto.getRandomBytesAsync(byteCount),
         randomUUID: () => (typeof Crypto.randomUUID === 'function' ? Crypto.randomUUID() : Math.random().toString(36).slice(2)),
       }),
+      Aes: Object.freeze({
+        sha1: (input) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA1, String(input ?? '')),
+        sha256: (input) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, String(input ?? '')),
+        sha512: (input) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA512, String(input ?? '')),
+      }),
       commonHeaders: COMMON_HEADERS,
       getBaseUrl: async (pv) => extensionManager.resolveBaseUrl(pv),
-      openWebView: async () => '',
-      getCookies: async () => '',
+      openWebView: async (targetUrl, options = {}) => {
+        const res = await openWebView(targetUrl, { ...(options || {}), author: resolvedAuthor });
+        return res;
+      },
+      getCookies: async (targetUrl) => {
+        await ensureJarHydrated(resolvedAuthor);
+        return getJarCookieMap(resolvedAuthor, targetUrl);
+      },
       kvStore: {
-        get: async () => null,
-        set: async () => {},
-        delete: async () => {},
+        get: async (key) => {
+          const raw = await AsyncStorage.getItem(getScopedKvKey(providerValue, key));
+          if (raw === null || raw === undefined) return undefined;
+          try { return JSON.parse(raw); } catch { return raw; }
+        },
+        set: async (key, value) => {
+          if (value === undefined) {
+            await AsyncStorage.removeItem(getScopedKvKey(providerValue, key));
+            return;
+          }
+          await AsyncStorage.setItem(getScopedKvKey(providerValue, key), JSON.stringify(value));
+        },
+        delete: async (key) => {
+          await AsyncStorage.removeItem(getScopedKvKey(providerValue, key));
+          return true;
+        },
         keys: async () => [],
         clear: async () => {},
       },
@@ -516,7 +612,7 @@ export class ProviderManager {
     providerValue,
     signal,
   }) => {
-    const getPostsModule = await this.getModule(providerValue, 'posts');
+    const { moduleCode: getPostsModule, author } = await this.getModuleWithAuthor(providerValue, 'posts');
     if (!getPostsModule) {
       throw new Error(`No posts module found for provider: ${providerValue}`);
     }
@@ -527,6 +623,7 @@ export class ProviderManager {
         'getPosts',
         { filter, page, providerValue },
         signal,
+        author,
       );
       return this.requireArray(posts, providerValue, 'getPosts');
     } catch (error) {
@@ -546,7 +643,7 @@ export class ProviderManager {
     providerValue,
     signal,
   }) => {
-    const getPostsModule = await this.getModule(providerValue, 'posts');
+    const { moduleCode: getPostsModule, author } = await this.getModuleWithAuthor(providerValue, 'posts');
     if (!getPostsModule) {
       throw new Error(`No posts module found for provider: ${providerValue}`);
     }
@@ -557,6 +654,7 @@ export class ProviderManager {
         'getSearchPosts',
         { searchQuery, page, providerValue },
         signal,
+        author,
       );
       return this.requireArray(posts, providerValue, 'getSearchPosts');
     } catch (error) {
@@ -576,7 +674,7 @@ export class ProviderManager {
     signal,
   }) => {
     const providerKey = provider?.value || provider;
-    const getMetaDataModule = await this.getModule(providerKey, 'meta');
+    const { moduleCode: getMetaDataModule, author } = await this.getModuleWithAuthor(providerKey, 'meta');
     if (!getMetaDataModule) {
       throw new Error(`No meta data module found for provider: ${providerKey}`);
     }
@@ -587,6 +685,7 @@ export class ProviderManager {
         'getMeta',
         { link, provider: providerKey },
         signal,
+        author,
       );
     } catch (error) {
       logProviderError('meta data function', error);
@@ -645,13 +744,14 @@ export class ProviderManager {
         stream.headers && typeof stream.headers === 'object'
           ? stream.headers
           : {};
+      const candidateUrl = stream?.link || stream?.url || stream?.file || stream?.stream || '';
       if (
-        !/^https?:/i.test(stream.link ?? '') ||
+        !/^https?:/i.test(candidateUrl) ||
         Object.keys(headers).some(k => k.toLowerCase() === 'cookie')
       ) {
         return stream;
       }
-      const cookie = getJarCookieHeader(author, stream.link);
+      const cookie = getJarCookieHeader(author, candidateUrl);
       return cookie
         ? { ...stream, headers: { ...headers, Cookie: cookie } }
         : stream;
@@ -663,7 +763,7 @@ export class ProviderManager {
     providerValue,
     signal,
   }) => {
-    const getEpisodeLinksModule = await this.getModule(providerValue, 'episodes');
+    const { moduleCode: getEpisodeLinksModule, author } = await this.getModuleWithAuthor(providerValue, 'episodes');
     if (!getEpisodeLinksModule) {
       throw new Error(
         `No episode links module found for provider: ${providerValue}`,
@@ -676,6 +776,7 @@ export class ProviderManager {
         'getEpisodes',
         { url },
         signal,
+        author,
       );
       return this.requireArray(
         episodes,

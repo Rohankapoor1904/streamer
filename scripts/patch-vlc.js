@@ -236,11 +236,37 @@ if (fs.existsSync(viewPath)) {
         }
     }`;
 
-    const replacementFastSeek = `    public void setPosition(float position) {
+    const targetFastSeekPrev = `    public void setPosition(float position) {
         if (mMediaPlayer != null) {
             if (position >= 0 && position <= 1) {
                 // Use fast keyframe seeking (fast=true) to avoid multi-second GOP decode stalls on 10s seeks
                 mMediaPlayer.setPosition(position, true);
+            }
+        }
+    }`;
+
+    const replacementFastSeek = `    public void setPosition(float position) {
+        if (mMediaPlayer != null) {
+            if (position >= 0 && position <= 1) {
+                try {
+                    long len = mMediaPlayer.getLength();
+                    boolean seekable = mMediaPlayer.isSeekable();
+                    if (len <= 0 || !seekable) {
+                        Log.w("ReactVlcPlayerView", "Ignoring seek on unseekable/lengthless media: len=" + len + " seekable=" + seekable);
+                        return;
+                    }
+                    if (position > 1e-5f) {
+                        long targetTimeMs = Math.min(Math.max(0L, len - 250L), (long) (position * (double) len));
+                        if (mMediaPlayer.setTime(targetTimeMs, true) < 0) {
+                            mMediaPlayer.setPosition(position, true);
+                        }
+                    } else {
+                        // Use fast keyframe seeking (fast=true) to avoid multi-second GOP decode stalls on 10s seeks
+                        mMediaPlayer.setPosition(position, true);
+                    }
+                } catch (Throwable t) {
+                    Log.w("ReactVlcPlayerView", "Error seeking media player", t);
+                }
             }
         }
     }`;
@@ -308,8 +334,13 @@ if (fs.existsSync(viewPath)) {
                         long currentTime = mMediaPlayer.getTime();
                         float position = mMediaPlayer.getPosition();
                         long totalLength = mMediaPlayer.getLength();
+                        boolean seekable = true;
+                        try {
+                            seekable = mMediaPlayer.isSeekable();
+                        } catch (Throwable ignored) {}
                         WritableMap map = Arguments.createMap();
                         map.putBoolean("isPlaying", isPlaying);
+                        map.putBoolean("isSeekable", seekable);
                         map.putDouble("position", position);
                         map.putDouble("currentTime", currentTime);
                         map.putDouble("duration", totalLength);
@@ -322,6 +353,76 @@ if (fs.existsSync(viewPath)) {
                 }
             };
             mProgressUpdateHandler.postDelayed(mProgressUpdateRunnable, 0);
+        }
+    }`;
+
+    const targetVideoInfo = `    private void updateVideoInfo() {
+        // Create a hash of the video info to compare for changes
+        StringBuilder infoHash = new StringBuilder();
+        
+        infoHash.append("duration:").append(mMediaPlayer.getLength()).append(";");`;
+
+    const replacementVideoInfo = `    private void updateVideoInfo() {
+        // Create a hash of the video info to compare for changes
+        StringBuilder infoHash = new StringBuilder();
+        boolean seekable = true;
+        try {
+            seekable = mMediaPlayer.isSeekable();
+        } catch (Throwable ignored) {}
+
+        infoHash.append("duration:").append(mMediaPlayer.getLength()).append(";seekable:").append(seekable).append(";");`;
+
+    const targetVideoInfoMap = `            WritableMap info = Arguments.createMap();
+
+            info.putDouble("duration", mMediaPlayer.getLength());`;
+
+    const replacementVideoInfoMap = `            WritableMap info = Arguments.createMap();
+
+            info.putDouble("duration", mMediaPlayer.getLength());
+            info.putBoolean("isSeekable", seekable);`;
+
+    const targetSubNull = `    public void setSubtitleUri(String subtitleUri) {
+        _subtitleUri = subtitleUri;
+        if (mMediaPlayer != null) {
+            mMediaPlayer.addSlave(Media.Slave.Type.Subtitle,  _subtitleUri, true);
+        }
+    }`;
+
+    const replacementSubNull = `    public void setSubtitleUri(String subtitleUri) {
+        _subtitleUri = subtitleUri;
+        if (mMediaPlayer != null && _subtitleUri != null && !_subtitleUri.isEmpty()) {
+            mMediaPlayer.addSlave(Media.Slave.Type.Subtitle,  _subtitleUri, true);
+        }
+    }`;
+
+    const targetSrcField = `    private ReadableMap srcMap;`;
+    const replacementSrcField = `    private ReadableMap srcMap;
+    private String mActiveSourceKey = null;`;
+
+    const targetSetSrcMap = `    public void setSrc(ReadableMap src) {
+        this.srcMap = src;
+        createPlayer(true, false);
+    }`;
+
+    const replacementSetSrcMap = `    private String buildSourceKey(ReadableMap map) {
+        if (map == null) return "";
+        String uri = map.hasKey("uri") ? map.getString("uri") : "";
+        boolean isNet = map.hasKey("isNetwork") && map.getBoolean("isNetwork");
+        boolean autoplay = !map.hasKey("autoplay") || map.getBoolean("autoplay");
+        int initType = map.hasKey("initType") ? map.getInt("initType") : 1;
+        ReadableArray initOpts = map.hasKey("initOptions") ? map.getArray("initOptions") : null;
+        return (uri != null ? uri : "") + "|" + isNet + "|" + autoplay + "|" + initType + "|" + (initOpts != null ? initOpts.toString() : "");
+    }
+
+    public void setSrc(ReadableMap src) {
+        String nextKey = buildSourceKey(src);
+        if (nextKey.equals(mActiveSourceKey) && libvlc != null && mMediaPlayer != null) {
+            return;
+        }
+        this.srcMap = src;
+        createPlayer(true, false);
+        if (libvlc != null && mMediaPlayer != null) {
+            mActiveSourceKey = nextKey;
         }
     }`;
 
@@ -340,6 +441,17 @@ if (fs.existsSync(viewPath)) {
     if (content.includes(targetFastSeek)) {
         content = content.replace(targetFastSeek, replacementFastSeek);
         updated = true;
+    } else if (content.includes(targetFastSeekPrev)) {
+        content = content.replace(targetFastSeekPrev, replacementFastSeek);
+        updated = true;
+    }
+    if (content.includes(targetVideoInfo) && !content.includes(';seekable:')) {
+        content = content.replace(targetVideoInfo, replacementVideoInfo);
+        updated = true;
+    }
+    if (content.includes(targetVideoInfoMap) && !content.includes('info.putBoolean("isSeekable"')) {
+        content = content.replace(targetVideoInfoMap, replacementVideoInfoMap);
+        updated = true;
     }
     if (content.includes(targetProgressInterval)) {
         content = content.replace(targetProgressInterval, replacementProgressInterval);
@@ -347,6 +459,18 @@ if (fs.existsSync(viewPath)) {
     }
     if (content.includes(targetProgressRunnable)) {
         content = content.replace(targetProgressRunnable, replacementProgressRunnable);
+        updated = true;
+    }
+    if (content.includes(targetSubNull)) {
+        content = content.replace(targetSubNull, replacementSubNull);
+        updated = true;
+    }
+    if (content.includes(targetSrcField) && !content.includes('mActiveSourceKey')) {
+        content = content.replace(targetSrcField, replacementSrcField);
+        updated = true;
+    }
+    if (content.includes(targetSetSrcMap) && !content.includes('buildSourceKey')) {
+        content = content.replace(targetSetSrcMap, replacementSetSrcMap);
         updated = true;
     }
 
@@ -358,4 +482,114 @@ if (fs.existsSync(viewPath)) {
     }
 } else {
     console.log(`ReactVlcPlayerView.java not found at ${viewPath}`);
+}
+
+// 3. Patch VLCPlayer.js to memoize source/src identity across unrelated re-renders
+const vlcJsPath = path.resolve(__dirname, '../node_modules/react-native-vlc-media-player/VLCPlayer.js');
+if (fs.existsSync(vlcJsPath)) {
+    let vlcJs = normalizeLF(fs.readFileSync(vlcJsPath, 'utf8'));
+    const targetRender = `    const source = resolveAssetSource(this.props.source) || {};
+
+    let uri = source.uri || "";
+    if (uri && uri.match(/^\\//)) {
+      uri = \`file://\${uri}\`;
+    }
+
+    let isNetwork = !!(uri && uri.match(/^https?:/));
+    const isAsset = !!(
+      uri && uri.match(/^(assets-library|file|content|ms-appx|ms-appdata):/)
+    );
+    if (!isAsset) {
+      isNetwork = true;
+    }
+    if (uri && uri.match(/^\\//)) {
+      isNetwork = false;
+    }
+    source.isNetwork = isNetwork;
+    source.autoplay = this.props.autoplay;
+    source.initOptions = source.initOptions || [];
+
+    if (this.props.repeat) { 
+      const existingRepeat = source.initOptions.find(item => item.startsWith('--repeat') || item.startsWith('--input-repeat'));
+      if (!existingRepeat) {
+        source.initOptions.push("--repeat");
+      }
+    }
+
+    const nativeProps = Object.assign({}, this.props);
+    Object.assign(nativeProps, {
+      style: [styles.base, nativeProps.style],
+      source: source,
+      src: {
+        uri,
+        isNetwork,
+        isAsset,
+        type: source.type || "",
+        mainVer: source.mainVer || 0,
+        patchVer: source.patchVer || 0,
+      },`;
+    const replacementRender = `    const resolvedSource = resolveAssetSource(this.props.source) || {};
+
+    let uri = resolvedSource.uri || "";
+    if (uri && uri.match(/^\\//)) {
+      uri = \`file://\${uri}\`;
+    }
+
+    let isNetwork = !!(uri && uri.match(/^https?:/));
+    const isAsset = !!(
+      uri && uri.match(/^(assets-library|file|content|ms-appx|ms-appdata):/)
+    );
+    if (!isAsset) {
+      isNetwork = true;
+    }
+    if (uri && uri.match(/^\\//)) {
+      isNetwork = false;
+    }
+
+    const baseInitOptions = Array.isArray(resolvedSource.initOptions)
+      ? resolvedSource.initOptions
+      : [];
+    const initOptions = this.props.repeat && !baseInitOptions.find(item => item.startsWith('--repeat') || item.startsWith('--input-repeat'))
+      ? [...baseInitOptions, "--repeat"]
+      : baseInitOptions;
+
+    const initType = resolvedSource.initType;
+    const type = resolvedSource.type || "";
+    const mainVer = resolvedSource.mainVer || 0;
+    const patchVer = resolvedSource.patchVer || 0;
+    const autoplay = this.props.autoplay;
+    const memoKey = \`\${uri}|\${isNetwork ? 1 : 0}|\${isAsset ? 1 : 0}|\${autoplay ? 1 : 0}|\${initType ?? ''}|\${type}|\${mainVer}|\${patchVer}|\${initOptions.join('\\u0001')}\`;
+
+    if (!this._memoizedSrcPair || this._memoizedSrcPair.key !== memoKey) {
+      this._memoizedSrcPair = {
+        key: memoKey,
+        source: {
+          ...resolvedSource,
+          uri,
+          isNetwork,
+          autoplay,
+          initOptions,
+        },
+        src: {
+          uri,
+          isNetwork,
+          isAsset,
+          type,
+          mainVer,
+          patchVer,
+        },
+      };
+    }
+
+    const nativeProps = Object.assign({}, this.props, {
+      style: [styles.base, this.props.style],
+      source: this._memoizedSrcPair.source,
+      src: this._memoizedSrcPair.src,`;
+    if (vlcJs.includes(targetRender) && !vlcJs.includes('_memoizedSrcPair')) {
+        vlcJs = vlcJs.replace(targetRender, replacementRender);
+        fs.writeFileSync(vlcJsPath, vlcJs, 'utf8');
+        console.log('Successfully patched VLCPlayer.js');
+    } else {
+        console.log('VLCPlayer.js already patched or target not found');
+    }
 }

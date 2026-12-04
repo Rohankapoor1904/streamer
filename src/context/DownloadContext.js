@@ -1192,6 +1192,7 @@ export const DownloadProvider = ({ children }) => {
         id: downloadId, url: normalizedUrl, originalUrl: url, type: 'http',
         filename, progress: 0, totalSize: 0, downloadedSize: 0,
         status: 'Queued', fileUri, addedAt: Date.now(), resumeData: null,
+        headers: options.headers && typeof options.headers === 'object' ? options.headers : null,
         retries: 0, source: magnetPayload ? 'magnet' : normalizedSource,
       }, ...prev]);
       return true;
@@ -1814,11 +1815,15 @@ export const DownloadProvider = ({ children }) => {
       try {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = setTimeout(() => { try { controller?.abort(); } catch (_) { } }, 12000);
+        const probeHeaders = {
+          ...(downloadItem.headers && typeof downloadItem.headers === 'object' ? downloadItem.headers : {}),
+          Range: 'bytes=0-0',
+        };
         const headResp = await fetch(finalUrl, {
           method: 'GET',
           redirect: 'follow',
           signal: controller?.signal,
-          headers: { Range: 'bytes=0-0' },
+          headers: probeHeaders,
         });
         clearTimeout(timer);
         // `url` on the response is the final URL after all redirects
@@ -1833,13 +1838,16 @@ export const DownloadProvider = ({ children }) => {
         // Couldn't follow redirects â€” try with the original URL anyway
       }
 
-      // Use createDownloadResumable API and pass resumeData when available.
+      // Use createDownloadResumable API and pass resumeData + stream headers when available.
+      const downloadOpts = downloadItem.headers && typeof downloadItem.headers === 'object'
+        ? { headers: downloadItem.headers }
+        : {};
       try {
         const resumeData = downloadItem.resumeData ? JSON.parse(downloadItem.resumeData) : undefined;
         downloadResumable = FileSystem.createDownloadResumable(
           finalUrl,
           downloadItem.fileUri,
-          {},
+          downloadOpts,
           callback,
           resumeData
         );
@@ -1848,7 +1856,7 @@ export const DownloadProvider = ({ children }) => {
         downloadResumable = FileSystem.createDownloadResumable(
           finalUrl,
           downloadItem.fileUri,
-          {},
+          downloadOpts,
           callback
         );
       }

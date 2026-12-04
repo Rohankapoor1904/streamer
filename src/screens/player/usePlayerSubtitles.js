@@ -72,6 +72,16 @@ export const usePlayerSubtitles = ({
         setExternalSubtitleName('');
     }, []);
 
+    const resetSubtitles = useCallback(() => {
+        setExternalSubtitleUri(null);
+        setExternalSubtitleName('');
+        setSelectedTextTrack(-1);
+        setAvailableTextTracks([]);
+        setOnlineSubResults([]);
+        setOnlineSubError('');
+        setDownloadingSubId(null);
+    }, []);
+
     const runOnlineSubtitleSearch = useCallback(async (overrideLang) => {
         const langToUse = overrideLang || onlineSubLang;
         if (onlineSubLoading) return;
@@ -135,6 +145,7 @@ export const usePlayerSubtitles = ({
         setAvailableTextTracks,
         pickExternalSubtitle,
         clearExternalSubtitle,
+        resetSubtitles,
         onlineSubOpen,
         setOnlineSubOpen,
         onlineSubQuery,

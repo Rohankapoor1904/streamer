@@ -1,3 +1,5 @@
+import { isPublicSuffix } from './providerCookieJar';
+
 export const DEFAULT_RATE_LIMIT = {
   requestsPerSecond: 20,
   burst: 30,
@@ -19,6 +21,9 @@ export class DomainRateLimiter {
   getBucketKey(host) {
     const normalized = (host || '').toLowerCase();
     const parts = normalized.split('.');
+    if (parts.length >= 3 && isPublicSuffix(parts.slice(-2).join('.'))) {
+      return parts.slice(-3).join('.');
+    }
     if (parts.length >= 2) {
       return parts.slice(-2).join('.');
     }

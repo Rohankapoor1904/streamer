@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { SANDBOX_RUNTIME } from '../lib/sandbox/generated/sandboxRuntime.generated';
@@ -39,6 +39,7 @@ const buildHtml = (runtime) => `<!DOCTYPE html>
 
 const ProviderSandboxHost = () => {
   const webViewRef = useRef(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const inject = useCallback((script) => {
     webViewRef.current?.injectJavaScript(script);
@@ -49,10 +50,15 @@ const ProviderSandboxHost = () => {
     webViewRef.current?.reload();
   }, []);
 
+  const handleRendererGone = useCallback(() => {
+    sandboxBridge.handleReload();
+    setReloadKey((k) => k + 1);
+  }, []);
+
   useEffect(() => {
     sandboxBridge.register(inject, requestReload);
     return () => sandboxBridge.unregister();
-  }, [inject, requestReload]);
+  }, [inject, requestReload, reloadKey]);
 
   const onMessage = useCallback((event) => {
     sandboxBridge.handleSandboxMessage(event.nativeEvent.data);
@@ -70,6 +76,7 @@ const ProviderSandboxHost = () => {
         opacity: 0.01,
       }}>
       <WebView
+        key={reloadKey}
         ref={webViewRef}
         source={{ html: buildHtml(SANDBOX_RUNTIME), baseUrl: SANDBOX_ORIGIN }}
         originWhitelist={['*']}
@@ -103,8 +110,8 @@ const ProviderSandboxHost = () => {
         onHttpError={syntheticEvent => {
           console.warn('[ProviderSandboxHost] WebView HTTP error:', syntheticEvent?.nativeEvent);
         }}
-        onRenderProcessGone={requestReload}
-        onContentProcessDidTerminate={requestReload}
+        onRenderProcessGone={handleRendererGone}
+        onContentProcessDidTerminate={handleRendererGone}
         style={{ width: 1, height: 1 }}
       />
     </View>

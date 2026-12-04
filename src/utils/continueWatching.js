@@ -625,6 +625,94 @@ export const unmarkWatched = async (id, season, episode) => {
   } catch (_) { }
 };
 
+export const advanceContinueEpisode = async ({
+  id,
+  finishedSeason,
+  finishedEpisode,
+  nextEpisode,
+  title,
+  poster,
+  background,
+  mediaType = 'series',
+  meta,
+}) => {
+  if (!id) return;
+  const baseId = String(id).split(':')[0];
+  try {
+    // 1. Mark the finished episode watched without deleting the series tile when next exists
+    if (baseId && finishedSeason !== undefined && finishedEpisode !== undefined && finishedSeason !== null && finishedEpisode !== null) {
+      const watchedKey = `@adm_watched_${baseId}`;
+      const watchedStr = await AsyncStorage.getItem(watchedKey);
+      const watched = watchedStr ? JSON.parse(watchedStr) : {};
+      watched[`${finishedSeason}:${finishedEpisode}`] = true;
+      await AsyncStorage.setItem(watchedKey, JSON.stringify(watched));
+      DeviceEventEmitter.emit(WATCHED_CHANGED_EVENT, {
+        id: baseId,
+        baseId,
+        season: finishedSeason,
+        episode: finishedEpisode,
+        videoId: `${finishedSeason}:${finishedEpisode}`,
+        watched: true,
+      });
+    }
+
+    if (!nextEpisode || mediaType === 'movie') {
+      await removeContinueItem(id, finishedSeason, finishedEpisode);
+      if (!nextEpisode && mediaType === 'movie') {
+        await markWatched(id);
+      }
+      return;
+    }
+
+    const nextS = Number(nextEpisode.season ?? finishedSeason ?? 1);
+    const nextE = Number(nextEpisode.episodeNumber ?? nextEpisode.episode ?? 1);
+    const nextEpTitle = nextEpisode.title || nextEpisode.name || `Episode ${nextE}`;
+    const current = await load();
+    const matchIdx = current.findIndex((i) => {
+      if (!i) return false;
+      const itemBase = i.seriesId || (i.id ? String(i.id).split(':')[0] : null);
+      return itemBase === baseId;
+    });
+    const prevEntry = matchIdx >= 0 ? current[matchIdx] : null;
+    const savedNextEp = prevEntry?.episodes?.[`${nextS}:${nextE}`];
+    const nextPos = savedNextEp && Number.isFinite(savedNextEp.position) ? savedNextEp.position : 0;
+    const nextDur = savedNextEp && Number.isFinite(savedNextEp.duration) ? savedNextEp.duration : 0;
+    let sanitizedMeta = prevEntry?.meta || undefined;
+    if (meta && typeof meta === 'object') {
+      sanitizedMeta = { ...meta };
+      delete sanitizedMeta.videos;
+      delete sanitizedMeta.episodes;
+    }
+
+    const updatedItem = {
+      ...(prevEntry || {}),
+      id: buildUniqueMediaId(baseId, nextS, nextE),
+      seriesId: baseId,
+      mediaType: 'series',
+      season: nextS,
+      episode: nextE,
+      title: `${title || prevEntry?.mediaTitle || 'Series'} • S${nextS}E${nextE}`,
+      mediaTitle: title || prevEntry?.mediaTitle || prevEntry?.title || 'Series',
+      episodeTitle: nextEpTitle,
+      poster: nextEpisode.thumbnail || nextEpisode.still_path || poster || prevEntry?.poster || '',
+      background: background || prevEntry?.background || '',
+      position: nextPos,
+      duration: nextDur,
+      updatedAt: Date.now(),
+      meta: sanitizedMeta,
+      // Clear finished episode's stream URL so resuming next episode resolves its own streams
+      url: savedNextEp?.url || '',
+    };
+
+    const remaining = current.filter((_, idx) => idx !== matchIdx);
+    const nextList = [updatedItem, ...remaining].slice(0, 40);
+    await saveAll(nextList);
+    DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
+  } catch (e) {
+    console.warn('[continueWatching] advanceContinueEpisode error:', e?.message || e);
+  }
+};
+
 export const clearContinueList = async () => {
   try {
     await AsyncStorage.removeItem(STORAGE_KEY);
@@ -639,6 +727,7 @@ export default {
   saveContinuePosition,
   resumeContinueWatchingItem,
   removeContinueItem,
+  advanceContinueEpisode,
   clearContinueList,
   markWatched,
   unmarkWatched,

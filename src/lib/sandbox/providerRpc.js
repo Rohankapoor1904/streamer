@@ -4,7 +4,7 @@ import { openWebView } from '../../utils/wafResolver';
 import { bytesToBase64 } from './base64';
 import { providerFetch } from './providerFetch';
 import { validateProviderUrl } from './urlGuard';
-import { getJarCookieMap } from './providerCookieJar';
+import { ensureJarHydrated, getJarCookieMap } from './providerCookieJar';
 
 const MAX_KV_KEY_LENGTH = 256;
 const MAX_KV_VALUE_BYTES = 1_000_000;
@@ -140,11 +140,11 @@ const handleCrypto = async (args) => {
   throw new Error(`Unsupported crypto method: ${method}`);
 };
 
-const handleOpenWebView = async (providerValue, args) => {
+const handleOpenWebView = async (providerValue, args, author = 'default') => {
   const url = validateProviderUrl(args?.url);
   const options = args?.options;
 
-  const result = await openWebView(url.toString(), options);
+  const result = await openWebView(url.toString(), { ...(options || {}), author });
   return { ...result, cookie: result.cookies };
 };
 
@@ -171,10 +171,11 @@ export const handleProviderRpc = async (providerValue, operation, args, signal =
     }
 
     case 'getCookies':
+      await ensureJarHydrated(author);
       return getJarCookieMap(author, validateProviderUrl(args?.url).toString());
 
     case 'openWebView':
-      return handleOpenWebView(providerValue, args);
+      return handleOpenWebView(providerValue, args, author);
 
     case 'crypto':
       return handleCrypto(args);

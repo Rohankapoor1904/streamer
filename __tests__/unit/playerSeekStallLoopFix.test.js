@@ -201,7 +201,7 @@ describe('Provider sandbox transport speed', () => {
     const doc = fs.readFileSync(path.join(__dirname, '../../src/lib/sandbox/runtime/sandboxDocument.ts'), 'utf8');
     const gen = fs.readFileSync(path.join(__dirname, '../../src/lib/sandbox/generated/sandboxRuntime.generated.js'), 'utf8');
     expect(doc).toContain('const WARM_POOL_SIZE = 3;');
-    expect(gen).toContain('for(;c.length<3;)c.push(k())');
+    expect(gen).toMatch(/([A-Za-z_$][\w$]*)=3,([A-Za-z_$][\w$]*)=\[\].*for\(;\2\.length<(?:3|\1);?\)\2\.push\(/);
   });
 });
 

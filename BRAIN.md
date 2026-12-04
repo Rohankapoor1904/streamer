@@ -2,6 +2,115 @@
 
 ---
 
+## 🚀 Release: v1.3.13 (Build 1313) — 2026-12-04
+
+**Type:** Hotfix & Streaming Reliability Release — Restored Icons/Fonts, Download-Only Seek Fix & OTA Distribution
+**Focus:**
+1. **Vector Icons & Inter Font Packaging Fix (`build_release.ps1`)**:
+   - Fixed Gradle release resource caching where deleting `generated/res` paired with a stale `FROM-CACHE` `:app:mergeReleaseResources` output omitted Metro's bundled `.ttf` icon and typography files (leaving only `res/RV.ttf` in `v1.3.12`).
+   - Updated `build_release.ps1` to clear `merged_res\release`, `processed_res\release`, `linked_resources_binary_format\release`, and `optimized_processed_res\release`, build with `--no-build-cache`, and verify post-build that every release APK contains `assets/index.android.bundle` plus all `25` `res/*.ttf` fonts (`21` large >= 50KB).
+2. **Download-Only Stream +10s Seek Reset Fix (`LocalStreamProxyModule.kt`, `ReactVlcPlayerView.java`, `patch-vlc.js`, `playerHelpers.js`, `PlayerScreen.js`)**:
+   - Upgraded `LocalStreamProxyModule` with Vega `RangeFallbackHttpDataSource` parity (`403` bounded-range chunk probing + sequential bounded Range streaming), proper `200 OK` responses on un-ranged `GET` requests, and non-Range `200 OK` seek handling (`<= 48 MB` forward byte-skip serving `206 Partial Content`, `416 Range Not Satisfiable` beyond).
+   - Emitted native `isSeekable` from `ReactVlcPlayerView` (in both `onProgress` and `onLoad`), guarded `setPosition` on `len > 0 && isSeekable`, and used `setTime(targetTimeMs, true)` with `setPosition` fallback (persisted in `scripts/patch-vlc.js`).
+   - Added `canSeekPlaybackStream` and `computeVlcSeekRatio` in `playerHelpers.js` + `PlayerScreen.js` (with `isVlcSeekableRef` / `vlcNativeDurationRef`) to block seeks on unseekable/lengthless hosts without restarting from `0:00`.
+3. **Verification & Release Distribution**:
+   - `npm run type-check`: `0` errors (`TSC=0`).
+   - `npx eslint --quiet .`: `0` errors (`ESLINT=0`).
+   - `npx jest --forceExit --silent`: `82/82` suites, `805/805` tests passed (`JEST=0`).
+   - Release APK build (`.\build_release.ps1` -> `.\gradlew.bat assembleRelease --no-daemon --no-build-cache`): `BUILD SUCCESSFUL in 2m 26s` (all 5 APKs verified `bundle=4768380 bytes, resTtf=25 (large=21)`, `versionCode 1313`, `versionName "1.3.13"`).
+   - Published GitHub Release `v1.3.13` on `Rohankapoor1904/streamer-releases` (all 5 ABI APKs verified by SHA256 + updated `README.md`), uploaded `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64` to Glacierhosting OTA (`1e4fecb5.glacierhosting.org`), updated `D:\bot\data\streamer_update.json` and `/api/streamer/update/set`, and verified `/api/streamer/update/check` (`1.3.12 -> update_available: true`, `1.3.13 -> update_available: false`) plus `GET /api/streamer/update/download?abi=arm64-v8a` (`206 Partial Content`, `content-range: bytes 0-3/73202071`).
+**APK Artifacts (Published on GitHub Releases & Glacierhosting OTA):**
+- `app-arm64-v8a-release.apk` (69.81 MB / 73,202,071 bytes — MD5: `de27619cf47eaea9a5c8da40055debc5` — SHA256: `8a068e61b3357f6d596e8eb08eeba50c2a4ecf986b4c4fbceb565a56b84cf049`)
+- `app-armeabi-v7a-release.apk` (74.78 MB / 78,412,569 bytes — MD5: `b00dd40a356ee40cf6ea9a829e998c32` — SHA256: `74fc6b762cde738d61f57e3f8aac1ae73e9b31ebfab597f0009f4e18fe086ad9`)
+- `app-universal-release.apk` (218.92 MB / 229,555,835 bytes — MD5: `8e5c1f83aacfdead7a1c284a787cf3af` — SHA256: `bcf028e1f34c4faa74d861e3eff3dac38ffbb83b35e8c1ce2e72191714884d16`, GitHub Release fallback)
+- `app-x86-release.apk` (66.53 MB / 69,764,335 bytes — MD5: `cf2b26d841882c1ede2fe33060cb66a8` — SHA256: `65da52cb7f86d2edfae3cb4b65e1fff5445ac6fd49b26ee2f3a7fc863cb1970b`)
+- `app-x86_64-release.apk` (72.98 MB / 76,528,867 bytes — MD5: `e68ebb3732f505483d28cd717dd4f668` — SHA256: `153ba90d0a73ffd230268e568f0e1b4c9de0b37c2d17140d84ed7dba8689a599`)
+
+---
+
+## 🚀 Release: v1.3.12 (Build 1312) — 2026-12-04
+
+**Type:** Hotfix Release — Player Crash Fix, Background WAF Verification & OTA Distribution
+**Focus:**
+1. **PlayerScreen Render Ref Order Crash Fix (`PlayerScreen.js`, `playerScreenMountCrash.test.js`)**:
+   - Fixed `TypeError: Cannot read property 'current' of undefined` thrown when opening `PlayerScreen` (`showManualNextOnBar` read `progressTicksRef.current` synchronously before `const progressTicksRef = useRef(0)` was declared). Moved `progressTicksRef = useRef(0)` alongside the playback refs before any render consumer and added a full React Native render mount regression test in `__tests__/unit/playerScreenMountCrash.test.js`.
+2. **Automatic Background WAF Verification & Cookie Reuse (`wafResolver.js`, `WafWebViewDialog.js`, `vegaParityPlayerAndProviderFixes.test.js`)**:
+   - Restored silent hidden-WebView default (`isBackground: options?.isBackground ?? true`), extended background quiet resolution window (`8000ms`), persisted resolved cookie maps/strings directly to per-author `providerCookieJar` with a `10m` session freshness window (even when `waitForCookie` is omitted), added non-challenge HTML `500ms` settle auto-resolve and `injectedJavaScript`/token message support, guarded `Modal.onRequestClose` against SyntheticEvent coercion, and prevented background timeouts from globally suppressing unrelated providers (`suppressWaf`).
+3. **Verification & Release Distribution**:
+   - `npm run type-check`: `0` errors (`TSC=0`).
+   - `npx eslint --quiet .`: `0` errors (`ESLINT=0`).
+   - `npx jest --forceExit --silent`: `82/82` suites, `804/804` tests passed (`JEST=0`).
+   - Release APK build (`.\build_release.ps1` -> `.\gradlew.bat assembleRelease --no-daemon`): `BUILD SUCCESSFUL in 4m 9s` (Metro bundle verification passed, `4655.11 KB`, `1322` modules, `versionCode 1312`, `versionName "1.3.12"`).
+   - Published GitHub Release `v1.3.12` on `Rohankapoor1904/streamer-releases` (all 5 ABI APKs verified by SHA256 + updated `README.md`), uploaded `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64` to Glacierhosting OTA (`1e4fecb5.glacierhosting.org`), updated `D:\bot\data\streamer_update.json` and `/api/streamer/update/set`, and verified `/api/streamer/update/check` (`1.3.11 -> update_available: true`, `1.3.12 -> update_available: false`) plus `GET /api/streamer/update/download?abi=arm64-v8a` (`206 Partial Content`, `content-range: bytes 0-3/70281844`).
+**APK Artifacts (Published on GitHub Releases & Glacierhosting OTA):**
+- `app-arm64-v8a-release.apk` (67.03 MB / 70,281,844 bytes — MD5: `19d0b6cedfa12149f80ba7451c5b48c9` — SHA256: `6269223e87c503ea37ae29fd176dc0e40060dcd37613268ebb8d192f7da4ff01`)
+- `app-armeabi-v7a-release.apk` (72.00 MB / 75,492,342 bytes — MD5: `649f4d6250df87af96559e33c488d2e9` — SHA256: `cd7726158f198542c9d751490fa841cb16e9d3ed26f1bdf0be0bba3ee9f5520e`)
+- `app-universal-release.apk` (216.14 MB / 226,635,608 bytes — MD5: `6ef87691605aeee4f1f38a5754780c27` — SHA256: `56b281a85a5754d83179628b31599e27ab96f63640d2e0e4c8521375e247f775`, GitHub Release fallback)
+- `app-x86-release.apk` (63.75 MB / 66,844,112 bytes — MD5: `68db6ae129288ce81d1b5db3d122834e` — SHA256: `d65a87b7f15765fb2e5fae1281a780fcad43af22164d1b0d76981723244f6101`)
+- `app-x86_64-release.apk` (70.20 MB / 73,608,640 bytes — MD5: `5d3f79781987c8d642da56ffd1360a70` — SHA256: `a5003614eb088bf365b5cfb9343596e071cb849c49d3d2c024ddc1585a60e895`)
+
+---
+
+## 🚀 Release: v1.3.11 (Build 1311) — 2026-12-04
+
+**Type:** Production Bugfix, Streaming Throughput, Vega-Parity & OTA Distribution Release
+**Focus (Vega Reference Parity — Next Episode, Full-Bandwidth Stream Proxy, Buffering/Stall Fixes & Provider Meta→Stream Reliability):**
+1. **Next Episode Engine & Continue Watching Advancement (`nextEpisodeHelpers.js`, `PlayerScreen.js`, `continueWatching.js`, `addons.js`, `StreamListScreen.js`, `InlineStreamList.js`)**:
+   - Ported Vega's chronological episode normalization (`isDescendingEpisodeOrder`, `normalizeAndSortEpisodes`), strict `getNextEpisodeItem` (no `episode + 1` hallucination past finales), `10s` AutoNext countdown with hardware `BackHandler` cancel and `isSeekAwayFromEnd` (`>= 3s`) dismissal, and floating `Next • SxEy` quick chip past `80%`.
+   - Fixed `playTargetEpisode` subtitle reset (`resetSubtitles()`), full rollback on resolution error, `forceStartFromZeroKeyRef` consume-and-clear, ref-driven background prefetch (including in-app addon caching in `addons.js`), and `ContinueWatching.advanceContinueEpisode` (advancing series Continue Watching tiles instead of deleting them on episode completion).
+2. **Parallel-Range HTTP Stream Proxy & Torrent Lookahead (`LocalStreamProxyModule.kt`, `MainApplication.kt`, `localStreamProxy.js`, `torrent-gateway.js`)**:
+   - Added loopback OkHttp `LocalStreamProxyModule` (`http://127.0.0.1:<port>/local-stream-proxy/<token>/...`) that forwards custom HTTP headers (`Origin`, `Authorization`, `Cookie`, `Referer`, `X-*`), maintains an HTTP/2 `ConnectionPool`, handles `403` range fallbacks, and automatically upgrades single-socket-throttled streams (`< 1.8 MB/s`) to up to 4 parallel ordered Range connections (`1 MB -> 4 MB` chunks, `429`/`503` host backoff) while keeping external player intents and Continue Watching on the real upstream URL.
+   - Increased torrent gateway cache slots (`48` mobile / `24` TV), critical piece count (`8`), forward read-ahead (`64` mobile / `25` TV), and bitfield poll cadence (`120ms` mobile), plus a `20s` pause grace period in `PlayerScreen.js` before deselecting pieces.
+3. **VLC Stability & Elimination of Spurious Buffering Spinners (`VLCPlayer.js`, `ReactVlcPlayerView.java`, `patch-vlc.js`, `playerHelpers.js`, `PlayerScreen.js`)**:
+   - Memoized `VLCPlayer` `source`/`src` object identity and guarded `ReactVlcPlayerView.setSrc` with `mActiveSourceKey` (plus `releasePlayer`/`setSubtitleUri` null guards) and persisted via `scripts/patch-vlc.js` so unrelated UI renders never recreate `LibVLC`.
+   - Added `--http-reconnect` and `--prefetch-buffer-size`/`--prefetch-read-size` without `--http-continuous`; increased `BUFFERING_DEBOUNCE_MS` (`1100ms`), `PROGRESS_LIVENESS_WINDOW_MS` (`1400ms`), and `POST_SEEK_STALL_COOLDOWN_MS` (`11000ms`); gated pause/unpause/mid-play spinners and stall nudges on genuine buffer/progress starvation.
+4. **Provider Load→Stream Failures, WAF & Sandbox Resilience (`WafWebViewDialog.js`, `wafResolver.js`, `providerCookieJar.js`, `providerFetch.js`, `providerRpc.js`, `sandboxBridge.js`, `ProviderSandboxHost.js`, `ProviderManager.js`, `ExtensionManager.js`, `MovieDetailsScreen.js`, `rateLimiter.js`, `DownloadContext.js`)**:
+   - Wired solved `WafWebViewDialog` cookies into per-author `providerCookieJar` (`storeJarCookies` + `ensureJarHydrated`) and restored interactive modal challenges by default (`isBackground: false`).
+   - Added `MAX_ACTIVE_INVOKES = 3` queue and clean `handleReload()` settling in `sandboxBridge.js` + `reloadKey` remount in `ProviderSandboxHost.js`.
+   - Stopped false `executeModuleInProcess` fallbacks when `sandboxBridge.ready` is transiently false, fixed `providerFetch` argument order/`maxRedirects: 0`/`request.res.responseUrl`/headers/body serialization, and passed `author` across all `ProviderManager` entry points.
+   - Fixed `ExtensionManager` protocol-relative `toAbsoluteProviderUrl`, movies with `episodesLink` resolving via `getEpisodes`, generic/quality `matchSeason` fallback, descending `episodesList` index fallback, custom `provider.path` support, and deduplicated `ensureDomainRegistries`; aligned `MovieDetailsScreen` `isSeries` handling, public-suffix rate bucketing, and `DownloadContext` header forwarding.
+5. **Verification & Release Distribution**:
+   - `npm run type-check`: `0` errors (`TSC=0`).
+   - `npx eslint --quiet .`: `0` errors (`ESLINT=0`).
+   - `npm test -- --silent`: `81/81` suites, `803/803` tests passed (`JEST=0`).
+   - Release APK build (`build_release.ps1` -> `.\gradlew.bat :app:cleanPackageRelease :app:assembleRelease`): `BUILD SUCCESSFUL in 3m 33s` (Metro bundle verification passed, `versionCode 1311`, `versionName "1.3.11"`).
+   - Published GitHub Release `v1.3.11` on `Rohankapoor1904/streamer-releases` (all 5 ABI APKs verified by SHA256 + updated `README.md`), uploaded `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64` to Glacierhosting OTA (`1e4fecb5.glacierhosting.org`), updated `D:\bot\data\streamer_update.json` and `/api/streamer/update/set`, and verified `/api/streamer/update/check` (`1.3.10 -> update_available: true`, `1.3.11 -> update_available: false`) plus `GET /api/streamer/update/download?abi=arm64-v8a` (`206 Partial Content`, `content-range: bytes 0-3/70279612`).
+**APK Artifacts (Published on GitHub Releases & Glacierhosting OTA):**
+- `app-arm64-v8a-release.apk` (67.02 MB / 70,279,612 bytes — MD5: `6f60d9a72bb88f51ccf4dc6960667de8` — SHA256: `8c1673ed72844c43990c66414a935fbc8973a078776b3f1375d2439a30c05a2b`)
+- `app-armeabi-v7a-release.apk` (71.99 MB / 75,490,110 bytes — MD5: `5b718f2ab4438ed5f53abd38dd505f49` — SHA256: `2e3ebdecc061560ce1757fa764ff5e468300d9c2dac52de2d55cfd3700ce8b6c`)
+- `app-universal-release.apk` (216.13 MB / 226,633,376 bytes — MD5: `a3c2ee99d7c71edaf312990d06baac81` — SHA256: `8c60c052028a6ae7445276bd37cf52e837f53d6ad6a304fb1213f4cf6fbf17b9`, GitHub Release fallback)
+- `app-x86-release.apk` (63.75 MB / 66,841,880 bytes — MD5: `18bdcb9280f7c9e935f7d9ac08a8d670` — SHA256: `dd3855d3cdada373d3a7025f7ec4f9f3940dc1c2969941ad46206c956536d62d`)
+- `app-x86_64-release.apk` (70.20 MB / 73,606,408 bytes — MD5: `be2c871bdd5dcd42c3261eab759e0371` — SHA256: `d453ac225b3bd012cca009460507008ae89c945eb05288485a5027fc8aba8790`)
+
+---
+
+## 🚀 Release: v1.3.10 (Build 1310) — 2026-12-03
+
+**Type:** Production Bugfix, Wi-Fi Multi-User Resilience & OTA Distribution Release
+**Focus:**
+1. **Gateway Loopback & Double-Port Playback Fix (`playerHelpers.js`, `PlayerScreen.js`, `StreamListScreen.js`)**:
+   - Fixed `resolvePlayableUrl` producing malformed `:3045:3045` URLs when `@adm_gateway_host_v1` already contains a port, and stopped rewriting `127.0.0.1` to the Wi-Fi LAN IP when unset so both in-app playback and `handleExternalPlay` keep loopback `127.0.0.1` against the loopback-only `torrent-gateway.js`.
+2. **Wi-Fi Multi-User Stream Loading & Timeout Resilience (`ProviderManager.js`, `ProviderHttpModule.kt`, `addons.js`)**:
+   - Restricted `isSandboxFailure` so network `ETIMEDOUT` errors (e.g. ISP-blocked `hubcloud.ist`) fail fast without re-running providers in-process for another 30s.
+   - Expanded `ProviderHttpModule` fixed thread pool from 8 to 20 threads with a 10s TCP `connectTimeout` cap (`minOf(timeoutMs, 10_000L)`).
+   - Added HTTP `429` backoff retry in `fetchStreamsFromAddon` (`addons.js`) to tolerate shared-Wi-Fi public IP rate limits.
+3. **Sandbox `Aes.sha1` & Serialized WAF Challenges (`sandboxWorker.ts`, `sandboxRuntime.generated.js`, `ProviderManager.js`, `wafResolver.js`)**:
+   - Exposed `Aes` (`sha1`, `sha256`, `sha512`) on `providerContext` in both the WebView sandbox runtime (`sandboxRuntime.generated.js` rebuilt) and `executeModuleInProcess`.
+   - Serialized concurrent `openWebView` calls via `wafSerialTail` (`MAX_WAF_WAITERS = 4`) and re-checked `isDomainBlocked` / `wafSuppressedUntil` inside execution to prevent `WAF_DIALOG_BUSY` during parallel searches.
+4. **Error Log Hygiene & Notifee Handler (`index.js`, `PlayerScreen.js`, `ProviderManager.js`)**:
+   - Registered `notifee.onBackgroundEvent` handler in `index.js`, added `console.warn` logging for genuine playback debounce errors in `PlayerScreen.js`, and expanded `isExpectedCancellation` / `isExpectedNetworkFailure` in `ProviderManager.js` to avoid fatal error log spam on expected search cancellations and 403/404/DNS failures.
+5. **Verification & Release Distribution**:
+   - Type Check (`npm run type-check`), Lint (`npx eslint --quiet .`), Unit Tests (`npm test -- --silent`), and Release APK Build (`.\gradlew.bat :app:cleanPackageRelease :app:assembleRelease`) verified for `v1.3.10` (`versionCode 1310`).
+   - Published GitHub Release `v1.3.10` on `Rohankapoor1904/streamer-releases` (all 5 ABI APKs verified by SHA256 + updated `README.md`), uploaded `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64` to Glacierhosting OTA (`1e4fecb5.glacierhosting.org`), updated `D:\bot\data\streamer_update.json` and `/api/streamer/update/set`, and verified `/api/streamer/update/check` for `1.3.09` (`update_available: true`) and `1.3.10` (`update_available: false`).
+**APK Artifacts (Published on GitHub Releases & Glacierhosting OTA):**
+- `app-arm64-v8a-release.apk` (66.99 MB / 70,245,248 bytes — MD5: `8bd9013703e478abe3689ade973e4f55` — SHA256: `986eb108db56b51bde475ca95753257795f869ae86c970708118c4fed6bf3dfa`)
+- `app-armeabi-v7a-release.apk` (71.96 MB / 75,455,746 bytes — MD5: `ee94737d92c51c639f65dc14c8c564f7` — SHA256: `c036893f9922fd9e11752b8b2bbcb5c91ce03149f74b8e1cae3eb46441c913c7`)
+- `app-universal-release.apk` (216.10 MB / 226,599,012 bytes — MD5: `7083785d2bc0428c81bbf54dae425460` — SHA256: `4022e2f6fc05ea581f71220a03f7916321be5238ded273099dced043b3b0db17`, GitHub Release fallback)
+- `app-x86-release.apk` (63.71 MB / 66,807,512 bytes — MD5: `adfb6306701bed06ee3ab140f540542b` — SHA256: `c7a93b5dd85fe97ae5d54059f101a6ba0a2eb32ed7660af355b76fc5086c8003`)
+- `app-x86_64-release.apk` (70.16 MB / 73,572,044 bytes — MD5: `396e8d7783977c09a7e829a1f0afc06e` — SHA256: `7bb928549540de67c2969ddac2ec5961ead6d8f02e0d1db50ae934b49533565f`)
+
+---
+
 ## 🚀 Release: v1.3.03 (Build 1303) — 2026-11-25
 
 **Type:** Production Feature, Resilience & UI Polish Release — Top Actors & Filmography Modal, Android ISP-Block Resilience & OTA Distribution

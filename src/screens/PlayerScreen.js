@@ -56,7 +56,6 @@ import * as NavigationBar from 'expo-navigation-bar';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
 import * as Brightness from 'expo-brightness';
 import * as IntentLauncher from 'expo-intent-launcher';
-import * as Network from 'expo-network';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library';
@@ -123,7 +122,6 @@ import {
     CONTENT_FIT_LABELS,
     DOUBLE_TAP_WINDOW_MS,
     DOUBLE_TAP_DELAY_MS,
-    LOCAL_GATEWAY_HOST_PATTERN,
     EXTERNAL_PLAYER_PACKAGES,
     formatBytes,
     findTorrentFileForEpisode,
@@ -132,6 +130,8 @@ import {
     evaluateSeekArrival,
     shouldShowMidPlayBuffering,
     shouldSuppressStallRecovery,
+    canSeekPlaybackStream,
+    computeVlcSeekRatio,
 } from './player/playerHelpers';
 import { SUBTITLE_LANGUAGES } from '../utils/subtitleSearch';
 import { useSleepTimer } from './player/useSleepTimer';
@@ -141,6 +141,15 @@ import {
     SLEEP_EXTEND_MINUTES,
     formatSleepPill,
 } from './player/sleepTimer';
+import {
+    AUTO_NEXT_COUNTDOWN_SECONDS,
+    findCurrentEpisodeIndex,
+    getNextEpisodeItem,
+    isSeekAwayFromEnd,
+    normalizeAndSortEpisodes,
+    shouldShowManualNextButton,
+} from './player/nextEpisodeHelpers';
+import { registerProxiedStream, unregisterProxiedStream, isLocalProxyUrl } from '../utils/localStreamProxy';
 
 // --- VLC Player ----------------------------------------------------------------
 let VlcPlayer = null;
@@ -506,19 +515,10 @@ export default function PlayerScreen() {
         };
     }, [isSeries, episodesList.length, currentSeason, id, meta?.id, meta?.tmdbId, meta?.tmdb_id, meta?.imdb_id, meta?.imdbId]);
 
-    const sortedEpisodes = useMemo(() => {
-        const list = Array.isArray(episodesList) ? [...episodesList] : [];
-        if (list.length === 0) return [];
-        return list
-            .filter(v => v && (v.season !== undefined ? v.season >= 0 : true))
-            .sort((a, b) => {
-                const sa = a.season !== undefined && a.season !== null ? Number(a.season) : 1;
-                const sb = b.season !== undefined && b.season !== null ? Number(b.season) : 1;
-                if (sa !== sb) return sa - sb;
-                const ea = a.episodeNumber ?? a.episode ?? 1, eb = b.episodeNumber ?? b.episode ?? 1;
-                return Number(ea) - Number(eb);
-            });
-    }, [episodesList]);
+    const sortedEpisodes = useMemo(
+        () => normalizeAndSortEpisodes(episodesList, meta?.name || mediaTitle || title || ''),
+        [episodesList, meta?.name, mediaTitle, title]
+    );
 
     const availableSeasons = useMemo(() => {
         if (!Array.isArray(sortedEpisodes) || sortedEpisodes.length === 0) return [];
@@ -597,24 +597,15 @@ export default function PlayerScreen() {
         hasEpisodesRef.current = hasEpisodes;
     }, [hasEpisodes]);
 
-    const currentEpIndex = useMemo(() => {
-        if (!sortedEpisodes.length) return -1;
-        return sortedEpisodes.findIndex(v => {
-            const s = v.season ?? 1;
-            const e = v.episodeNumber ?? v.episode ?? 1;
-            return s === currentSeason && e === currentEpisode;
-        });
-    }, [sortedEpisodes, currentSeason, currentEpisode]);
+    const currentEpIndex = useMemo(
+        () => findCurrentEpisodeIndex(sortedEpisodes, currentSeason, currentEpisode, route.params?.activeEpisode || null),
+        [sortedEpisodes, currentSeason, currentEpisode, route.params?.activeEpisode]
+    );
 
-    const nextEpisodeObj = useMemo(() => {
-        if (currentEpIndex !== -1 && currentEpIndex < sortedEpisodes.length - 1) {
-            return sortedEpisodes[currentEpIndex + 1];
-        }
-        if (isSeries && currentEpisode !== undefined) {
-            return { season: currentSeason, episode: currentEpisode + 1, title: `Episode ${currentEpisode + 1}` };
-        }
-        return null;
-    }, [currentEpIndex, sortedEpisodes, isSeries, currentSeason, currentEpisode]);
+    const nextEpisodeObj = useMemo(
+        () => getNextEpisodeItem(sortedEpisodes, currentSeason, currentEpisode, route.params?.activeEpisode || null),
+        [sortedEpisodes, currentSeason, currentEpisode, route.params?.activeEpisode]
+    );
 
     const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
     const landscapeWidth = Math.max(screenWidth, screenHeight);
@@ -735,6 +726,10 @@ export default function PlayerScreen() {
     const savedPositionRef = useRef(startTime && Number(startTime) > 0 ? Number(startTime) : 0);
     const savedDurationRef = useRef(0);
     const vlcDurationRef = useRef(0);
+    const vlcNativeDurationRef = useRef(0);
+    const isVlcSeekableRef = useRef(true);
+    const lastSeekBlockedToastMsRef = useRef(0);
+    const progressTicksRef = useRef(0);
 
     const resolveMetaDurationSeconds = useCallback(() => {
         const currentEp = currentEpIndex >= 0 && sortedEpisodes[currentEpIndex] ? sortedEpisodes[currentEpIndex] : null;
@@ -815,7 +810,7 @@ export default function PlayerScreen() {
     // for every series.
     // Auto-next countdown state + duration live here too: `shouldShowNextEpCard`
     // below reads them during render, so declaring them later would be a TDZ crash.
-    const AUTO_NEXT_SECONDS = 8;
+    const AUTO_NEXT_SECONDS = AUTO_NEXT_COUNTDOWN_SECONDS;
     const [autoNextCountdown, setAutoNextCountdown] = useState(null);
     const effectiveDuration = getEffectiveDuration();
     const showNextEpOverlay = Boolean(
@@ -825,6 +820,12 @@ export default function PlayerScreen() {
         (((effectiveDuration - currentTime) <= 75 && (currentTime / effectiveDuration >= 0.88)) || (currentTime / effectiveDuration >= 0.95)) &&
         !isLocked
     );
+    const showManualNextOnBar = shouldShowManualNextButton({
+        hasNextEpisode: Boolean(nextEpisodeObj),
+        hasProgress: progressTicksRef.current > 0 || currentTime > 0,
+        position: currentTime,
+        duration: effectiveDuration,
+    });
     const [dismissedNextEpKey, setDismissedNextEpKey] = useState(null);
     const nextEpKey = useMemo(() => {
         if (!nextEpisodeObj) return null;
@@ -871,6 +872,7 @@ export default function PlayerScreen() {
         setAvailableTextTracks,
         pickExternalSubtitle,
         clearExternalSubtitle,
+        resetSubtitles,
         onlineSubOpen,
         setOnlineSubOpen,
         onlineSubQuery,
@@ -972,6 +974,53 @@ export default function PlayerScreen() {
         if (Array.isArray(languageUrls)) return languageUrls[selectedAudioIndex] || safeUrl;
         return languageUrls[audioLanguages[selectedAudioIndex]] || safeUrl;
     }, [languageUrls, selectedAudioIndex, audioLanguages, safeUrl]);
+
+    const headersSignature = useMemo(() => {
+        if (!activeHeaders || typeof activeHeaders !== 'object') return '';
+        try {
+            return Object.keys(activeHeaders)
+                .sort()
+                .map((k) => `${k}:${activeHeaders[k] ?? ''}`)
+                .join('|');
+        } catch (_) {
+            return '';
+        }
+    }, [activeHeaders]);
+
+    const needsLocalProxy = Boolean(
+        Platform.OS === 'android' &&
+        NativeModules?.LocalStreamProxyModule?.registerStream &&
+        audioUrl &&
+        /^https?:\/\//i.test(audioUrl) &&
+        !/^https?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(audioUrl) &&
+        !/\.m3u8(?:$|\?)|\.mpd(?:$|\?)|\/playlist\b/i.test(audioUrl)
+    );
+    const [proxiedStreamState, setProxiedStreamState] = useState({ rawKey: '', proxyUrl: '' });
+    const proxyKey = `${audioUrl || ''}::${headersSignature}`;
+    useEffect(() => {
+        if (!needsLocalProxy || !audioUrl) {
+            return undefined;
+        }
+        let cancelled = false;
+        let registeredProxy = '';
+        registerProxiedStream(audioUrl, activeHeaders).then((resolved) => {
+            if (cancelled) {
+                if (resolved && isLocalProxyUrl(resolved)) unregisterProxiedStream(resolved);
+                return;
+            }
+            registeredProxy = resolved && isLocalProxyUrl(resolved) ? resolved : '';
+            setProxiedStreamState({ rawKey: proxyKey, proxyUrl: resolved || audioUrl });
+        });
+        return () => {
+            cancelled = true;
+            if (registeredProxy) {
+                unregisterProxiedStream(registeredProxy);
+            }
+        };
+    }, [needsLocalProxy, audioUrl, proxyKey, activeHeaders]);
+    const effectiveVlcUrl = needsLocalProxy
+        ? (proxiedStreamState.rawKey === proxyKey ? proxiedStreamState.proxyUrl : '')
+        : audioUrl;
 
     // Compute active audio track name/label for matching in trimming engines
     const activeAudioTrackName = useMemo(() => {
@@ -1218,7 +1267,6 @@ export default function PlayerScreen() {
     const touchStartSeekPosRef = useRef(0);
     // FIX[2]: track whether stream already started for adaptive error debounce
     const hasReceivedProgressRef = useRef(false);
-    const progressTicksRef = useRef(0);
     // Track first decoded frame rendered to eliminate double-wait blank screen glitch
     const isFirstFrameRenderedRef = useRef(false);
     // Once the initial overlay has been dismissed, prevent onVlcBuffer from
@@ -1264,10 +1312,12 @@ export default function PlayerScreen() {
         isFirstFrameRenderedRef.current = false;
         overlayDismissedRef.current = false;
         isResolvingNextEpRef.current = false;
+        vlcNativeDurationRef.current = 0;
+        isVlcSeekableRef.current = true;
         setIsResolvingNextEp(false);
         // NEXT-EP FIX: cancel any running auto-next countdown when the episode
         // changes so the interval doesn't fire for a previous episode's target.
-        // autoNextCancelRef is set up later in the render tree; use a direct
+    // Auto-next countdown ref & progress bar anim declared here so onVlcProgress/BackHandler stay consistent.
         // interval clear here as the canonical cancellation path.
         if (autoNextIntervalRef.current) {
             clearInterval(autoNextIntervalRef.current);
@@ -1312,7 +1362,7 @@ export default function PlayerScreen() {
     }, [overlayOpacity, progressAnim]);
 
     // Preserve playback position across external subtitle changes (externalSubtitleUri
-    // is part of VlcPlayer's key, so changing it remounts the native player).
+    // is part of VlcPlayer's key so clearing/swapping external subs cleans native slaves).
     const prevExternalSubRef = useRef(externalSubtitleUri);
     useEffect(() => {
         if (prevExternalSubRef.current === externalSubtitleUri) return;
@@ -1551,6 +1601,7 @@ export default function PlayerScreen() {
                         : 'VLC could not play this stream. Try opening in an external player.';
 
             if (!isMountedRef.current) return;
+            console.warn('[PlayerScreen] Playback error:', errMessage);
             setIsGatewayError(actualGatewayOffline);
             errorMsgRef.current = errMessage;
             setErrorMsg(errMessage);
@@ -1628,6 +1679,7 @@ export default function PlayerScreen() {
             try {
                 const epKey = `${Number(currentSeason)}:${Number(currentEpisode)}`;
                 if (forceStartFromZeroKeyRef.current && forceStartFromZeroKeyRef.current === epKey) {
+                    forceStartFromZeroKeyRef.current = null;
                     savedPositionRef.current = 0;
                     savedDurationRef.current = 0;
                     setSavedPosition(0);
@@ -1906,7 +1958,9 @@ export default function PlayerScreen() {
                 // Refresh keep-awake
                 activateKeepAwakeAsync('streamer-player').catch(() => {});
                 if (wasPlayingBeforeBackgroundRef.current) {
-                    setIsBuffering(true);
+                    if (lastBufferRateRef.current < 100 && !isLocalFileRef.current) {
+                        setIsBuffering(true);
+                    }
                     setIsPlaying(true);
                 }
             }
@@ -1999,37 +2053,44 @@ export default function PlayerScreen() {
         return unsubscribe;
     }, [navigation, routeId, safeUrl, currentTime, duration, saveCurrentProgress]);
 
-    // Inactivity gateway cleanup (10 minutes when paused)
+    // Inactivity gateway cleanup (20s pause grace before deselecting torrent pieces, 10m destroy)
     const prevIsPlayingForGatewayRef = useRef(isPlaying);
+    const pauseGraceTimerRef = useRef(null);
     useEffect(() => {
         const wasPlaying = prevIsPlayingForGatewayRef.current;
         prevIsPlayingForGatewayRef.current = isPlaying;
-        if (!isLocalGatewayStreamUrl(url)) return undefined;
+        if (!isLocalGatewayStreamUrl(safeUrl)) return undefined;
         // TRIM FIX: while a trim is running, the native trimmer is actively
         // reading from the gateway URL.
         if (trimActiveRef.current || trimModalOpenRef.current) return undefined;
         if (!isPlaying && !isBuffering) {
-            // Pause piece downloading immediately when user pauses playback to save data/storage
-            pauseGatewaySession(safeUrl);
+            if (pauseGraceTimerRef.current) clearTimeout(pauseGraceTimerRef.current);
+            pauseGraceTimerRef.current = setTimeout(() => {
+                pauseGraceTimerRef.current = null;
+                if (!isPlayingRef.current && isMountedRef.current) {
+                    pauseGatewaySession(safeUrl);
+                }
+            }, 20_000);
             if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
             inactivityTimerRef.current = setTimeout(() => destroyGatewaySession(safeUrl), 10 * 60 * 1000);
         } else if (isPlaying) {
+            if (pauseGraceTimerRef.current) {
+                clearTimeout(pauseGraceTimerRef.current);
+                pauseGraceTimerRef.current = null;
+            }
             if (inactivityTimerRef.current) {
                 clearTimeout(inactivityTimerRef.current);
                 inactivityTimerRef.current = null;
             }
-            // SEEK FIX: this effect also re-runs on EVERY isBuffering toggle. Pinging
-            // /api/resume each time used to stack a new file-start piece window in the
-            // torrent engine per spinner flicker, starving the real playhead after a
-            // seek. Only resume on a genuine paused -> playing transition.
             if (!wasPlaying) {
                 resumeGatewaySession(safeUrl).catch(() => {});
             }
         }
         return () => {
+            if (pauseGraceTimerRef.current) { clearTimeout(pauseGraceTimerRef.current); pauseGraceTimerRef.current = null; }
             if (inactivityTimerRef.current) { clearTimeout(inactivityTimerRef.current); inactivityTimerRef.current = null; }
         };
-    }, [isPlaying, isBuffering, url, trimModalOpen, trimActive, safeUrl]);
+    }, [isPlaying, isBuffering, trimModalOpen, trimActive, safeUrl]);
 
     const selectFile = useCallback((index) => {
         streamRefreshRequestRef.current += 1;
@@ -2064,6 +2125,10 @@ export default function PlayerScreen() {
     // itself changes (it captures currentTime which ticks every ~250 ms).
     useEffect(() => {
         const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+            if (autoNextIntervalRef.current && autoNextCancelRef.current) {
+                autoNextCancelRef.current();
+                return true;
+            }
             handleCloseRef.current?.();
             return true;
         });
@@ -2538,8 +2603,14 @@ export default function PlayerScreen() {
         // any pending error debounce so the error card never flashes briefly.
         cancelErrorDebounce();
         cancelAutoRetry();
+        if (typeof meta?.isSeekable === 'boolean') {
+            isVlcSeekableRef.current = meta.isSeekable;
+        }
         const durMs = meta?.duration || 0;
         const dur = durMs / 1000; // VLC always reports duration in milliseconds
+        if (dur > 0) {
+            vlcNativeDurationRef.current = dur;
+        }
         const metaDur = resolveMetaDurationSeconds();
         if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
             setDuration(dur);
@@ -2652,7 +2723,7 @@ export default function PlayerScreen() {
         // If playback is clearly running mid-video again (user seeked back
         // after the episode ended), abort any pending auto-next countdown.
         const liveDurSec = (data?.duration || (vlcDurationRef.current * 1000)) / 1000;
-        if (autoNextCancelRef.current && liveDurSec > 0 && (data?.currentTime || 0) / 1000 < liveDurSec - 10) {
+        if (autoNextCancelRef.current && isSeekAwayFromEnd((data?.currentTime || 0) / 1000, liveDurSec)) {
             autoNextCancelRef.current();
         }
 
@@ -2701,6 +2772,12 @@ export default function PlayerScreen() {
         if (ct > 0 || progressTicksRef.current >= 2) {
             hasReceivedProgressRef.current = true;
             isFirstFrameRenderedRef.current = true;
+        }
+        if (typeof data?.isSeekable === 'boolean') {
+            isVlcSeekableRef.current = data.isSeekable;
+        }
+        if (dur > 0) {
+            vlcNativeDurationRef.current = dur;
         }
 
         const effectiveDur = dur > 0 ? dur : getEffectiveDuration();
@@ -2835,6 +2912,10 @@ export default function PlayerScreen() {
             }
         }
 
+        // Trigger background next-episode prefetch from progress without adding
+        // `currentTime` to a React useEffect dependency array.
+        maybePrefetchNextEpisodeRef.current?.(ct);
+
         // Persist continue-watching position. Use setTimeout(0) to yield the JS
         // event loop so AsyncStorage I/O never blocks the progress callback, which
         // is critical on TV where memory pressure can make storage writes slow.
@@ -2896,6 +2977,7 @@ export default function PlayerScreen() {
                                 nowMs: Date.now(),
                                 lastProgressRealTimeMs: lastProgressRealTimeMsRef.current,
                                 lastSeekIssuedMs: lastSeekIssuedMsRef.current,
+                                isPlaying: isPlayingRef.current,
                             })) {
                                 setIsBuffering(true);
                             }
@@ -3209,7 +3291,9 @@ export default function PlayerScreen() {
 
         if (hasStartedPlayback) {
             console.log('[PlayerScreen] onVlcError: Mid-play error detected, scheduling watchdog debounce');
-            setIsBuffering(true);
+            if ((Date.now() - lastProgressRealTimeMsRef.current) >= 1500) {
+                setIsBuffering(true);
+            }
             startErrorDebounce();
             return;
         }
@@ -3531,18 +3615,17 @@ export default function PlayerScreen() {
 
             const stalledDurationMs = nowMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
 
-            // Stall threshold: if currentTime has not advanced in >= 2500ms
-            if (stalledDurationMs >= 2500) {
-                // 1. Immediately show loading spinner so user knows stream is buffering
+            if (stalledDurationMs >= 2500 && (lastBufferRateRef.current < 100 || stalledDurationMs >= 4500)) {
                 if (!isStallBufferingRef.current) {
                     isStallBufferingRef.current = true;
                     setIsBuffering(true);
                 }
 
-                // 2. After 4.5s of stall: trigger playback recovery (soft seek nudge -> remount)
                 if (!inPostSeekCooldown && stalledDurationMs >= 4500 && !resumeStallWatchdogRef.current) {
-                    resumeWatchdogStartTimeRef.current = nowMs;
-                    handleResumeStall(false);
+                    if (lastBufferRateRef.current < 100 || stalledDurationMs >= 7500) {
+                        resumeWatchdogStartTimeRef.current = nowMs;
+                        handleResumeStall(false);
+                    }
                 }
             }
         }, 1000);
@@ -3591,7 +3674,7 @@ export default function PlayerScreen() {
             if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
             bufferingTimerRef.current = setTimeout(() => {
                 bufferingTimerRef.current = null;
-                if (isPlayingRef.current && isMountedRef.current) {
+                if (isPlayingRef.current && isMountedRef.current && lastBufferRateRef.current < 100 && !isSeekingRef.current) {
                     setIsBuffering(true);
                 }
             }, 350);
@@ -3630,15 +3713,35 @@ export default function PlayerScreen() {
             : (seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : 0));
         const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
         // Critical guard for download-only / progressive streams:
-        // react-native-vlc-media-player requires a relative position ratio (0.0 - 1.0).
-        // If duration is unknown, calculating ratio yields 0, which would call vlc.seek(0)
-        // and reset playback to the beginning! If dur is unknown, do NOT dispatch seek(0).
-        if (dur <= 0) {
-            console.warn('[PlayerScreen] seekBy ignored: stream duration is unknown, preventing reset to 0');
+        // react-native-vlc-media-player requires a relative position ratio (0.0 - 1.0)
+        // and native length/seekable capability. If duration is unknown or the stream is
+        // unseekable, calling vlc.seek(...) would reset playback to 0:00.
+        const seekCheck = canSeekPlaybackStream({
+            effectiveDuration: dur,
+            nativeDuration: vlcNativeDurationRef.current,
+            isSeekable: isVlcSeekableRef.current,
+            isNetwork: Boolean(safeUrlRef.current && !isLocalFileRef.current),
+            progressTicks: progressTicksRef.current,
+            isLocalFile: isLocalFileRef.current,
+        });
+        if (!seekCheck.canSeek) {
+            if (seekCheck.reason === 'unknown-duration') {
+                console.warn('[PlayerScreen] seekBy ignored: stream duration is unknown, preventing reset to 0');
+            } else {
+                const nowToast = Date.now();
+                if (nowToast - lastSeekBlockedToastMsRef.current >= 2500) {
+                    lastSeekBlockedToastMsRef.current = nowToast;
+                    showQuickToastRef.current?.('Seeking unavailable on this download host', 'alert-circle-outline');
+                }
+                console.warn(`[PlayerScreen] seekBy ignored (${seekCheck.reason}), preventing reset to 0`);
+            }
             return false;
         }
 
         const target = clamp(base + deltaSec, 0, Math.max(0, dur - 0.25));
+        if (autoNextCancelRef.current && isSeekAwayFromEnd(target, dur)) {
+            autoNextCancelRef.current();
+        }
         pendingSeekTargetRef.current = target;
         seekPositionRef.current = target;
         seekTargetRef.current = target;
@@ -3672,7 +3775,12 @@ export default function PlayerScreen() {
             }, SEEK_SETTLE_TIMEOUT_MS);
 
             seekSeqRef.current += 1;
-            const ratio = clamp(finalPos / currentDur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
+            const ratio = computeVlcSeekRatio({
+                targetSec: finalPos,
+                nativeDuration: vlcNativeDurationRef.current,
+                effectiveDuration: currentDur,
+                seq: seekSeqRef.current,
+            });
             if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
                 try {
                     vlcPlayerRef.current.seek(ratio);
@@ -3945,7 +4053,24 @@ export default function PlayerScreen() {
         pendingSeekTargetRef.current = null;
 
         const dur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
-        if (dur <= 0) return;
+        const seekCheck = canSeekPlaybackStream({
+            effectiveDuration: dur,
+            nativeDuration: vlcNativeDurationRef.current,
+            isSeekable: isVlcSeekableRef.current,
+            isNetwork: Boolean(safeUrlRef.current && !isLocalFileRef.current),
+            progressTicks: progressTicksRef.current,
+            isLocalFile: isLocalFileRef.current,
+        });
+        if (!seekCheck.canSeek) {
+            if (seekCheck.reason !== 'unknown-duration') {
+                const nowToast = Date.now();
+                if (nowToast - lastSeekBlockedToastMsRef.current >= 2500) {
+                    lastSeekBlockedToastMsRef.current = nowToast;
+                    showQuickToastRef.current?.('Seeking unavailable on this download host', 'alert-circle-outline');
+                }
+            }
+            return;
+        }
         const target = clamp(seconds, 0, Math.max(0, dur - 0.25));
         const startPos = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || 0);
         const nowMs = Date.now();
@@ -3962,7 +4087,12 @@ export default function PlayerScreen() {
         }, SEEK_SETTLE_TIMEOUT_MS);
 
         seekSeqRef.current += 1;
-        const ratio = clamp(target / dur + (seekSeqRef.current % 10) * 1e-7, 0, 1);
+        const ratio = computeVlcSeekRatio({
+            targetSec: target,
+            nativeDuration: vlcNativeDurationRef.current,
+            effectiveDuration: dur,
+            seq: seekSeqRef.current,
+        });
         if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
             try {
                 vlcPlayerRef.current.seek(ratio);
@@ -4213,17 +4343,9 @@ export default function PlayerScreen() {
         cancelAutoRetry();
         destroyGatewaySession(safeUrl);
         try {
-            let playUrl = safeUrl;
-            try {
-                const parsed = new URL(playUrl);
-                if (LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname)) {
-                    const ip = await Network.getIpAddressAsync();
-                    if (ip && ip !== '0.0.0.0' && ip !== '127.0.0.1') {
-                        parsed.hostname = ip;
-                        playUrl = parsed.toString();
-                    }
-                }
-            } catch (_) { }
+            // Gateway binds loopback (127.0.0.1) only, so external players on the
+            // same device must keep the loopback URL rather than rewriting to Wi-Fi IP.
+            const playUrl = await resolvePlayableUrl(safeUrl);
 
             if (Platform.OS === 'android') {
                 let launched = false;
@@ -4942,6 +5064,11 @@ export default function PlayerScreen() {
         const prevEpisode = currentEpisode;
         const prevTitleParam = route.params?.title;
         const prevStartTimeParam = route.params?.startTime;
+        const prevUrlParam = route.params?.url;
+        const prevTargetPostLinkParam = route.params?.targetPostLink;
+        const targetEpObj = sortedEpisodes.find(
+            v => Number(v.season ?? 1) === targetS && Number(v.episodeNumber ?? v.episode ?? 1) === targetE
+        ) || { season: targetS, episode: targetE, title: targetTitle || `Episode ${targetE}` };
 
         // NEXT-EP FIX: guard against network calls that never resolve (silent hangs).
         // Hoisted above try{} so both early returns and finally{} can always clean it up.
@@ -4970,17 +5097,28 @@ export default function PlayerScreen() {
         setCurrentEpisode(targetE);
 
         try {
-            // 1. Save continue watching progress for previous episode
+            // 1. Save continue watching progress / advance card for previous episode
             const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
             const exitDuration = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
             try {
-                if (exitDuration > 0 && exitPosition >= exitDuration * 0.90) {
-                    await ContinueWatching.removeContinueItem(routeId, isSeries ? prevSeason : undefined, isSeries ? prevEpisode : undefined);
-                    await ContinueWatching.markWatched(routeId, isSeries ? prevSeason : undefined, isSeries ? prevEpisode : undefined);
+                if (exitDuration > 0 && exitPosition >= exitDuration * 0.85) {
+                    await ContinueWatching.advanceContinueEpisode({
+                        id: routeId,
+                        finishedSeason: prevSeason,
+                        finishedEpisode: prevEpisode,
+                        nextEpisode: targetEpObj,
+                        title: mediaTitle || title,
+                        poster,
+                        background: finalBackground,
+                        mediaType: 'series',
+                        meta,
+                    });
                 } else if (exitPosition > 2) {
                     saveCurrentProgress(exitPosition, exitDuration);
                 }
             } catch (_) {}
+
+            resetSubtitles();
 
             // Reset playback positions and route params for target episode
             if (route.params) {
@@ -5022,6 +5160,7 @@ export default function PlayerScreen() {
                         episode: targetE,
                         title: epLabel,
                         startTime: 0,
+                        activeEpisode: targetEpObj,
                         languageUrls: null,
                         languages: null,
                     });
@@ -5318,6 +5457,7 @@ export default function PlayerScreen() {
                             episode: targetE,
                             title: epLabel,
                             startTime: 0,
+                            activeEpisode: targetEpObj,
                             languageUrls: topStream.languageUrls || null,
                             languages: topStream.languages || null,
                             headers: topStream.headers || null,
@@ -5371,9 +5511,13 @@ export default function PlayerScreen() {
             if (route.params) {
                 route.params.title = prevTitleParam;
                 route.params.startTime = prevStartTimeParam;
+                route.params.url = prevUrlParam;
+                route.params.targetPostLink = prevTargetPostLinkParam;
                 navigation.setParams({
                     title: prevTitleParam,
                     startTime: prevStartTimeParam,
+                    url: prevUrlParam,
+                    targetPostLink: prevTargetPostLinkParam,
                 });
             }
             overlayDismissedRef.current = true;
@@ -5482,12 +5626,13 @@ export default function PlayerScreen() {
     // Results are stored in ExtensionManager's in-memory streamCache so when Next or AutoNext
     // triggers, playback begins instantly with 0ms wait!
     const hasPrefetchedNextEpRef = useRef(false);
+    const maybePrefetchNextEpisodeRef = useRef(null);
     useEffect(() => {
         hasPrefetchedNextEpRef.current = false;
     }, [currentSeason, currentEpisode]);
 
-    useEffect(() => {
-        if (!isSeries || !nextEpisodeObj || hasPrefetchedNextEpRef.current || isResolvingNextEp) return;
+    const maybePrefetchNextEpisode = useCallback((currentTime) => {
+        if (!isSeries || !nextEpisodeObj || hasPrefetchedNextEpRef.current || isResolvingNextEpRef.current) return;
         const dur = getEffectiveDuration();
         if (dur < 300 || currentTime <= 0) return;
 
@@ -5512,6 +5657,7 @@ export default function PlayerScreen() {
                     episode: targetE,
                     targetPostLink: currentTargetPostLink,
                     targetPostTitle: route.params?.targetPostTitle,
+                    fastPreferred: false,
                 },
                 streamType: 'series',
                 season: targetS,
@@ -5540,7 +5686,8 @@ export default function PlayerScreen() {
                 ).catch(() => {});
             }
         }
-    }, [currentTime, duration, isSeries, nextEpisodeObj, isResolvingNextEp, currentSeason, currentEpisode, route.params, meta, id, addons, getEffectiveDuration]);
+    }, [isSeries, nextEpisodeObj, currentSeason, currentEpisode, route.params, meta, id, addons, getEffectiveDuration]);
+    maybePrefetchNextEpisodeRef.current = maybePrefetchNextEpisode;
 
     // ── Auto-next on episode end (Vega AutoNextOverlay parity) ─────────────
     // When an episode finishes, show a short countdown; the next episode
@@ -5650,8 +5797,22 @@ export default function PlayerScreen() {
         setIsControlsVisible(true);
         try {
             if (routeId) {
-                void ContinueWatching.removeContinueItem(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
-                void ContinueWatching.markWatched(routeId, isSeries ? currentSeason : undefined, isSeries ? currentEpisode : undefined);
+                if (isSeries) {
+                    void ContinueWatching.advanceContinueEpisode({
+                        id: routeId,
+                        finishedSeason: currentSeason,
+                        finishedEpisode: currentEpisode,
+                        nextEpisode: nextEpisodeObj,
+                        title: mediaTitle || title,
+                        poster,
+                        background: finalBackground,
+                        mediaType: 'series',
+                        meta,
+                    });
+                } else {
+                    void ContinueWatching.removeContinueItem(routeId);
+                    void ContinueWatching.markWatched(routeId);
+                }
             }
         } catch (_) {}
         // "End of Video" sleep timer: checked only after the premature-end guard
@@ -5710,12 +5871,12 @@ export default function PlayerScreen() {
     const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
     const isLocalUri = Boolean(audioUrl && (audioUrl.startsWith('file://') || audioUrl.startsWith('content://')));
     const vlcInitOptions = buildVlcInitOptions(activeHeaders, isNetworkStream);
-    const vlcSourceKey = `${audioUrl || ''}|${isNetworkStream || isLocalUri ? 1 : 0}|${vlcInitOptions.join('\u0001')}`;
+    const vlcSourceKey = `${effectiveVlcUrl || ''}|${isNetworkStream || isLocalUri ? 1 : 0}|${vlcInitOptions.join('\u0001')}`;
     if (!vlcSourceCacheRef.current || vlcSourceCacheRef.current.key !== vlcSourceKey) {
         vlcSourceCacheRef.current = {
             key: vlcSourceKey,
             value: {
-                uri: audioUrl,
+                uri: effectiveVlcUrl,
                 isNetwork: isNetworkStream || isLocalUri,
                 initType: 2,
                 initOptions: vlcInitOptions,
@@ -5742,7 +5903,7 @@ export default function PlayerScreen() {
                         cachePolicy="memory-disk"
                     />
                 )}
-                {isReadyToPlay && (
+                {isReadyToPlay && Boolean(effectiveVlcUrl) && (
                     <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale: zoomScaleAnim }] }]}>
                     <VlcPlayer
                         ref={vlcPlayerRef}
@@ -6407,6 +6568,7 @@ export default function PlayerScreen() {
                                 onEpisodesOpen={onEpisodesOpenCb}
                                 nextEpisodeObj={nextEpisodeObj}
                                 onNextEpisode={handlePlayNextEpisode}
+                                showNextEpButton={showManualNextOnBar}
                                 onFilesOpen={onFilesOpenCb}
                                 onSubtitleOpen={onSubtitleOpenCb}
                                 onAudioOpen={onAudioOpenCb}
@@ -6580,6 +6742,20 @@ export default function PlayerScreen() {
                     </TouchableOpacity>
                 )}
 
+
+                {/* Quick Manual Next Episode Floating Chip (>80% progress, Vega Parity) */}
+                {nextEpisodeObj && showManualNextOnBar && !shouldShowNextEpCard && !isLocked && (
+                    <TouchableOpacity
+                        style={[styles.skipIntroBtn, { bottom: isControlsVisible ? 145 : 36, right: Math.max(24, insets.right), left: undefined }]}
+                        activeOpacity={0.8}
+                        onPress={handlePlayNextEpisode}
+                    >
+                        <Ionicons name="play-skip-forward" size={16} color={accentColor} />
+                        <Text style={styles.skipIntroText}>
+                            {`Next • S${nextSeasonNum}E${nextEpisodeNum}`}
+                        </Text>
+                    </TouchableOpacity>
+                )}
 
                 {/* Modernized Floating "Next Episode" Glass Card */}
                 {shouldShowNextEpCard && (

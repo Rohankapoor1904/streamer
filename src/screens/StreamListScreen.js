@@ -1,4 +1,3 @@
-import { TMDB_API_KEY } from '../config/tmdb';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
@@ -27,7 +26,6 @@ import { fetchMetaDetail } from '../utils/cinemeta';
 import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
-import * as Network from 'expo-network';
 import { isGatewayReady, startGatewayHealthPolling, verifyAndRestartPolling } from '../utils/GatewayReady';
 import { extensionManager } from '../utils/ExtensionManager';
 import { settingsLanguageToCode, languageLabels } from '../utils/languages';
@@ -204,6 +202,24 @@ const QUALITY_COLORS = {
 
 const QUALITY_RANK = { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
 
+/**
+ * Resolve a numeric TMDB id to its IMDb id through the shared SWR cache in
+ * cinemeta. This screen used to `fetch()` external_ids directly at up to three
+ * call sites, so tapping one provider could fire the same TMDB request several
+ * times and none of it was cached across screens.
+ */
+const resolveImdbFromTmdb = async (numericId, streamType, signal) => {
+  if (!numericId || signal?.aborted) return null;
+  try {
+    const meta = await fetchMetaDetail(streamType === 'series' ? 'series' : 'movie', `tmdb:${numericId}`);
+    // The caller may have navigated away while the cached lookup was pending.
+    if (signal?.aborted) return null;
+    const imdb = meta?.imdb_id || meta?.imdbId;
+    if (typeof imdb === 'string' && imdb.startsWith('tt')) return imdb;
+  } catch (_) {}
+  return null;
+};
+
 const getQualityColor = (quality) => {
   if (!quality) return null;
   for (const [key, color] of Object.entries(QUALITY_COLORS)) {
@@ -215,24 +231,12 @@ const getQualityColor = (quality) => {
 const resolvePlayableUrl = async (rawUrl) => {
   if (!rawUrl) return rawUrl;
   try {
-    // 1. Try the user-configured gateway IP first
     const storedHost = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
     const normalizedHost = normalizeGatewayHost(storedHost || '');
     if (normalizedHost) {
       return rewriteLoopbackUrl(rawUrl, normalizedHost);
     }
-    // 2. Auto-detect device WiFi IP to replace loopback URLs (127.0.0.1, localhost)
-    //    This allows local Stremio streams to work without manual settings
-    const parsed = (() => { try { return new URL(rawUrl); } catch (_) { return null; } })();
-    if (parsed && LOOPBACK_HOST_PATTERN.test(parsed.hostname)) {
-      try {
-        const ipInfo = await Network.getIpAddressAsync();
-        if (ipInfo && ipInfo !== '0.0.0.0' && ipInfo !== '127.0.0.1') {
-          parsed.hostname = ipInfo;
-          return parsed.toString();
-        }
-      } catch (_) { }
-    }
+    // Gateway binds loopback only (127.0.0.1); keep loopback URLs untouched.
     return rawUrl;
   } catch (_) { return rawUrl; }
 };
@@ -680,26 +684,38 @@ const StreamListScreen = ({ route, navigation }) => {
     };
   }, [id, season, episode, targetProvider, targetPostLink, targetAddonId]);
 
-  const sortStreams = useCallback((arr) => [...arr].sort((a, b) => {
+  const sortStreams = useCallback((arr) => {
+    // PERF: the language preference used to be resolved *inside* the comparator,
+    // so settingsLanguageToCode() (a linear scan over LANGUAGE_DEFS) ran on every
+    // single comparison — O(n log n) lookups per progressive flush. Resolve it
+    // once and decorate each item with its match flag.
     const rankMap = (typeof QUALITY_RANK !== 'undefined' && QUALITY_RANK) || { '4K': 0, '2160p': 0, '1080p': 1, '720p': 2, 'SD': 3, '480p': 3, 'Unknown': 4 };
     const prefLang = settingsLanguageToCode(settings?.audioLanguage);
-    if (prefLang) {
-      const matches = (s) => Array.isArray(s?.languages)
-        && (s.languages.includes(prefLang) || s.languages.includes('MULTI') || s.languages.includes('DUAL'));
-      const hasA = matches(a);
-      const hasB = matches(b);
-      if (hasA && !hasB) return -1;
-      if (!hasA && hasB) return 1;
-    }
-    const ta = a.tier;
-    const tb = b.tier;
-    if (ta !== tb) return ta - tb;
-    const sameAddon = (a.addonId || a.addonName) === (b.addonId || b.addonName);
-    if (sameAddon) return ((a.addonOrder ?? 0) - (b.addonOrder ?? 0));
-    const qa = rankMap[a.quality] ?? 4, qb = rankMap[b.quality] ?? 4;
-    if (qa !== qb) return qa - qb;
-    return ((b.seeders ?? -1) - (a.seeders ?? -1));
-  }), [settings?.audioLanguage]);
+    const matchesLang = prefLang
+      ? (s) => Array.isArray(s?.languages)
+        && (s.languages.includes(prefLang) || s.languages.includes('MULTI') || s.languages.includes('DUAL'))
+      : null;
+    const decorated = arr.map((stream, index) => ({
+      stream,
+      index,
+      pref: matchesLang ? matchesLang(stream) : false,
+      tier: stream?.tier,
+      quality: rankMap[stream?.quality] ?? 4,
+      addonId: stream?.addonId || stream?.addonName,
+      addonOrder: stream?.addonOrder ?? 0,
+      seeders: stream?.seeders ?? -1,
+    }));
+    decorated.sort((a, b) => {
+      if (a.pref !== b.pref) return a.pref ? -1 : 1;
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.addonId === b.addonId) return a.addonOrder - b.addonOrder;
+      if (a.quality !== b.quality) return a.quality - b.quality;
+      if (b.seeders !== a.seeders) return b.seeders - a.seeders;
+      // Stable tie-break so equal streams keep their arrival order across flushes.
+      return a.index - b.index;
+    });
+    return decorated.map((d) => d.stream);
+  }, [settings?.audioLanguage]);
 
   const flushQueuedStreams = useCallback((signal) => {
     if (streamFlushTimerRef.current) {
@@ -813,21 +829,13 @@ const StreamListScreen = ({ route, navigation }) => {
           const rawId = String(id || effectiveMeta?.tmdbId || '');
           const numericId = effectiveMeta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
           if (numericId) {
-            try {
-              const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
-              const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=${TMDB_API_KEY}`, {
-                headers: { 'User-Agent': 'Mozilla/5.0' },
-              });
-              if (res.ok) {
-                const data = await res.json();
-                if (data?.imdb_id && typeof data.imdb_id === 'string' && data.imdb_id.startsWith('tt')) {
-                  streamId = data.imdb_id;
-                  effectiveStreamId = data.imdb_id;
-                  effectiveMeta.imdb_id = data.imdb_id;
-                  effectiveMeta.imdbId = data.imdb_id;
-                }
-              }
-            } catch (_) {}
+            const imdbId = await resolveImdbFromTmdb(numericId, streamType, signal);
+            if (imdbId) {
+              streamId = imdbId;
+              effectiveStreamId = imdbId;
+              effectiveMeta.imdb_id = imdbId;
+              effectiveMeta.imdbId = imdbId;
+            }
           }
         }
         return streamId;
@@ -1069,19 +1077,8 @@ const StreamListScreen = ({ route, navigation }) => {
         const rawId = String(id || meta?.tmdbId || '');
         const numericId = meta?.tmdbId || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
         if (numericId) {
-          try {
-            const tmdbEndpoint = streamType === 'series' ? 'tv' : 'movie';
-            const res = await fetch(`https://api.tmdb.org/3/${tmdbEndpoint}/${numericId}/external_ids?api_key=${TMDB_API_KEY}`, {
-              headers: { 'User-Agent': 'Mozilla/5.0' },
-              signal: tapSignal,
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data?.imdb_id && typeof data.imdb_id === 'string' && data.imdb_id.startsWith('tt')) {
-                effectiveStreamId = data.imdb_id;
-              }
-            }
-          } catch (_) {}
+          const imdbId = await resolveImdbFromTmdb(numericId, streamType, tapSignal);
+          if (imdbId) effectiveStreamId = imdbId;
         }
       }
 
@@ -1232,6 +1229,7 @@ const StreamListScreen = ({ route, navigation }) => {
           episode: episode,
           mediaType: streamType || meta?.type,
           meta: meta,
+          episodeList: Array.isArray(meta?.videos) ? meta.videos : undefined,
           quality: stream.quality || undefined,
           stream: stream,
           selectedStream: stream,
@@ -1261,6 +1259,7 @@ const StreamListScreen = ({ route, navigation }) => {
           episode: episode,
           mediaType: streamType || meta?.type,
           meta: meta,
+          episodeList: Array.isArray(meta?.videos) ? meta.videos : undefined,
           quality: stream.quality || undefined,
           stream: stream,
           selectedStream: stream,
@@ -1377,7 +1376,7 @@ const StreamListScreen = ({ route, navigation }) => {
                     if (downloadUrl) {
                       const filenameHint = stream.title || stream.name || meta.name || 'Stream';
                       const sourceTag = stream.isTorrent ? 'magnet' : 'stremio-discover';
-                      const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint });
+                      const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: stream.headers || null });
                       if (success) {
                         setSelectedStreamDetails(null);
                         Alert.alert('Download Added', `"${filenameHint}" added to queue.`);
@@ -1396,16 +1395,25 @@ const StreamListScreen = ({ route, navigation }) => {
     );
   };
 
-  const uniqueAddons = ['All', ...new Set([
+  // PERF: these derived arrays were rebuilt on every render. During progressive
+  // stream delivery that is every ~50ms flush, and each rebuild allocates new
+  // arrays/objects that FlashList must diff from scratch.
+  const uniqueAddons = useMemo(() => ['All', ...new Set([
     ...sources.map((s) => s.providerName || s.providerValue || 'Provider'),
     ...streams.map((s) => s.addonName || s.addonId || 'Unknown')
-  ])];
+  ])], [sources, streams]);
 
-  const filteredSources = activeAddonTab === 'All'
-    ? sources
-    : sources.filter(s => (s.providerName || s.providerValue) === activeAddonTab);
+  const filteredSources = useMemo(() => (
+    activeAddonTab === 'All'
+      ? sources
+      : sources.filter(s => (s.providerName || s.providerValue) === activeAddonTab)
+  ), [activeAddonTab, sources]);
 
-  const displayStreams = activeAddonTab === 'All' ? streams : streams.filter((s) => (s.addonName || s.addonId || 'Unknown') === activeAddonTab);
+  const displayStreams = useMemo(() => (
+    activeAddonTab === 'All'
+      ? streams
+      : streams.filter((s) => (s.addonName || s.addonId || 'Unknown') === activeAddonTab)
+  ), [activeAddonTab, streams]);
 
   const renderItem = useCallback(({ item, index }) => (
     <StreamCardItem
