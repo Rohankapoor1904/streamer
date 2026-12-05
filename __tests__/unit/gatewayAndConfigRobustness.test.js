@@ -12,7 +12,16 @@ import {
     LOOPBACK_HOST_PATTERN,
 } from '../../src/utils/streamPlayback';
 import { resolvePlayableUrl as canonicalResolvePlayableUrl } from '../../src/screens/player/playerHelpers';
-import { TMDB_API_KEY } from '../../src/config/tmdb';
+import {
+    TMDB_API_KEY,
+    TMDB_API_KEY_STORAGE_KEY,
+    clearCustomTmdbApiKey,
+    getTmdbApiKey,
+    hydrateTmdbApiKey,
+    isTmdbConfigured,
+    setCustomTmdbApiKey,
+    subscribeTmdbApiKey,
+} from '../../src/config/tmdb';
 
 const SRC_DIR = path.resolve(__dirname, '../../src');
 const readSrc = (relPath) => fs.readFileSync(path.join(SRC_DIR, relPath), 'utf8');
@@ -89,12 +98,40 @@ describe('Shared gateway/stream helpers (deduplicated)', () => {
 });
 
 describe('TMDB key is not hardcoded', () => {
+    beforeEach(async () => {
+        await AsyncStorage.clear();
+        await clearCustomTmdbApiKey();
+    });
+
     test('config is env-driven and contains no embedded key literal', () => {
         const src = readSrc('config/tmdb.js');
         expect(src).toContain('EXPO_PUBLIC_TMDB_API_KEY');
         // No 32-hex TMDB key literal may be committed as a fallback.
         expect(src).not.toMatch(/['"][0-9a-f]{32}['"]/i);
         expect(typeof TMDB_API_KEY).toBe('string');
+    });
+
+    test('custom TMDB API key persists, overrides env key, notifies subscribers, and clears cleanly', async () => {
+        const listener = jest.fn();
+        const unsubscribe = subscribeTmdbApiKey(listener);
+        try {
+            await setCustomTmdbApiKey('  my_custom_tmdb_v3_key  ');
+            expect(getTmdbApiKey()).toBe('my_custom_tmdb_v3_key');
+            expect(isTmdbConfigured()).toBe(true);
+            await expect(AsyncStorage.getItem(TMDB_API_KEY_STORAGE_KEY)).resolves.toBe('my_custom_tmdb_v3_key');
+            expect(listener).toHaveBeenCalledWith(expect.any(Number), 'my_custom_tmdb_v3_key');
+
+            await clearCustomTmdbApiKey();
+            expect(getTmdbApiKey()).toBe(TMDB_API_KEY);
+            await expect(AsyncStorage.getItem(TMDB_API_KEY_STORAGE_KEY)).resolves.toBeNull();
+
+            await AsyncStorage.setItem(TMDB_API_KEY_STORAGE_KEY, 'hydrated_key_123');
+            await hydrateTmdbApiKey();
+            expect(getTmdbApiKey()).toBe('hydrated_key_123');
+        } finally {
+            unsubscribe();
+            await clearCustomTmdbApiKey();
+        }
     });
 });
 

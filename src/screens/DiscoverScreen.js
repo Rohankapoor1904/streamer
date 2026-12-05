@@ -1396,7 +1396,7 @@ const DiscoverScreen = ({ navigation }) => {
                             initialNumToRender={4}
                             maxToRenderPerBatch={3}
                             windowSize={2}
-                            removeClippedSubviews={Platform.OS === 'android'}
+                            removeClippedSubviews={false}
                             renderItem={renderCwItem}
                         />
                     </View>
@@ -1431,7 +1431,7 @@ const DiscoverScreen = ({ navigation }) => {
                             initialNumToRender={4}
                             maxToRenderPerBatch={4}
                             windowSize={4}
-                            removeClippedSubviews={Platform.OS === 'android'}
+                            removeClippedSubviews={false}
                             renderItem={({ item }) => (
                                 <AnimatedCard
                                     style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
@@ -1484,7 +1484,7 @@ const DiscoverScreen = ({ navigation }) => {
                             initialNumToRender={4}
                             maxToRenderPerBatch={3}
                             windowSize={2}
-                            removeClippedSubviews={Platform.OS === 'android'}
+                            removeClippedSubviews={false}
                             renderItem={renderCarouselItem}
                         />
                     </View>
@@ -1514,7 +1514,7 @@ const DiscoverScreen = ({ navigation }) => {
                             initialNumToRender={4}
                             maxToRenderPerBatch={3}
                             windowSize={2}
-                            removeClippedSubviews={Platform.OS === 'android'}
+                            removeClippedSubviews={false}
                             renderItem={renderCarouselItem}
                         />
                     </View>
@@ -1551,7 +1551,7 @@ const DiscoverScreen = ({ navigation }) => {
                                 initialNumToRender={4}
                                 maxToRenderPerBatch={4}
                                 windowSize={4}
-                                removeClippedSubviews={Platform.OS === 'android'}
+                                removeClippedSubviews={false}
                                 renderItem={renderCarouselItem}
                             />
                         </View>

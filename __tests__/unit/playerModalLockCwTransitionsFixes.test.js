@@ -82,7 +82,7 @@ describe('Player Modal Layout, Lock Direct Unlock, Splash, CW Server/Quality & T
         });
 
         test('PlayerScreen initializes and hydrates selectedStreamIndex and syncs route params on stream switch', () => {
-            expect(playerSrc).toContain('preferredServer: route.params?.server || route.params?.selectedStream?.server || undefined');
+            expect(playerSrc).toContain('preferredServer: paramsSnapshot?.server || paramsSnapshot?.selectedStream?.server || undefined');
             expect(playerSrc).toContain('if (matchedIdx >= 0) setSelectedStreamIndex(matchedIdx);');
             expect(playerSrc).toContain('setQualityMenuOpen(false);');
             expect(extSrc).toContain('preferredServer');

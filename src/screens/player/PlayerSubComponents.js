@@ -20,8 +20,8 @@ const ChipButton = React.memo(({ icon, label, onPress, accent = false, family = 
         accessibilityRole="button"
     >
         {family === 'material'
-            ? <MaterialIcons name={icon} size={16} color={accent ? '#001019' : '#fff'} />
-            : <Ionicons name={icon} size={16} color={accent ? '#001019' : '#fff'} />}
+            ? <MaterialIcons name={icon} size={16} color="#FFFFFF" />
+            : <Ionicons name={icon} size={16} color="#FFFFFF" />}
         <Text style={[styles.chipLabel, accent && styles.chipLabelAccent]}>{label}</Text>
     </TouchableOpacity>
 ));
@@ -66,24 +66,18 @@ const LiveClockHud = React.memo(({ clockMode, endsAtText, onCycleClockMode }) =>
 // is slower; without memoization the ScrollView inside re-measured and re-laid
 // out every ~250ms which was one of the main causes of player unresponsiveness.
 const BottomMenuRow = React.memo(({
-    torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [], qualityIndex = 0, speedIndex = 2,
-    contentFit = 'contain', _muted = false, _isExternalLoading = false,
-    _isSeries = false, _hasEpisodes = false, _onEpisodesOpen,
-    _nextEpisodeObj = null, _onNextEpisode,
+    torrentFilesCount = 0, selectedTextTrack, availableTextTracks = [],
+    externalSubtitleUri = null, externalSubtitleName = '',
+    qualityIndex = 0, speedIndex = 2,
+    contentFit = 'contain',
     onFilesOpen, onSubtitleOpen, onAudioOpen, onQualityOpen, onSpeedOpen,
-    onCycleContentFit, _onExternalPlay, _onTrimOpen,
-    audioLabel, activeQualityLabel, activeVideoHeight = 0,
+    onCycleContentFit,
+    audioLabel, activeQualityLabel, qualityIconName = 'film-outline', activeVideoHeight = 0,
     accentColor = '#3B82F6',
     sleepTimerMinutes = null,
-    _sleepRemainingSec = null,
-    _onSleepOpen,
-    _isRepeat = false,
-    _onToggleRepeat,
     onTakeSnapshot,
     availableAudioTracksCount = 0,
     selectedAudioTrack = -1,
-    _streamsCount = 0,
-    _onStreamsOpen,
     onMoreOpen,
     onPip,
     showFit: propShowFit,
@@ -106,9 +100,10 @@ const BottomMenuRow = React.memo(({
     const showSnapshot = typeof propShowSnapshot === 'boolean' ? propShowSnapshot : (availableWidth >= 780); // showSnapshot = availableWidth >= 780
     const showFiles = typeof propShowFiles === 'boolean' ? propShowFiles : (availableWidth >= 880 && torrentFilesCount > 1);
 
-    const subtitleLabel = selectedTextTrack === -1
-        ? 'None'
-        : (() => {
+    const hasExternalSubtitle = Boolean(externalSubtitleUri);
+    const hasActiveSubtitle = selectedTextTrack !== -1 || hasExternalSubtitle;
+    const subtitleLabel = (() => {
+        if (selectedTextTrack !== -1) {
             const found = availableTextTracks.find(t => t.id === selectedTextTrack);
             const name = found?.name;
             if (!name) return `Track ${selectedTextTrack}`;
@@ -123,7 +118,14 @@ const BottomMenuRow = React.memo(({
             if (lower.includes('korean') || lower === 'ko' || lower === 'kor') return 'Korean';
             if (lower.includes('japanese') || lower === 'ja' || lower === 'jpn') return 'Japanese';
             return name.length > 10 ? name.slice(0, 10) : name;
-        })();
+        }
+        if (hasExternalSubtitle) {
+            const base = String(externalSubtitleName || '').replace(/\.[^/.]+$/, '').trim();
+            if (!base) return 'External';
+            return base.length > 10 ? base.slice(0, 10) : base;
+        }
+        return 'None';
+    })();
 
     const isQualityCustom = QUALITY_OPTIONS[qualityIndex] !== 'Auto' || activeVideoHeight > 0;
     const isSpeedCustom = SPEED_OPTIONS[speedIndex] !== 1;
@@ -174,9 +176,9 @@ const BottomMenuRow = React.memo(({
                     <MaterialCommunityIcons
                         name="subtitles-outline"
                         size={18}
-                        color={selectedTextTrack !== -1 ? accentColor : 'rgba(255, 255, 255, 0.85)'}
+                        color={hasActiveSubtitle ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                     />
-                    <Text style={[styles.menuButtonText, selectedTextTrack !== -1 && { color: accentColor }]} numberOfLines={1}>
+                    <Text style={[styles.menuButtonText, hasActiveSubtitle && { color: accentColor }]} numberOfLines={1}>
                         {subtitleLabel}
                     </Text>
                 </TouchableOpacity>
@@ -224,9 +226,9 @@ const BottomMenuRow = React.memo(({
                     activeOpacity={0.7}
                     accessibilityLabel="Quality"
                 >
-                    <MaterialCommunityIcons
-                        name="high-definition"
-                        size={19}
+                    <Ionicons
+                        name={qualityIconName || 'film-outline'}
+                        size={17}
                         color={isQualityCustom ? accentColor : 'rgba(255, 255, 255, 0.85)'}
                     />
                     <Text style={[styles.menuButtonText, isQualityCustom && { color: accentColor }]} numberOfLines={1}>
@@ -316,11 +318,10 @@ const PlayerEpisodeItem = React.memo(({
     accentColor = '#3B82F6',
 }) => {
     const [imgError, setImgError] = useState(false);
-    if (!ep) return null;
-    const epSeason = ep.season ?? 1;
-    const epNumber = ep.episodeNumber ?? ep.episode ?? (idx + 1);
+    const epSeason = ep?.season ?? 1;
+    const epNumber = ep?.episodeNumber ?? ep?.episode ?? (idx + 1);
 
-    let rawThumb = ep.thumbnail || ep.still_path || ep.image || ep.poster || null;
+    let rawThumb = ep?.thumbnail || ep?.still_path || ep?.image || ep?.poster || null;
     if (rawThumb && typeof rawThumb === 'string') {
         rawThumb = rawThumb.trim();
         if (rawThumb.startsWith('//')) {
@@ -344,6 +345,11 @@ const PlayerEpisodeItem = React.memo(({
         : null;
 
     const primaryUri = rawThumb || metahubEpisodeStill;
+    useEffect(() => {
+        setImgError(false);
+    }, [primaryUri]);
+
+    if (!ep) return null;
     const finalUri = (!imgError && primaryUri) ? primaryUri : secureFallback;
 
     return (
@@ -351,9 +357,10 @@ const PlayerEpisodeItem = React.memo(({
             style={[
                 styles.trackButton,
                 { marginVertical: 4, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
-                isActive && styles.trackButtonActive
+                isActive && styles.trackButtonActive,
+                isActive && { backgroundColor: `${accentColor}26`, borderColor: accentColor },
             ]}
-            onPress={() => onSelect({ season: epSeason, episode: epNumber, title: ep.title || ep.name })}
+            onPress={() => onSelect({ ...ep, season: epSeason, episode: epNumber, episodeNumber: epNumber, title: ep.title || ep.name })}
             activeOpacity={0.75}
         >
             <View style={styles.episodeThumbWrapper}>

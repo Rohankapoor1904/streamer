@@ -64,7 +64,8 @@ describe('PlayerScreen Stutter & Premature Next Episode Bug Fixes (v1.2.79)', ()
         });
 
         test('onVlcEnd guards against premature stream stalls / disconnects and prevents false auto-next', () => {
-            expect(playerScreenSrc).toContain('isLegitimateEnd = dur > 60 && (ct >= dur - 30 || ct / dur >= 0.90);');
+            expect(playerScreenSrc).toContain('isLegitimateEnd = ct >= dur - 30 || ct / dur >= 0.90;');
+            expect(playerScreenSrc).toContain('if (dur > 60)');
             expect(playerScreenSrc).toContain('onVlcEnd ignored: Stream stopped prematurely');
             expect(playerScreenSrc).toContain('if (!isLegitimateEnd)');
         });
@@ -147,9 +148,9 @@ describe('PlayerScreen Stutter & Premature Next Episode Bug Fixes (v1.2.79)', ()
             expect(playerScreenSrc).toContain('initialSeekDoneRef.current = true;');
         });
 
-        test('seekTo synchronizes both imperative vlcPlayerRef.current.seek and setVlcSeek state', () => {
+        test('seekTo dispatches imperative vlcPlayerRef.current.seek without unused setVlcSeek re-render state', () => {
             expect(playerScreenSrc).toContain('vlcPlayerRef.current.seek(ratio);');
-            expect(playerScreenSrc).toContain('setVlcSeek(ratio);');
+            expect(playerScreenSrc).not.toContain('setVlcSeek');
         });
 
         test('orientation toggle switches dynamically between landscape and portrait', () => {

@@ -1335,7 +1335,7 @@ export default function AddonsScreen() {
           maxToRenderPerBatch={6}
           updateCellsBatchingPeriod={40}
           windowSize={5}
-          removeClippedSubviews={Platform.OS === 'android'}
+          removeClippedSubviews={false}
         />
       </KeyboardAvoidingView>
     </SafeAreaView>

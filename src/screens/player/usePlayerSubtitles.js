@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import {
@@ -32,31 +32,51 @@ export const usePlayerSubtitles = ({
     const [onlineSubError, setOnlineSubError] = useState('');
     const [downloadingSubId, setDownloadingSubId] = useState(null);
 
+    const isMountedRef = useRef(true);
+    const searchRequestIdRef = useRef(0);
+    const downloadRequestIdRef = useRef(0);
+    const prevMediaKeyRef = useRef(`${imdbId}|${isSeries ? 1 : 0}|${season ?? ''}|${episode ?? ''}`);
+
+    useEffect(() => () => {
+        isMountedRef.current = false;
+        searchRequestIdRef.current += 1;
+        downloadRequestIdRef.current += 1;
+    }, []);
+
     useEffect(() => {
         if (defaultQuery) {
             setOnlineSubQuery(defaultQuery);
         }
     }, [defaultQuery]);
 
+    // Clear stale subtitle results and cancel in-flight lookups on episode/media change
+    useEffect(() => {
+        const nextKey = `${imdbId}|${isSeries ? 1 : 0}|${season ?? ''}|${episode ?? ''}`;
+        if (prevMediaKeyRef.current === nextKey) return;
+        prevMediaKeyRef.current = nextKey;
+        searchRequestIdRef.current += 1;
+        downloadRequestIdRef.current += 1;
+        setOnlineSubResults([]);
+        setOnlineSubError('');
+        setOnlineSubLoading(false);
+        setDownloadingSubId(null);
+    }, [imdbId, isSeries, season, episode]);
+
     const pickExternalSubtitle = useCallback(async () => {
         try {
             const result = await DocumentPicker.getDocumentAsync({
-                type: [
-                    'text/plain',
-                    'text/vtt',
-                    'application/x-subrip',
-                    'text/srt',
-                    'application/ttml+xml',
-                ],
+                // Android frequently serves .srt/.ass/.ssa/.sub as application/octet-stream,
+                // so allow any file type and validate strictly by file extension below.
+                type: '*/*',
                 copyToCacheDirectory: true,
                 multiple: false,
             });
-            if (result.canceled || !result.assets || result.assets.length === 0) return;
+            if (!isMountedRef.current || result.canceled || !result.assets || result.assets.length === 0) return;
             const asset = result.assets[0];
             const name = asset.name || '';
             const lower = name.toLowerCase();
             if (!/\.(srt|vtt|ttml|dfxp|xml|ass|ssa|sub)$/i.test(lower)) {
-                Alert.alert('Unsupported file', 'Please pick a .srt, .vtt or .ttml subtitle file.');
+                Alert.alert('Unsupported file', 'Please pick a .srt, .vtt, .ass, .ssa, .sub or .ttml subtitle file.');
                 return;
             }
             setExternalSubtitleUri(asset.uri);
@@ -68,23 +88,27 @@ export const usePlayerSubtitles = ({
     }, []);
 
     const clearExternalSubtitle = useCallback(() => {
+        downloadRequestIdRef.current += 1;
         setExternalSubtitleUri(null);
         setExternalSubtitleName('');
     }, []);
 
     const resetSubtitles = useCallback(() => {
+        searchRequestIdRef.current += 1;
+        downloadRequestIdRef.current += 1;
         setExternalSubtitleUri(null);
         setExternalSubtitleName('');
         setSelectedTextTrack(-1);
         setAvailableTextTracks([]);
         setOnlineSubResults([]);
         setOnlineSubError('');
+        setOnlineSubLoading(false);
         setDownloadingSubId(null);
     }, []);
 
     const runOnlineSubtitleSearch = useCallback(async (overrideLang) => {
         const langToUse = overrideLang || onlineSubLang;
-        if (onlineSubLoading) return;
+        const reqId = ++searchRequestIdRef.current;
         setOnlineSubLoading(true);
         setOnlineSubError('');
         try {
@@ -96,35 +120,44 @@ export const usePlayerSubtitles = ({
                 episode,
                 lang: langToUse,
             });
+            if (!isMountedRef.current || searchRequestIdRef.current !== reqId) return;
             setOnlineSubResults(results);
             if (results.length === 0) {
                 setOnlineSubError('No matching subtitles found.');
             }
         } catch (e) {
+            if (!isMountedRef.current || searchRequestIdRef.current !== reqId) return;
             setOnlineSubError(e?.message || 'Subtitle search failed');
             setOnlineSubResults([]);
         } finally {
-            setOnlineSubLoading(false);
+            if (isMountedRef.current && searchRequestIdRef.current === reqId) {
+                setOnlineSubLoading(false);
+            }
         }
-    }, [imdbId, onlineSubQuery, isSeries, season, episode, onlineSubLang, onlineSubLoading]);
+    }, [imdbId, onlineSubQuery, isSeries, season, episode, onlineSubLang]);
 
     const applyOnlineSubtitle = useCallback(async (item) => {
-        if (!item || downloadingSubId) return;
+        if (!item) return;
+        const reqId = ++downloadRequestIdRef.current;
         setDownloadingSubId(item.id);
         setOnlineSubError('');
         try {
             const downloaded = await downloadSubtitleToCache(item);
+            if (!isMountedRef.current || downloadRequestIdRef.current !== reqId) return;
             setExternalSubtitleUri(downloaded.uri);
             setExternalSubtitleName(downloaded.name);
             setOnlineSubOpen(false);
             setSubtitleMenuOpen(false);
             showQuickToast?.(`Subtitle loaded: ${downloaded.name}`, 'chatbox-ellipses');
         } catch (e) {
+            if (!isMountedRef.current || downloadRequestIdRef.current !== reqId) return;
             setOnlineSubError(e?.message || 'Could not download subtitle');
         } finally {
-            setDownloadingSubId(null);
+            if (isMountedRef.current && downloadRequestIdRef.current === reqId) {
+                setDownloadingSubId(null);
+            }
         }
-    }, [downloadingSubId, showQuickToast]);
+    }, [showQuickToast]);
 
     const openOnlineSubtitleSearch = useCallback(() => {
         setSubtitleMenuOpen(false);

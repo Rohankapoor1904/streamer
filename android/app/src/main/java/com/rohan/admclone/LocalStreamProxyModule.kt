@@ -1,5 +1,7 @@
 package com.rohan.admclone
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
@@ -11,14 +13,19 @@ import com.facebook.react.modules.network.OkHttpClientProvider
 import com.facebook.react.uimanager.ViewManager
 import okhttp3.Call
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -49,16 +56,18 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
     companion object {
         private const val PATH_PREFIX = "/local-stream-proxy/"
         private const val MAX_REGISTERED_STREAMS = 32
-        private const val MAX_CONNECTIONS = 4
-        private const val SLOW_BYTES_PER_SECOND = 1_800_000L
+        private const val MAX_CONNECTIONS = 6
+        private const val SLOW_BYTES_PER_SECOND = 5_000_000L
         private const val MEASURE_MIN_NANOS = 2_000_000_000L
         private const val MEASURE_MIN_BYTES = 512L * 1024L
-        private const val MIN_PARALLEL_BYTES = 16L * 1024L * 1024L
+        private const val MIN_PARALLEL_BYTES = 12L * 1024L * 1024L
         private const val FIRST_CHUNK_BYTES = 1024 * 1024
         private const val MAX_CHUNK_BYTES = 4 * 1024 * 1024
-        private const val IO_BUFFER_BYTES = 64 * 1024
+        private const val IO_BUFFER_BYTES = 128 * 1024
+        private const val OUTPUT_BUFFER_BYTES = 256 * 1024
         private const val MAX_CHUNK_ATTEMPTS = 3
         private const val MAX_NON_RANGE_SKIP_BYTES = 48L * 1024L * 1024L
+        private const val HOST_LIMIT_RECOVERY_NANOS = 60_000_000_000L
 
         private val HOP_BY_HOP_REQUEST_HEADERS = setOf(
             "host", "connection", "keep-alive", "proxy-authenticate",
@@ -90,6 +99,9 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
     private val streams = LinkedHashMap<String, StreamEntry>(16, 0.75f, true)
     private val urlStates = ConcurrentHashMap<String, UrlProbeState>()
     private val hostLimits = ConcurrentHashMap<String, AtomicInteger>()
+    private val hostLimitDroppedAt = ConcurrentHashMap<String, Long>()
+    private val wifiLockGuard = Any()
+    @Volatile private var highPerfWifiLock: WifiManager.WifiLock? = null
 
     private val serverLock = Any()
     @Volatile private var serverSocket: ServerSocket? = null
@@ -104,9 +116,32 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         Thread(r, "AdmStreamProxyWorker").apply { isDaemon = true }
     }
 
+    // Prefer IPv4 first on Wi-Fi networks where IPv6 routes are throttled/stalled,
+    // keeping IPv6 addresses immediately behind as fallback.
+    private val ipv4PreferredDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            if (all.size <= 1) return all
+            val v4 = ArrayList<InetAddress>(all.size)
+            val v6 = ArrayList<InetAddress>(all.size)
+            for (addr in all) {
+                if (addr is Inet4Address) v4.add(addr) else v6.add(addr)
+            }
+            if (v4.isEmpty() || v6.isEmpty()) return all
+            return v4 + v6
+        }
+    }
+
+    private fun buildProxyDispatcher(): Dispatcher = Dispatcher(workerExecutor).apply {
+        maxRequests = 64
+        maxRequestsPerHost = 16
+    }
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClientProvider.getOkHttpClient().newBuilder()
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .dispatcher(buildProxyDispatcher())
+            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .dns(ipv4PreferredDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -114,6 +149,44 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
             .build()
+    }
+
+    // Force HTTP/1.1 on parallel Range workers so each worker uses its own TCP socket
+    // instead of multiplexing all Range chunks down one congested HTTP/2 socket.
+    private val parallelHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
+
+    private fun acquireHighPerfWifiLock() {
+        synchronized(wifiLockGuard) {
+            try {
+                if (highPerfWifiLock == null) {
+                    val wm = reactApplicationContext.applicationContext
+                        .getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+                    @Suppress("DEPRECATION")
+                    val lock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "AdmStreamProxyWifiLock")
+                    lock.setReferenceCounted(false)
+                    highPerfWifiLock = lock
+                }
+                if (highPerfWifiLock?.isHeld == false) {
+                    highPerfWifiLock?.acquire()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        synchronized(wifiLockGuard) {
+            try {
+                if (highPerfWifiLock?.isHeld == true) {
+                    highPerfWifiLock?.release()
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     override fun getName(): String = "LocalStreamProxyModule"
@@ -168,6 +241,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     streams.remove(eldest)
                 }
             }
+            acquireHighPerfWifiLock()
 
             promise.resolve("http://127.0.0.1:$port$PATH_PREFIX$authToken/$streamId/video")
         } catch (t: Throwable) {
@@ -186,8 +260,12 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             proxyUrlOrId.trim()
         }
         if (key.isNotEmpty()) {
-            synchronized(streams) {
+            val isEmptyAfter = synchronized(streams) {
                 streams.remove(key)
+                streams.isEmpty()
+            }
+            if (isEmptyAfter) {
+                releaseWifiLock()
             }
         }
     }
@@ -233,6 +311,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         synchronized(streams) {
             streams.clear()
         }
+        releaseWifiLock()
         urlStates.clear()
     }
 
@@ -250,7 +329,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         try {
             socket.use { sock ->
                 val input = BufferedInputStream(sock.getInputStream(), 8192)
-                val output = sock.getOutputStream()
+                val output = BufferedOutputStream(sock.getOutputStream(), OUTPUT_BUFFER_BYTES)
 
                 val requestLine = readHttpLine(input) ?: return
                 val parts = requestLine.split(' ')
@@ -622,7 +701,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                 val buffer = ByteArray(IO_BUFFER_BYTES)
                 var currentPos = reqStart
                 var measuredBytes = 0L
-                val startNs = System.nanoTime()
+                var windowStartNs = System.nanoTime()
                 val canUpgradeToParallel =
                     !urlState.unsuitable &&
                         !urlState.requiresBoundedRanges &&
@@ -641,14 +720,14 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     measuredBytes += read
 
                     if (canUpgradeToParallel && measuredBytes >= MEASURE_MIN_BYTES) {
-                        val elapsedNs = System.nanoTime() - startNs
+                        val elapsedNs = System.nanoTime() - windowStartNs
                         if (elapsedNs >= MEASURE_MIN_NANOS) {
                             val bytesPerSec = (measuredBytes * 1_000_000_000L) / maxOf(1L, elapsedNs)
-                            if (bytesPerSec < SLOW_BYTES_PER_SECOND) {
+                            if (bytesPerSec < SLOW_BYTES_PER_SECOND && (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES) {
                                 urlState.parallel = true
                                 output.flush()
                                 // Close slow single-socket upstream call cleanly and continue the exact
-                                // same response socket via multi-connection ordered Range workers.
+                                // same response socket via multi-connection HTTP/1.1 parallel Range workers.
                                 try { call?.cancel() } catch (_: Throwable) {}
                                 streamParallelChunks(
                                     socket = socket,
@@ -661,8 +740,10 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                                 )
                                 return
                             }
-                            // Connection is already fast enough on 1 socket; stop measuring.
-                            break
+                            // Rolling window: keep measuring so a CDN that bursts at start and
+                            // throttles later still upgrades cleanly to parallel sockets.
+                            measuredBytes = 0L
+                            windowStartNs = System.nanoTime()
                         }
                     }
                 }
@@ -794,11 +875,23 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
 
     private fun hostLimitFor(url: String): AtomicInteger {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "unknown"
-        return hostLimits.getOrPut(host) { AtomicInteger(MAX_CONNECTIONS) }
+        val atom = hostLimits.getOrPut(host) { AtomicInteger(MAX_CONNECTIONS) }
+        val cur = atom.get()
+        if (cur < MAX_CONNECTIONS) {
+            val droppedAt = hostLimitDroppedAt[host] ?: 0L
+            if (droppedAt > 0L && (System.nanoTime() - droppedAt) >= HOST_LIMIT_RECOVERY_NANOS) {
+                if (atom.compareAndSet(cur, minOf(MAX_CONNECTIONS, cur + 1))) {
+                    hostLimitDroppedAt[host] = System.nanoTime()
+                }
+            }
+        }
+        return atom
     }
 
     private fun lowerHostLimit(url: String): Int {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "unknown"
         val atom = hostLimitFor(url)
+        hostLimitDroppedAt[host] = System.nanoTime()
         while (true) {
             val cur = atom.get()
             if (cur <= 1) return 1
@@ -875,7 +968,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         for (attempt in 1..MAX_CHUNK_ATTEMPTS) {
             if (cancelled.get()) throw IOException("Proxy request cancelled")
             val req = buildUpstreamRequest(entry.url, entry.headers, "GET", "bytes=$start-$end")
-            val call = httpClient.newCall(req)
+            val call = parallelHttpClient.newCall(req)
             inFlightCalls.add(call)
             try {
                 call.execute().use { res ->

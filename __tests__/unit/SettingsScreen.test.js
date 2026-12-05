@@ -101,6 +101,8 @@ describe('SettingsScreen', () => {
     expect(getByText('Appearance & Theme')).toBeTruthy();
     expect(getByText('Downloads')).toBeTruthy();
     expect(getByText('Audio Preference')).toBeTruthy();
+    expect(getByText('Metadata')).toBeTruthy();
+    expect(getByText('Custom TMDB API key')).toBeTruthy();
     expect(getByText('Torrent Gateway')).toBeTruthy();
     expect(getByText('Developer Tools')).toBeTruthy();
     expect(getByText(/ADM Stream Downloader v/)).toBeTruthy();

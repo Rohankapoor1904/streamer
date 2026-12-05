@@ -13,6 +13,7 @@ import { checkNewEpisodesForLikedSeries } from './src/utils/episodeNotifications
 import { hydrateUiLanguage } from './src/utils/i18n';
 import { hydrateProfiles } from './src/utils/profiles';
 import { prefetchStartupCatalog } from './src/utils/cinemeta';
+import { hydrateTmdbApiKey } from './src/config/tmdb';
 import { sandboxBridge } from './src/lib/sandbox/sandboxBridge';
 import { useWafStore } from './src/utils/wafStore';
 import { useFonts } from 'expo-font';
@@ -51,7 +52,8 @@ export default function App() {
 
   useEffect(() => {
     if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
-    // Warm Discover feeds & onboarding state from AsyncStorage concurrently during boot.
+    // Warm Discover feeds, custom TMDB key, & onboarding state from AsyncStorage concurrently during boot.
+    void hydrateTmdbApiKey();
     prefetchStartupCatalog('movie').catch(() => {});
 
     sandboxBridge.setDemandHandler(() => setSandboxMounted(true));

@@ -18,6 +18,13 @@ import { UPLOAD_LIMIT_OPTIONS, applyUploadLimit, normalizeUploadLimit, describeU
 import { SCHEDULE_PRESETS, formatScheduleWindow } from '../utils/downloadScheduler';
 import { UI_LANGUAGES, useTranslation } from '../utils/i18n';
 import { useProfiles } from '../utils/profiles';
+import {
+  clearCustomTmdbApiKey,
+  getBundledTmdbApiKey,
+  getCustomTmdbApiKey,
+  hydrateTmdbApiKey,
+  setCustomTmdbApiKey,
+} from '../config/tmdb';
 
 import { Image } from 'expo-image';
 
@@ -108,6 +115,9 @@ export default function SettingsScreen() {
   const { lang, setLanguage, t } = useTranslation();
   const { profiles, activeProfile, hasPin, switchProfile, setKidsPin, clearKidsPin } = useProfiles();
   const [pinModalState, setPinModalState] = useState({ visible: false, mode: 'unlock', targetProfileId: null, pin: '', error: '' });
+  const [savedTmdbKey, setSavedTmdbKey] = useState(() => getCustomTmdbApiKey());
+  const [tmdbKeyInput, setTmdbKeyInput] = useState(() => getCustomTmdbApiKey());
+  const [showTmdbKey, setShowTmdbKey] = useState(false);
   const uploadLimit = normalizeUploadLimit(safeSettings.uploadLimitKBps);
 
   const handleUploadLimitChange = (value) => {
@@ -394,6 +404,15 @@ export default function SettingsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
+      hydrateTmdbApiKey()
+        .then((key) => {
+          if (!active) return;
+          const next = key || '';
+          setSavedTmdbKey(next);
+          setTmdbKeyInput(next);
+        })
+        .catch(() => {});
       // Defer the cache-size scan + gateway probe slightly after interactions so
       // tab switch completes cleanly before disk/network probes trigger re-renders.
       let timer = null;
@@ -404,11 +423,46 @@ export default function SettingsScreen() {
         }, 120);
       });
       return () => {
+        active = false;
         task?.cancel?.();
         if (timer) clearTimeout(timer);
       };
     }, [])
   );
+
+  const normalizedTmdbInput = tmdbKeyInput.trim();
+  const isTmdbDirty = normalizedTmdbInput !== savedTmdbKey;
+  const hasEnvTmdbKey = Boolean(getBundledTmdbApiKey());
+
+  const handleSaveTmdbKey = async () => {
+    try {
+      const saved = await setCustomTmdbApiKey(normalizedTmdbInput);
+      setSavedTmdbKey(saved);
+      setTmdbKeyInput(saved);
+      Alert.alert(
+        saved ? 'TMDB API Key Saved' : 'TMDB API Key Cleared',
+        saved
+          ? 'Custom TMDB API v3 key is now active for carousels, search, and cast.'
+          : (hasEnvTmdbKey ? 'Reverted to bundled environment TMDB key.' : 'TMDB features will use Cinemeta fallbacks.'),
+      );
+    } catch (_) {
+      Alert.alert('Error', 'Could not save TMDB API key.');
+    }
+  };
+
+  const handleClearTmdbKey = async () => {
+    try {
+      await clearCustomTmdbApiKey();
+      setSavedTmdbKey('');
+      setTmdbKeyInput('');
+      Alert.alert(
+        'TMDB API Key Cleared',
+        hasEnvTmdbKey ? 'Using bundled environment TMDB key.' : 'Custom TMDB key removed. Cinemeta fallbacks remain active.',
+      );
+    } catch (_) {
+      Alert.alert('Error', 'Could not clear TMDB API key.');
+    }
+  };
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
@@ -749,6 +803,106 @@ export default function SettingsScreen() {
             </TouchableOpacity>
           </View>
 
+
+          {/* Metadata / TMDB API Key */}
+          <SectionHeader icon="film-outline" title="Metadata" />
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <View style={styles.tmdbHeaderRow}>
+              <Text style={[styles.label, { color: theme.colors.text }]}>Custom TMDB API key</Text>
+              <View
+                style={[
+                  styles.gatewayBadge,
+                  {
+                    backgroundColor: (savedTmdbKey || hasEnvTmdbKey) ? theme.colors.successLight : theme.colors.inputBackground,
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.gatewayBadgeText,
+                    { color: (savedTmdbKey || hasEnvTmdbKey) ? theme.colors.success : theme.colors.textSecondary },
+                  ]}
+                >
+                  {savedTmdbKey ? 'Custom' : (hasEnvTmdbKey ? 'Default' : 'Unset')}
+                </Text>
+              </View>
+            </View>
+            <Text style={[styles.hint, styles.tmdbHint, { color: theme.colors.textSecondary }]}>
+              A custom TMDB API v3 key takes priority over the key bundled with Streamer. Clear it to return to the default.
+            </Text>
+            <View
+              style={[
+                styles.tmdbInputWrap,
+                {
+                  backgroundColor: theme.colors.inputBackground,
+                  borderColor: savedTmdbKey ? theme.colors.primary : theme.colors.border,
+                },
+              ]}
+            >
+              <TextInput
+                value={tmdbKeyInput}
+                onChangeText={setTmdbKeyInput}
+                onSubmitEditing={handleSaveTmdbKey}
+                placeholder="Enter TMDB API v3 key"
+                placeholderTextColor={theme.colors.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!showTmdbKey}
+                returnKeyType="done"
+                style={[styles.tmdbInput, { color: theme.colors.text }]}
+              />
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={showTmdbKey ? 'Hide TMDB API key' : 'Show TMDB API key'}
+                onPress={() => setShowTmdbKey((prev) => !prev)}
+                style={styles.tmdbEyeBtn}
+              >
+                <Ionicons
+                  name={showTmdbKey ? 'eye-off-outline' : 'eye-outline'}
+                  size={18}
+                  color={theme.colors.primary}
+                />
+              </TouchableOpacity>
+            </View>
+            <View style={styles.btnRow}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Clear custom TMDB API key"
+                disabled={!savedTmdbKey && !tmdbKeyInput}
+                onPress={handleClearTmdbKey}
+                style={[
+                  styles.smallBtn,
+                  styles.tmdbActionBtn,
+                  {
+                    backgroundColor: theme.colors.inputBackground,
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    opacity: !savedTmdbKey && !tmdbKeyInput ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.smallBtnText, { color: theme.colors.text }]}>Clear</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Save custom TMDB API key"
+                disabled={!isTmdbDirty || !normalizedTmdbInput}
+                onPress={handleSaveTmdbKey}
+                style={[
+                  styles.smallBtn,
+                  styles.tmdbActionBtn,
+                  {
+                    backgroundColor: theme.colors.primary,
+                    opacity: !isTmdbDirty || !normalizedTmdbInput ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Text style={styles.smallBtnText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
 
           {/* Torrent Gateway */}
           <SectionHeader icon="server-outline" title={t('torrentGateway')} />
@@ -1218,6 +1372,19 @@ const styles = StyleSheet.create({
   countBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   countValue: { minWidth: 26, textAlign: 'center', fontSize: 16, fontWeight: '700' },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, fontSize: 15 },
+  tmdbHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
+  tmdbHint: { marginBottom: 12 },
+  tmdbInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingLeft: 14,
+    paddingRight: 6,
+  },
+  tmdbInput: { flex: 1, fontSize: 15, paddingVertical: 12 },
+  tmdbEyeBtn: { padding: 10, alignItems: 'center', justifyContent: 'center' },
+  tmdbActionBtn: { flex: 1, justifyContent: 'center' },
   btnRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
   smallBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 5,

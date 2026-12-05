@@ -1,4 +1,10 @@
-import { TMDB_API_KEY } from '../config/tmdb';
+import {
+  getTmdbApiKey,
+  hydrateTmdbApiKey,
+  isTmdbConfigured,
+  isTmdbKeyHydrated,
+  subscribeTmdbApiKey,
+} from '../config/tmdb';
 /**
  * Stremio Cinemeta API Wrapper
  * Provides movie and series metadata, catalogs, and search results.
@@ -89,6 +95,14 @@ export const MAX_CACHE_ENTRIES = 25;
 export const cache = new Map();
 // Track in-flight revalidations so we don't double-fetch
 const revalidating = new Set();
+
+subscribeTmdbApiKey(() => {
+  for (const k of Array.from(cache.keys())) {
+    if (k.startsWith('now_playing:') || k.startsWith('coming_soon:') || k.startsWith('search:') || k.startsWith('meta:')) {
+      cache.delete(k);
+    }
+  }
+});
 
 export const getCached = (key) => {
   const entry = cache.get(key);
@@ -329,20 +343,26 @@ const mapTmdbCarouselItem = (item, type = 'movie', extra = {}) => {
 };
 
 export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
+  if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
   const key = `now_playing:${type}`;
   const result = await swrFetch(key, async () => {
-    try {
-      const endpoint = type === 'series' ? 'tv/on_the_air' : 'movie/now_playing';
-      const tmdbRes = await fetchWithTimeout(
-        `https://api.tmdb.org/3/${endpoint}?api_key=${TMDB_API_KEY}&page=1`,
-        7000
-      );
-      const tmdbData = await tmdbRes.json();
-      if (Array.isArray(tmdbData?.results) && tmdbData.results.length > 0) {
-        return tmdbData.results.slice(0, 20).map(item => mapTmdbCarouselItem(item, type));
+    const tmdbKey = getTmdbApiKey();
+    if (tmdbKey) {
+      try {
+        const endpoint = type === 'series' ? 'tv/on_the_air' : 'movie/now_playing';
+        const tmdbRes = await fetchWithTimeout(
+          `https://api.tmdb.org/3/${endpoint}?api_key=${encodeURIComponent(tmdbKey)}&page=1`,
+          7000
+        );
+        if (tmdbRes.ok) {
+          const tmdbData = await tmdbRes.json();
+          if (Array.isArray(tmdbData?.results) && tmdbData.results.length > 0) {
+            return tmdbData.results.slice(0, 20).map(item => mapTmdbCarouselItem(item, type));
+          }
+        }
+      } catch (err) {
+        console.warn('[cinemeta] TMDB now playing failed, fallback to new releases:', err?.message);
       }
-    } catch (err) {
-      console.warn('[cinemeta] TMDB now playing failed, fallback to new releases:', err?.message);
     }
     return fetchNewReleases(type, 0, forceRefresh);
   }, forceRefresh);
@@ -350,15 +370,19 @@ export const fetchNowPlaying = async (type = 'movie', forceRefresh = false) => {
 };
 
 export const fetchComingSoon = async (type = 'movie', forceRefresh = false) => {
+  if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+  if (!isTmdbConfigured()) return [];
   const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const key = `coming_soon:${type}:${tomorrowIso}`;
   const result = await swrFetch(key, async () => {
+    const tmdbKey = getTmdbApiKey();
+    if (!tmdbKey) return [];
     try {
       const isSeries = type === 'series';
       const dateParam = isSeries ? `first_air_date.gte=${tomorrowIso}` : `primary_release_date.gte=${tomorrowIso}`;
       const discoverEndpoint = isSeries ? 'discover/tv' : 'discover/movie';
       const discoverRes = await fetchWithTimeout(
-        `https://api.tmdb.org/3/${discoverEndpoint}?api_key=${TMDB_API_KEY}&${dateParam}&sort_by=popularity.desc&include_adult=false&page=1`,
+        `https://api.tmdb.org/3/${discoverEndpoint}?api_key=${encodeURIComponent(tmdbKey)}&${dateParam}&sort_by=popularity.desc&include_adult=false&page=1`,
         7000
       );
       if (discoverRes.ok) {
@@ -372,7 +396,7 @@ export const fetchComingSoon = async (type = 'movie', forceRefresh = false) => {
 
       if (!isSeries) {
         const upcomingRes = await fetchWithTimeout(
-          `https://api.tmdb.org/3/movie/upcoming?api_key=${TMDB_API_KEY}&page=1`,
+          `https://api.tmdb.org/3/movie/upcoming?api_key=${encodeURIComponent(tmdbKey)}&page=1`,
           7000
         );
         if (upcomingRes.ok) {
@@ -416,14 +440,17 @@ export const fetchCatalog = async (type = 'movie', catalogId = 'top', genre = nu
 
 export const searchMetas = async (type = 'movie', query) => {
   if (!query) return [];
+  if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
   const trimmed = query.trim();
   const key = `search:${type}:${trimmed.toLowerCase()}`;
   const result = await swrFetch(key, async () => {
     const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
-    const tmdbPromise = fetchWithTimeout(
-      `https://api.tmdb.org/3/search/${tmdbEndpoint}?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(trimmed)}`,
-      7000
-    )
+    const tmdbKey = getTmdbApiKey();
+    const tmdbPromise = tmdbKey
+      ? fetchWithTimeout(
+          `https://api.tmdb.org/3/search/${tmdbEndpoint}?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(trimmed)}`,
+          7000
+        )
       .then(res => (res.ok ? res.json() : null))
       .then(async data => {
         const results = Array.isArray(data?.results) ? data.results : [];
@@ -434,7 +461,7 @@ export const searchMetas = async (type = 'movie', query) => {
           topSlice.map(async item => {
             try {
               const extRes = await fetchWithTimeout(
-                `https://api.tmdb.org/3/${tmdbEndpoint}/${item.id}/external_ids?api_key=${TMDB_API_KEY}`,
+                `https://api.tmdb.org/3/${tmdbEndpoint}/${item.id}/external_ids?api_key=${encodeURIComponent(tmdbKey)}`,
                 4000
               );
               if (extRes.ok) {
@@ -476,7 +503,8 @@ export const searchMetas = async (type = 'movie', query) => {
       .catch(err => {
         console.warn('[cinemeta] TMDB search error:', err?.message || err);
         return [];
-      });
+      })
+      : Promise.resolve([]);
 
     const cinemetaPromise = fetchWithRetry(
       `${BASE_URL}/catalog/${type}/top/search=${encodeURIComponent(trimmed)}.json`,
@@ -536,12 +564,15 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
       let tmdbData = null;
 
       if (isTmdb && tmdbNumericId) {
-        try {
-          const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
-          const tmdbRes = await fetchWithTimeout(
-            `https://api.tmdb.org/3/${tmdbEndpoint}/${tmdbNumericId}?api_key=${TMDB_API_KEY}&append_to_response=external_ids,credits`,
-            8000
-          );
+        if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+        const tmdbKey = getTmdbApiKey();
+        if (tmdbKey) {
+          try {
+            const tmdbEndpoint = type === 'series' ? 'tv' : 'movie';
+            const tmdbRes = await fetchWithTimeout(
+              `https://api.tmdb.org/3/${tmdbEndpoint}/${tmdbNumericId}?api_key=${encodeURIComponent(tmdbKey)}&append_to_response=external_ids,credits`,
+              8000
+            );
           if (tmdbRes.ok) {
             tmdbData = await tmdbRes.json();
             const extImdb = tmdbData?.external_ids?.imdb_id || tmdbData?.imdb_id;
@@ -549,8 +580,9 @@ export const fetchMetaDetail = async (type = 'movie', id) => {
               effectiveImdbId = extImdb;
             }
           }
-        } catch (tmdbErr) {
-          console.warn('[cinemeta] TMDB external_ids fetch failed:', tmdbErr?.message);
+          } catch (tmdbErr) {
+            console.warn('[cinemeta] TMDB external_ids fetch failed:', tmdbErr?.message);
+          }
         }
       }
 

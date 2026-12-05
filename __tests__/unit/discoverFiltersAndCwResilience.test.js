@@ -118,9 +118,11 @@ describe('Discover Filters, Dynamic Quality, Responsive Layout & CW Resilience',
             expect(playerScreenSrc).toContain('return ContinueWatching.saveContinuePosition');
         });
 
-        test('PlayerScreen registers beforeRemove listener for synchronous save on back navigation', () => {
+        test('PlayerScreen registers ref-backed beforeRemove listener without re-subscribing on currentTime ticks', () => {
             expect(playerScreenSrc).toContain("navigation.addListener('beforeRemove'");
-            expect(playerScreenSrc).toContain('seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime > 0 ? currentTime : savedPositionRef.current)');
+            expect(playerScreenSrc).toContain('seekPositionRef.current > 0 ? seekPositionRef.current : (currentTimeRef.current > 0 ? currentTimeRef.current : savedPositionRef.current)');
+            expect(playerScreenSrc).toContain('void ContinueWatching.markWatched(activeRouteId, s, e);');
+            expect(playerScreenSrc).toContain('}, [navigation]);');
         });
 
         test('continueWatching resumeContinueWatchingItem supports torrent prewarm and direct stream playback', () => {

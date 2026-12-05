@@ -185,7 +185,8 @@ describe('PlayerScreen Next Episode & Intro Logic', () => {
         });
 
         test('playTargetEpisode resets all position refs, state, and startTime to 0 so new episode starts from beginning', () => {
-            expect(playerScreenSrc).toContain('route.params.startTime = 0;');
+            expect(playerScreenSrc).toContain('explicitStartTimeRef.current = 0;');
+            expect(playerScreenSrc).not.toContain('route.params.startTime = 0;');
             expect(playerScreenSrc).toContain('savedPositionRef.current = 0;');
             expect(playerScreenSrc).toContain('setSavedPosition(0);');
             expect(playerScreenSrc).toContain('setCurrentTime(0);');

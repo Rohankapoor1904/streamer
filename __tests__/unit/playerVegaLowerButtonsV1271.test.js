@@ -66,8 +66,10 @@ describe('Vega Parity & UI Bug Fixes v1.2.71', () => {
             expect(playerContent).not.toContain('accessibilityLabel="Episodes"');
         });
 
-        it('shows None for subtitles when no subtitle track is selected', () => {
-            expect(playerContent).toMatch(/const subtitleLabel = selectedTextTrack === -1\s*\?\s*['"]None['"]/);
+        it('shows None for subtitles only when neither embedded track nor external subtitle is active', () => {
+            expect(playerContent).toContain('hasActiveSubtitle = selectedTextTrack !== -1 || hasExternalSubtitle');
+            expect(playerContent).toContain('if (hasExternalSubtitle) {');
+            expect(playerContent).toContain("return 'None';");
         });
     });
 

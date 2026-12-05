@@ -1,4 +1,4 @@
-import { TMDB_API_KEY } from '../config/tmdb';
+import { getTmdbApiKey, hydrateTmdbApiKey, isTmdbKeyHydrated } from '../config/tmdb';
 import * as Crypto from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
@@ -1563,10 +1563,13 @@ export class ExtensionManager {
       } catch (_) {}
     }
 
+    if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+    const tmdbKey = getTmdbApiKey();
+
     // TMDB → IMDB fallback
     const hasImdb = typeof effectiveMeta.imdbId === 'string' && effectiveMeta.imdbId.startsWith('tt');
     const hasImdbAlt = typeof effectiveMeta.imdb_id === 'string' && effectiveMeta.imdb_id.startsWith('tt');
-    if (!hasImdb && !hasImdbAlt) {
+    if (tmdbKey && !hasImdb && !hasImdbAlt) {
       const rawId = String(effectiveMeta.id || '');
       const numericId = effectiveMeta.tmdbId || effectiveMeta.tmdb_id ||
         (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : ''));
@@ -1574,7 +1577,7 @@ export class ExtensionManager {
         try {
           const res = await withTimeout(
             axios.get(`https://api.tmdb.org/3/${streamType === 'series' ? 'tv' : 'movie'}/${numericId}/external_ids`, {
-              params: { api_key: TMDB_API_KEY },
+              params: { api_key: tmdbKey },
               headers: { 'User-Agent': 'Mozilla/5.0' },
               timeout: 6000,
             }),
@@ -1593,12 +1596,12 @@ export class ExtensionManager {
       ? (effectiveMeta.imdbId || effectiveMeta.imdb_id)
       : (String(effectiveMeta.id || '').startsWith('tt') ? String(effectiveMeta.id) : '');
     const hasTmdb = effectiveMeta.tmdbId || effectiveMeta.tmdb_id;
-    if (effectiveImdbId && !hasTmdb) {
+    if (tmdbKey && effectiveImdbId && !hasTmdb) {
       try {
         const res = await withTimeout(
           axios.get(`https://api.tmdb.org/3/find/${effectiveImdbId}`, {
             params: {
-              api_key: TMDB_API_KEY,
+              api_key: tmdbKey,
               external_source: 'imdb_id',
             },
             headers: { 'User-Agent': 'Mozilla/5.0' },

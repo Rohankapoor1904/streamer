@@ -33,6 +33,7 @@ export const BACKUP_KEY_INFO = {
   '@adm_installed_providers_v2': { label: 'Providers', json: true },
   '@adm_disabled_providers_v2': { label: 'Providers', json: true },
   '@adm_last_audio_lang': { label: 'Audio preference', json: false },
+  '@adm_tmdb_api_key_v1': { label: 'TMDB API key', json: false },
 };
 
 export const BACKUP_KEYS = Object.keys(BACKUP_KEY_INFO);

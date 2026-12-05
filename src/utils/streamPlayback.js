@@ -62,9 +62,12 @@ export const extractStreamSpecs = (title) => {
 export const checkGatewayReachable = async (host, port) => {
     let timer = null;
     try {
+        const formattedHost = typeof host === 'string' && host.includes(':') && !host.startsWith('[')
+            ? `[${host}]`
+            : host;
         const controller = new AbortController();
         timer = setTimeout(() => controller.abort(), 2500);
-        const resp = await fetch(`http://${host}:${port}/api/health`, { signal: controller.signal });
+        const resp = await fetch(`http://${formattedHost}:${port}/api/health`, { signal: controller.signal });
         return Boolean(resp && resp.ok);
     } catch {
         return false;

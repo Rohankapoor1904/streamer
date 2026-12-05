@@ -613,7 +613,7 @@ export default function HomeScreen() {
               initialNumToRender={6}
               maxToRenderPerBatch={8}
               windowSize={7}
-              removeClippedSubviews={Platform.OS === 'android'}
+              removeClippedSubviews={false}
               ListHeaderComponent={
                 <View
                   style={[
@@ -724,7 +724,7 @@ export default function HomeScreen() {
               initialNumToRender={6}
               maxToRenderPerBatch={8}
               windowSize={7}
-              removeClippedSubviews={Platform.OS === 'android'}
+              removeClippedSubviews={false}
               ListEmptyComponent={
                 <EmptyState
                   icon="checkmark-done-circle-outline"

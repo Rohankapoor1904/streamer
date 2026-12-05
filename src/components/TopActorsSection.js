@@ -10,7 +10,15 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { TMDB_API_KEY, TMDB_BASE_URL } from '../config/tmdb';
+import {
+  TMDB_BASE_URL,
+  getTmdbApiKey,
+  getTmdbApiKeyRevision,
+  hydrateTmdbApiKey,
+  isTmdbConfigured,
+  isTmdbKeyHydrated,
+  subscribeTmdbApiKey,
+} from '../config/tmdb';
 
 const MAX_CACHE = 40;
 const creditsCache = new Map();
@@ -58,6 +66,9 @@ const getInitials = (name) => {
 };
 
 const resolveTmdbCast = async ({ imdbId, tmdbId, mediaType, title, year }, signal) => {
+  if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+  const apiKey = getTmdbApiKey();
+  if (!apiKey) return null;
   const isSeries = mediaType === 'series' || mediaType === 'tv';
   const primaryKind = isSeries ? 'tv' : 'movie';
   const cacheKey = `${primaryKind}:${tmdbId || imdbId || title}:${year || ''}`;
@@ -71,7 +82,7 @@ const resolveTmdbCast = async ({ imdbId, tmdbId, mediaType, title, year }, signa
   const cleanImdb = imdbId ? String(imdbId).split(':')[0].trim() : '';
   if (!resolvedId && /^tt\d+$/i.test(cleanImdb)) {
     const found = await fetchJson(
-      `${TMDB_BASE_URL}/find/${cleanImdb}?api_key=${TMDB_API_KEY}&external_source=imdb_id`,
+      `${TMDB_BASE_URL}/find/${cleanImdb}?api_key=${encodeURIComponent(apiKey)}&external_source=imdb_id`,
       signal
     );
     if (found) {
@@ -88,7 +99,7 @@ const resolveTmdbCast = async ({ imdbId, tmdbId, mediaType, title, year }, signa
   // 2. Fallback resolve via multi-search by title (+ year match preference)
   if (!resolvedId && title) {
     const searchData = await fetchJson(
-      `${TMDB_BASE_URL}/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(title.trim())}`,
+      `${TMDB_BASE_URL}/search/multi?api_key=${encodeURIComponent(apiKey)}&query=${encodeURIComponent(title.trim())}`,
       signal
     );
     const candidates = (searchData?.results || []).filter(
@@ -111,7 +122,7 @@ const resolveTmdbCast = async ({ imdbId, tmdbId, mediaType, title, year }, signa
   if (!resolvedId) return null;
 
   const credits = await fetchJson(
-    `${TMDB_BASE_URL}/${targetKind}/${resolvedId}/credits?api_key=${TMDB_API_KEY}`,
+    `${TMDB_BASE_URL}/${targetKind}/${resolvedId}/credits?api_key=${encodeURIComponent(apiKey)}`,
     signal
   );
   let castList = Array.isArray(credits?.cast) ? credits.cast : [];
@@ -119,7 +130,7 @@ const resolveTmdbCast = async ({ imdbId, tmdbId, mediaType, title, year }, signa
   // Some multi-season TV entries expose top cast on aggregate_credits instead
   if (castList.length === 0 && targetKind === 'tv') {
     const agg = await fetchJson(
-      `${TMDB_BASE_URL}/tv/${resolvedId}/aggregate_credits?api_key=${TMDB_API_KEY}`,
+      `${TMDB_BASE_URL}/tv/${resolvedId}/aggregate_credits?api_key=${encodeURIComponent(apiKey)}`,
       signal
     );
     castList = Array.isArray(agg?.cast) ? agg.cast : [];
@@ -196,6 +207,15 @@ const TopActorsSection = ({
   const [selectedActor, setSelectedActor] = useState(null);
   const [actorDetail, setActorDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [tmdbRevision, setTmdbRevision] = useState(() => getTmdbApiKeyRevision());
+
+  useEffect(() => {
+    return subscribeTmdbApiKey((rev) => {
+      creditsCache.clear();
+      personCache.clear();
+      setTmdbRevision(rev);
+    });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -203,6 +223,12 @@ const TopActorsSection = ({
 
     const load = async () => {
       if (!imdbId && !tmdbId && !title) return;
+      if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+      if (cancelled || !isTmdbConfigured()) {
+        setActors([]);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       const resolved = await resolveTmdbCast(
         { imdbId, tmdbId, mediaType, title, year },
@@ -221,10 +247,13 @@ const TopActorsSection = ({
       cancelled = true;
       controller.abort();
     };
-  }, [imdbId, tmdbId, mediaType, title, year]);
+  }, [imdbId, tmdbId, mediaType, title, year, tmdbRevision]);
 
   const handleOpenActor = useCallback(async (actor) => {
     if (!actor?.id) return;
+    if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+    const apiKey = getTmdbApiKey();
+    if (!apiKey) return;
     setSelectedActor(actor);
     if (personCache.has(actor.id)) {
       setActorDetail(personCache.get(actor.id));
@@ -233,7 +262,7 @@ const TopActorsSection = ({
     setActorDetail(null);
     setLoadingDetail(true);
     const data = await fetchJson(
-      `${TMDB_BASE_URL}/person/${actor.id}?api_key=${TMDB_API_KEY}&append_to_response=combined_credits`
+      `${TMDB_BASE_URL}/person/${actor.id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=combined_credits`
     );
     setLoadingDetail(false);
     if (data) {

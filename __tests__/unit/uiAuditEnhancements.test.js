@@ -121,6 +121,9 @@ describe('UI Audit & Robustness Enhancements', () => {
 
   test('fetchComingSoon fetches upcoming movies and series from TMDB and marks isComingSoon', async () => {
     const origFetch = global.fetch;
+    const origTmdbKey = process.env.EXPO_PUBLIC_TMDB_API_KEY;
+    process.env.EXPO_PUBLIC_TMDB_API_KEY = 'test-tmdb-key';
+    jest.resetModules();
     global.fetch = jest.fn((url) => {
       if (String(url).includes('discover/movie')) {
         return Promise.resolve({
@@ -171,6 +174,12 @@ describe('UI Audit & Robustness Enhancements', () => {
       });
     } finally {
       global.fetch = origFetch;
+      if (origTmdbKey === undefined) {
+        delete process.env.EXPO_PUBLIC_TMDB_API_KEY;
+      } else {
+        process.env.EXPO_PUBLIC_TMDB_API_KEY = origTmdbKey;
+      }
+      jest.resetModules();
     }
   });
 

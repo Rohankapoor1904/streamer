@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import {
     SLEEP_TICK_MS,
     SLEEP_EXTEND_MINUTES,
+    MAX_SLEEP_MINUTES,
     clampSleepMinutes,
     getSleepRemainingSec,
     isSameSleepMinute,
@@ -76,11 +77,17 @@ export const useSleepTimer = ({ onExpireRef, showQuickToast }) => {
         const deadline = sleepDeadlineRef.current;
         if (!deadline) return;
         const now = Date.now();
+        const baseDeadline = Math.max(Number(deadline) || now, now);
         const next = extendSleepDeadline(deadline, SLEEP_EXTEND_MINUTES, now);
+        const addedMinutes = Math.max(0, Math.round((next - baseDeadline) / 60000));
         setSleepModalOpen(false);
         setSleepTimerMinutes(Math.ceil((next - now) / 60000));
         startSleepCountdown(next);
-        showQuickToast(`Sleep timer: +${SLEEP_EXTEND_MINUTES} min`, 'moon');
+        if (addedMinutes <= 0) {
+            showQuickToast(`Max sleep timer: ${MAX_SLEEP_MINUTES} min`, 'moon');
+        } else {
+            showQuickToast(`Sleep timer: +${addedMinutes} min`, 'moon');
+        }
     }, [startSleepCountdown, showQuickToast]);
 
     useEffect(() => {

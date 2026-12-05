@@ -163,36 +163,46 @@ export function normalizeAndSortEpisodes(rawEpisodes, seasonTitle = '') {
     v => hasFiniteNumber(v.season) && (hasFiniteNumber(v.episodeNumber) || hasFiniteNumber(v.episode)),
   );
 
-  if (allHaveExplicitNums) {
-    return [...filtered].sort((a, b) => {
-      const sa = Number(a.season);
-      const sb = Number(b.season);
-      if (sa !== sb) return sa - sb;
-      const ea = Number(a.episodeNumber ?? a.episode);
-      const eb = Number(b.episodeNumber ?? b.episode);
-      return ea - eb;
+  const ordered = allHaveExplicitNums ? filtered : toChronologicalEpisodes(filtered, seasonTitle);
+  let knownOrderCount = 0;
+  const normalized = ordered.map((ep, idx) => {
+    const hasExplicitSeason = hasFiniteNumber(ep.season);
+    const hasExplicitEpisode = hasFiniteNumber(ep.episodeNumber) || hasFiniteNumber(ep.episode);
+    const parsed = (!hasExplicitSeason || !hasExplicitEpisode)
+      ? parseEpisodeOrderKey(ep?.title || ep?.name || '', seasonTitle)
+      : null;
+    if (hasExplicitEpisode || parsed?.episode !== undefined) {
+      knownOrderCount += 1;
+    }
+    const season = hasExplicitSeason
+      ? Number(ep.season)
+      : (parsed?.season !== undefined ? parsed.season : 1);
+    const episodeNum = hasFiniteNumber(ep.episodeNumber)
+      ? Number(ep.episodeNumber)
+      : (hasFiniteNumber(ep.episode)
+        ? Number(ep.episode)
+        : (parsed?.episode !== undefined ? parsed.episode : (idx + 1)));
+
+    const entry = (ep.season === season && ep.episode === episodeNum && ep.episodeNumber === episodeNum)
+      ? ep
+      : {
+        ...ep,
+        season,
+        episode: episodeNum,
+        episodeNumber: episodeNum,
+      };
+    return { entry, season, episodeNum, idx };
+  });
+
+  if (allHaveExplicitNums || knownOrderCount >= 2) {
+    normalized.sort((a, b) => {
+      if (a.season !== b.season) return a.season - b.season;
+      if (a.episodeNum !== b.episodeNum) return a.episodeNum - b.episodeNum;
+      return a.idx - b.idx;
     });
   }
 
-  const ordered = toChronologicalEpisodes(filtered, seasonTitle);
-  return ordered.map((ep, idx) => {
-    const parsed = parseEpisodeOrderKey(ep?.title || ep?.name || '', seasonTitle);
-    const season = hasFiniteNumber(ep.season)
-      ? Number(ep.season)
-      : (parsed?.season !== undefined ? parsed.season : 1);
-    const episodeNum = hasFiniteNumber(ep.episodeNumber ?? ep.episode)
-      ? Number(ep.episodeNumber ?? ep.episode)
-      : (parsed?.episode !== undefined ? parsed.episode : (idx + 1));
-    if (ep.season === season && (ep.episodeNumber ?? ep.episode) === episodeNum) {
-      return ep;
-    }
-    return {
-      ...ep,
-      season,
-      episode: ep.episode ?? episodeNum,
-      episodeNumber: ep.episodeNumber ?? episodeNum,
-    };
-  });
+  return normalized.map((item) => item.entry);
 }
 
 export function getEpisodeIdentity(ep) {

@@ -1040,7 +1040,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                         if (!name) return null;
                         return (
                           <View
-                            key={name}
+                            key={`${name}-${i}`}
                             style={[
                               styles.crewPill,
                               {

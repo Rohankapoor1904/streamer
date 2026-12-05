@@ -46,9 +46,10 @@ describe('Theme and Toggle Polish Unit Tests', () => {
   describe('Player Sudden Pause & Silent Stall Protections', () => {
     const playerCode = readPlayerSource();
 
-    it('never pauses an actively playing movie via user inactivity timer', () => {
-      // Must guard against pausing while isPlaying is true
-      expect(playerCode).toMatch(/if\s*\(isPlaying\)\s*\{\s*lastUserInteractionTimeRef\.current\s*=\s*Date\.now\(\);\s*return;\s*\}/);
+    it('manages keep-awake on isPlaying without a dead 30-minute inactivity sleep interval', () => {
+      expect(playerCode).toContain("activateKeepAwakeAsync('streamer-player')");
+      expect(playerCode).toContain("deactivateKeepAwake('streamer-player')");
+      expect(playerCode).not.toContain('INACTIVITY_SLEEP_TIMEOUT_MS');
     });
 
     it('includes active playback stall watchdog with buffering spinner and auto-recovery', () => {

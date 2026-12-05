@@ -135,13 +135,21 @@ const parseDurationSeconds = (val, options = false) => {
     }
     const str = String(val).trim();
     if (!str) return 0;
-    // Match "1h 45m", "1 hr 45 min", "2h", "1h30m", "45m"
-    const matchH = str.match(/(\d+)\s*(?:h|hr|hrs|hours?)/i);
-    const matchM = str.match(/(\d+)\s*(?:m|min|mins|minutes?)/i);
-    if (matchH || matchM) {
+    // Handle explicit millisecond strings first so "5000 ms" never matches "m" (minutes)
+    const matchMs = str.match(/^(\d+\.\d+|\d+)\s*(?:ms|msecs?|milliseconds?)\b/i);
+    if (matchMs) {
+        const msVal = Number(matchMs[1]);
+        return Number.isFinite(msVal) && msVal > 0 ? Math.round(msVal / 1000) : 0;
+    }
+    // Match "1h 45m", "1.5h", "45.5m", "1 hr 45 min", "2h", "1h30m", "1m 30s"
+    const matchH = str.match(/(?:^|[^\d.])(\d+\.\d+|\d+)\s*(?:h|hr|hrs|hours?)\b/i);
+    const matchM = str.match(/(?:^|[^\d.])(\d+\.\d+|\d+)\s*(?:m|min|mins|minutes?)\b/i);
+    const matchS = str.match(/(?:^|[^\d.])(\d+\.\d+|\d+)\s*(?:s|sec|secs|seconds?)\b/i);
+    if (matchH || matchM || matchS) {
         const hours = matchH ? Number(matchH[1]) : 0;
         const mins = matchM ? Number(matchM[1]) : 0;
-        const total = (hours * 3600) + (mins * 60);
+        const secs = matchS ? Number(matchS[1]) : 0;
+        const total = Math.round((hours * 3600) + (mins * 60) + secs);
         if (total > 0) return total;
     }
     // Match "HH:MM:SS" or "MM:SS"
@@ -461,6 +469,7 @@ const findTorrentFileForEpisode = (files, seasonNum, episodeNum) => {
     if (!Array.isArray(files) || files.length === 0) return -1;
     const sNum = Number(seasonNum);
     const eNum = Number(episodeNum);
+    if (!Number.isFinite(eNum) || eNum < 0) return -1;
 
     const validVideoFiles = files.map((file, originalIdx) => ({ file, originalIdx }))
         .filter(({ file }) => {
@@ -474,18 +483,23 @@ const findTorrentFileForEpisode = (files, seasonNum, episodeNum) => {
 
     if (validVideoFiles.length === 0) return -1;
 
-    // 1. Precise match: S01E02, S1E2, 1x02, or S01 - E02
-    const seRegex = new RegExp(`(?:s0?${sNum}[._\\s-]*e0?${eNum}|${sNum}x0?${eNum})\\b`, 'i');
-    let match = validVideoFiles.find(({ file }) => seRegex.test(file.name));
+    // Note: JS `\b` treats `_` as a word character, so use `(?:$|[^a-z0-9])`
+    // boundaries to match filenames like `Show_S01E02_1080p.mkv` or `Ep02_720p.mkv`,
+    // and `0*` to handle multi-zero anime padding like `E002`.
+    // 1. Precise match: S01E02, S001E002, S1E2, 1x02, or S01 - E02
+    if (Number.isFinite(sNum) && sNum >= 0) {
+        const seRegex = new RegExp(`(?:s0*${sNum}[._\\s-]*e0*${eNum}|(?:^|[^a-z0-9])0*${sNum}x0*${eNum})(?:$|[^a-z0-9])`, 'i');
+        const seMatch = validVideoFiles.find(({ file }) => seRegex.test(file.name));
+        if (seMatch) return seMatch.originalIdx;
+    }
+
+    // 2. Explicit episode marker: E02, E002, EP02, Episode 02, Ep. 02
+    const epRegex = new RegExp(`(?:^|[^a-z0-9])(?:ep?\\.?|episode|part)[._\\s-]*0*${eNum}(?:$|[^a-z0-9])`, 'i');
+    let match = validVideoFiles.find(({ file }) => epRegex.test(file.name));
     if (match) return match.originalIdx;
 
-    // 2. Explicit episode marker: E02, EP02, Episode 02, Ep. 02
-    const epRegex = new RegExp(`(?:\\bep?\\.?|episode|part)[._\\s-]*0?${eNum}\\b`, 'i');
-    match = validVideoFiles.find(({ file }) => epRegex.test(file.name));
-    if (match) return match.originalIdx;
-
-    // 3. Isolated episode number, e.g. " - 02 ", "[02]", ".02."
-    const isolatedRegex = new RegExp(`(?:[._\\s-\\[(])0?${eNum}(?:[._\\s-\\])])`, 'i');
+    // 3. Isolated episode number, e.g. " - 02 ", " - 002 ", "[02]", ".02.", "_02_"
+    const isolatedRegex = new RegExp(`(?:^|[._\\s\\[( -])0*${eNum}(?:$|[._\\s\\]) -])`, 'i');
     match = validVideoFiles.find(({ file }) => isolatedRegex.test(file.name));
     if (match) return match.originalIdx;
 
@@ -533,6 +547,7 @@ const evaluateSeekArrival = ({
     targetTime,
     startTime = 0,
     elapsedSinceSeekMs = 0,
+    playbackRate = 1,
 }) => {
     const ct = Number(currentTime);
     const target = Number(targetTime);
@@ -546,6 +561,12 @@ const evaluateSeekArrival = ({
         return { arrived: true, reason: 'within-tolerance' };
     }
 
+    const elapsedSec = Math.max(0, Number(elapsedSinceSeekMs) || 0) / 1000;
+    const rate = Number.isFinite(Number(playbackRate)) && Number(playbackRate) > 0 ? Number(playbackRate) : 1;
+    // Normal unseeked playback advances roughly at playbackRate * elapsedSec from `start`.
+    // Reject settling on slow network seeks when forward movement only reflects unseeked drift.
+    const exceededLinearPlayback = ct < start - 2.0 || (ct - start) > (elapsedSec * rate + 0.8);
+
     const delta = target - start;
     if (delta >= 0) {
         if (target > 0 && ct >= target - 0.5) {
@@ -553,29 +574,30 @@ const evaluateSeekArrival = ({
         }
         // On forward seeks (e.g. +10s), libVLC commonly snaps to the nearest
         // preceding GOP keyframe 2-5s before `target`. Once `ct` jumps ahead
-        // of `start` into the target keyframe neighborhood, accept arrival so
-        // progress doesn't freeze or snap backward seconds later.
+        // of `start` into the target keyframe neighborhood (faster than passive
+        // linear playback), accept arrival so progress doesn't freeze or snap backward.
         const minJumpFromStart = Math.min(3.5, Math.max(1.5, delta * 0.45));
         const maxKeyframeUndershoot = Math.min(6.0, Math.max(1.5, delta * 0.55));
         if (
             delta >= 3 &&
             ct >= start + minJumpFromStart &&
             ct <= target + 2.5 &&
-            (target - ct) <= maxKeyframeUndershoot
+            (target - ct) <= maxKeyframeUndershoot &&
+            (delta >= 6 || elapsedSec < 0.9 || exceededLinearPlayback)
         ) {
             return { arrived: true, reason: 'forward-keyframe-snap' };
         }
         const movedTowardForwardTarget = delta <= 30
-            ? ct > start + 2.0
-            : (ct > start + 2.0 && (target - ct) <= Math.max(15, delta * 0.5));
+            ? (ct > start + 2.0 && exceededLinearPlayback)
+            : (ct > start + 2.0 && exceededLinearPlayback && (target - ct) <= Math.max(15, delta * 0.5));
         if (elapsedSinceSeekMs >= 700 && movedTowardForwardTarget) {
             return { arrived: true, reason: 'forward-settled' };
         }
         // Fallback safety settle: on short-jump long-GOP encodes (8-10s keyframe spacing),
         // fast-seeking +10s can land before `start` and not cross `ct > start + 2`.
-        // Require real position movement (> 2s from start) and, for large jumps,
-        // proximity toward target so pre-seek ticks never unlock early.
-        const hasMovedFromStart = Math.abs(ct - start) > 2.0;
+        // Require real position movement (> 2s from start) that is NOT mere unseeked
+        // linear playback drift, and proximity toward target on large jumps.
+        const hasMovedFromStart = Math.abs(ct - start) > 2.0 && exceededLinearPlayback;
         const withinLargeSeekSettlement = delta <= 30 || (target - ct) <= Math.max(15, delta * 0.5);
         if (elapsedSinceSeekMs >= 1600 && hasMovedFromStart && withinLargeSeekSettlement) {
             return { arrived: true, reason: 'forward-settled' };
@@ -648,7 +670,7 @@ const shouldShowMidPlayBuffering = ({
         return false;
     }
     const sinceSeekMs = lastSeekIssuedMs > 0 ? Math.max(0, nowMs - lastSeekIssuedMs) : Infinity;
-    if ((isSeeking || sinceSeekMs < 1400) && sinceProgressMs < 1400) {
+    if (isSeeking || sinceSeekMs < PROGRESS_LIVENESS_WINDOW_MS) {
         return false;
     }
     return true;
@@ -730,6 +752,41 @@ const computeVlcSeekRatio = ({
     return clamp(targetSec / baseDur + (seq % 10) * stepEpsilon, 0, 1);
 };
 
+const INITIAL_PROXY_FALLBACK_MS = 2500;
+
+/**
+ * Computes the silent initial-connect watchdog timeout before escalating
+ * a stalled initial load to recovery/retry.
+ */
+const getInitialConnectTimeoutMs = ({ isLocalFile = false, isGatewayUrl = false, isTV = false } = {}) => {
+    if (isLocalFile) return 6000;
+    if (isGatewayUrl) return isTV ? 28000 : 24000;
+    return isTV ? 16000 : 12000;
+};
+
+/**
+ * Returns true only when VLC has been actively attempting to start initial playback
+ * with no metadata duration, no progress ticks, and no active error or switch lock.
+ */
+const shouldTriggerInitialConnectTimeout = ({
+    showInitialLoad = false,
+    overlayDismissed = false,
+    isReadyToPlay = false,
+    hasUrl = false,
+    isPlaying = false,
+    hasError = false,
+    isResolvingNextEp = false,
+    isExiting = false,
+    hasReceivedProgress = false,
+    progressTicks = 0,
+    nativeDuration = 0,
+} = {}) => {
+    if (!showInitialLoad || overlayDismissed || !isReadyToPlay || !hasUrl || !isPlaying) return false;
+    if (hasError || isResolvingNextEp || isExiting) return false;
+    if (hasReceivedProgress || progressTicks > 0 || nativeDuration > 0) return false;
+    return true;
+};
+
 export {
     CONTROL_HIDE_MS,
     SEEK_STEP_S,
@@ -784,4 +841,7 @@ export {
     shouldSuppressStallRecovery,
     canSeekPlaybackStream,
     computeVlcSeekRatio,
+    INITIAL_PROXY_FALLBACK_MS,
+    getInitialConnectTimeoutMs,
+    shouldTriggerInitialConnectTimeout,
 };
