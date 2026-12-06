@@ -159,8 +159,8 @@ const ActorAvatar = React.memo(({ actor, size = 72, theme }) => {
             width: size,
             height: size,
             borderRadius: size / 2,
-            backgroundColor: theme.colors.primaryLight,
-            borderColor: theme.colors.glassBorderGlow || theme.colors.primary,
+            backgroundColor: theme.colors.badgeBg || theme.colors.primaryLight,
+            borderColor: theme.colors.badgeBorder || theme.colors.glassBorderGlow || theme.colors.primary,
           },
         ]}
       >
@@ -360,14 +360,15 @@ const TopActorsSection = ({
         animationType="fade"
         onRequestClose={() => setSelectedActor(null)}
       >
-        <View style={styles.modalBackdrop}>
+        <View style={[styles.modalBackdrop, { backgroundColor: theme.colors.modalOverlay || 'rgba(0,0,0,0.72)' }]}>
           <View
             style={[
               styles.modalCard,
               {
-                backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+                backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surfaceElevated || theme.colors.surface,
                 borderColor: theme.colors.glassBorder || theme.colors.border,
               },
+              theme.shadows?.elevated,
             ]}
           >
             <View style={styles.modalHeader}>
@@ -398,7 +399,7 @@ const TopActorsSection = ({
               </View>
               <TouchableOpacity
                 onPress={() => setSelectedActor(null)}
-                style={[styles.closeBtn, { backgroundColor: theme.colors.cardBackground }]}
+                style={[styles.closeBtn, { backgroundColor: theme.colors.surfaceTinted || theme.colors.cardBackground, borderColor: theme.colors.cardBorder || theme.colors.border, borderWidth: 1 }]}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >
                 <Ionicons name="close" size={18} color={theme.colors.text} />

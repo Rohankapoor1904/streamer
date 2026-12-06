@@ -56,8 +56,8 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
     : 0;
 
   const thumbBg = colors.primary || '#3B82F6';
-  const trackBg = colors.trackBg || 'rgba(255,255,255,0.04)';
-  const trackBorder = colors.trackBorder || 'rgba(255,255,255,0.08)';
+  const trackBg = colors.trackBg || colors.surfaceTinted || 'rgba(255,255,255,0.04)';
+  const trackBorder = colors.trackBorder || colors.pillBorder || 'rgba(255,255,255,0.09)';
 
   return (
     <View style={[styles.track, { backgroundColor: trackBg, borderColor: trackBorder }, style]}>
@@ -70,6 +70,8 @@ const SegmentedControl = ({ segments = [], active, onChange, colors = {}, style 
               left: segmentBox.x,
               width: segmentBox.width,
               backgroundColor: thumbBg,
+              borderColor: colors.glassHighlight || 'rgba(255,255,255,0.18)',
+              borderWidth: StyleSheet.hairlineWidth,
               overflow: 'hidden',
               transform: [{ translateX }, { scaleX: thumbScale }],
             },

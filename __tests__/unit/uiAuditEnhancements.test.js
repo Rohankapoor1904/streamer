@@ -41,7 +41,7 @@ describe('UI Audit & Robustness Enhancements', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../../src/screens/OnboardingScreen.js'), 'utf8');
     expect(src).toContain('useSafeAreaInsets');
     expect(src).toContain("id: 'notifications'");
-    expect(src).toContain("color: '#FFFFFF'");
+    expect(src).toContain('theme.colors.onPrimary');
   });
 
   test('AppNavigator hides tab bar on detail/stream/see-all routes and coordinates BrandedSplash reveal', () => {

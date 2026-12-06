@@ -433,7 +433,7 @@ const getOrCreateSession = async (infoHash, trackers) => {
         maxConns: IS_TV_DEVICE ? 45 : 100,
         maxWebConns: IS_TV_DEVICE ? 4 : 12,
         destroyStoreOnDestroy: true,
-        storeCacheSlots: IS_TV_DEVICE ? 24 : 48,
+        storeCacheSlots: IS_TV_DEVICE ? 24 : 96,
       });
       torrent.on('error', (err) => {
         log(`[Gateway] torrent ${infoHash} error: ${(err && err.message) || err}`);
@@ -527,6 +527,9 @@ const clearReadAheadWindow = (session) => {
 // Re-running this per request pushed duplicate selections every seek.
 const ensureStreamFileSelected = (session, file) => {
   if (!session || !file || session._selectedFile === file) return;
+  if (session._selectedFile && session._selectedFile !== file) {
+    clearReadAheadWindow(session);
+  }
   // Deselect all OTHER files so WebTorrent focuses bandwidth on the target file only.
   // Then explicitly select the chosen file so its pieces are actively downloaded.
   try {
@@ -636,10 +639,13 @@ const streamFile = async (req, res, session, fileIdx) => {
   // Also select the full range being served so WebTorrent prioritizes those pieces.
   const globalStart = file.offset + start;
   const firstPiece = pieceLength ? Math.floor(globalStart / pieceLength) : 0;
+  const fileEndPiece = pieceLength && file.length > 0
+    ? Math.max(firstPiece, Math.ceil((file.offset + file.length) / pieceLength) - 1)
+    : firstPiece;
   // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
   // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
-  const numCritical = pieceLength ? Math.min(8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
-  try { session.torrent.critical(firstPiece, firstPiece + numCritical); } catch (_) { }
+  const numCritical = pieceLength ? Math.min(IS_TV_DEVICE ? 6 : 8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
+  try { session.torrent.critical(firstPiece, Math.min(fileEndPiece, firstPiece + numCritical)); } catch (_) { }
   if (pieceLength) {
     const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
     // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
@@ -699,9 +705,24 @@ const streamFile = async (req, res, session, fileIdx) => {
     check();
   });
 
+  if (req.destroyed || res.destroyed || req.aborted) {
+    cleanupStreamSession(session);
+    return;
+  }
+
+  const destroyReadStream = (stream) => {
+    try {
+      if (stream && typeof stream.destroy === 'function' && !stream.destroyed) {
+        stream.destroy();
+      }
+    } catch (_) { }
+  };
+
   if (range) {
     const stream = file.createReadStream({ start, end });
-    req.once('close', () => { try { stream.destroy(); } catch (_) { } });
+    req.once('aborted', () => destroyReadStream(stream));
+    req.once('close', () => destroyReadStream(stream));
+    res.once('close', () => destroyReadStream(stream));
     pump(stream, res, (error) => {
       if (error && error.message !== 'premature close') {
         log(`[Gateway] stream pump error (range): ${(error && error.message) || error}`);
@@ -712,7 +733,9 @@ const streamFile = async (req, res, session, fileIdx) => {
   }
 
   const stream = file.createReadStream();
-  req.once('close', () => { try { stream.destroy(); } catch (_) { } });
+  req.once('aborted', () => destroyReadStream(stream));
+  req.once('close', () => destroyReadStream(stream));
+  res.once('close', () => destroyReadStream(stream));
   pump(stream, res, (error) => {
     if (error && error.message !== 'premature close') {
       log(`[Gateway] stream pump error (full): ${(error && error.message) || error}`);

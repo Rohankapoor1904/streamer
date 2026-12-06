@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, Vibration, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { isGatewayReady, waitForGatewayReady, markGatewayReady, startGatewayHealthPolling } from '../utils/GatewayReady';
 import AnimatedCard from './AnimatedCard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -39,7 +40,7 @@ const getQualityColor = (quality) => {
   return null;
 };
 
-const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongPress }) => {
+const StreamCardItem = React.memo(({ stream, index = 0, theme, selectedTab, onPlay, onLongPress }) => {
   const streamName = stream?.name;
   const streamAddonName = stream?.addonName;
   const streamProviderName = stream?.providerName;
@@ -82,23 +83,27 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
   const isCachedDebrid = !!(stream.isCached && isDirectHttp);
+  const isTopPick = index === 0;
   const specs = extractStreamSpecs(stream.title || stream.name || '');
 
-  const cardBorder = isCachedDebrid
-    ? 'rgba(163, 196, 168, 0.45)'   // sage border for cached debrid
-    : stream.isTorrent
-      ? 'rgba(142, 174, 198, 0.35)' // icy blue border for torrent
-      : isDirectHttp
-        ? 'rgba(163, 196, 168, 0.30)'// sage border for direct http
-        : theme.colors.border;
+  const cardBorder = isTopPick
+    ? theme.colors.cardBorderActive
+    : isCachedDebrid
+      ? theme.colors.successBorder
+      : stream.isTorrent
+        ? theme.colors.infoBorder
+        : isDirectHttp
+          ? theme.colors.successBorder
+          : theme.colors.cardBorder;
 
   const playIconBg = isCachedDebrid
-    ? '#10B981'                     // emerald for cached
+    ? theme.colors.success
     : stream.isTorrent
-      ? '#8EAEC6'                   // icy blue for torrent
+      ? theme.colors.info
       : isDirectHttp
-        ? '#10B981'                 // emerald for direct
+        ? theme.colors.success
         : theme.colors.primary;
+  const playIconInk = playIconBg === theme.colors.primary ? (theme.colors.onPrimary || '#fff') : '#fff';
 
   const seederLabel = stream.seeders != null
     ? stream.seeders >= 1000
@@ -112,27 +117,46 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
 
   return (
     <AnimatedCard
-      style={[localStyles.streamCard, { backgroundColor: theme.colors.surface, borderColor: cardBorder }]}
+      style={[
+        localStyles.streamCard,
+        {
+          backgroundColor: isTopPick ? theme.colors.surfaceTintedStrong : theme.colors.cardBackground,
+          borderColor: cardBorder,
+        },
+      ]}
       onPress={handlePress}
       onLongPress={handleLongPress}
       delayLongPress={2000}
     >
+      <LinearGradient
+        colors={isTopPick ? theme.colors.featuredCardGradient : theme.colors.cardGradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
       {/* Uncluttered Header: only play icon, title (full flex: 1), and primary quality badge on right */}
       <View style={localStyles.streamHeader}>
         <View style={[localStyles.playIconContainer, { backgroundColor: playIconBg }]}>
-          <Ionicons name={stream.isTorrent ? 'magnet-outline' : 'play'} size={12} color="#fff" />
+          <Ionicons name={stream.isTorrent ? 'magnet-outline' : 'play'} size={12} color={playIconInk} />
         </View>
         <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {cleanDisplayName}
         </Text>
+        {isTopPick && (
+          <View style={[localStyles.topPickBadge, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder }]}>
+            <Ionicons name="sparkles" size={10} color={theme.colors.primary} />
+            <Text style={[localStyles.topPickText, { color: theme.colors.primary }]}>Top</Text>
+          </View>
+        )}
         {stream.quality && stream.quality !== 'Unknown' && (
           <View style={[
             localStyles.qualityBadge,
             stream.quality === '4K' || stream.quality === '2160p'
-              ? { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.40)', borderWidth: 1 }
+              ? { backgroundColor: theme.colors.goldBg, borderColor: theme.colors.goldBorder, borderWidth: 1 }
               : qColor
                 ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
-                : { backgroundColor: theme.colors.chipNeutral }
+                : { backgroundColor: theme.colors.chipNeutral, borderColor: theme.colors.pillBorder }
           ]}>
             <Text style={[
               localStyles.qualityText,
@@ -158,15 +182,15 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
         )}
         {/* Cached badge — guaranteed instant playback */}
         {isCachedDebrid && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.22)', borderColor: '#10B981', borderWidth: 1.2 }]}>
-            <Ionicons name="flash" size={10} color="#10B981" />
-            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '600', letterSpacing: 0.2 }]}>Cached</Text>
+          <View style={[localStyles.streamPill, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1.2 }]}>
+            <Ionicons name="flash" size={10} color={theme.colors.success} />
+            <Text style={[localStyles.streamPillText, { color: theme.colors.success, fontWeight: '600', letterSpacing: 0.2 }]}>Cached</Text>
           </View>
         )}
         {isDirectHttp && !isCachedDebrid && (
-          <View style={[localStyles.streamPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
-            <Ionicons name="flash-outline" size={9} color="#10B981" />
-            <Text style={[localStyles.streamPillText, { color: '#10B981', fontWeight: '700' }]}>Direct</Text>
+          <View style={[localStyles.streamPill, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1 }]}>
+            <Ionicons name="flash-outline" size={9} color={theme.colors.success} />
+            <Text style={[localStyles.streamPillText, { color: theme.colors.success, fontWeight: '700' }]}>Direct</Text>
           </View>
         )}
         {isLoopback && (
@@ -269,25 +293,32 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
       style={[
         localStyles.streamCard,
         {
-          backgroundColor: theme.colors.surface,
-          borderColor: isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(167,139,250,0.3)',
+          backgroundColor: theme.colors.cardBackground,
+          borderColor: isAddon ? theme.colors.infoBorder : theme.colors.cardBorderActive,
           opacity: isLoading ? 0.7 : 1,
         },
       ]}
       onPress={() => onTap(source)}
     >
+      <LinearGradient
+        colors={theme.colors.cardGradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
       <View style={localStyles.streamHeader}>
-        <View style={[localStyles.playIconContainer, { backgroundColor: isAddon ? '#2563EB' : '#7C5CBF' }]}>
+        <View style={[localStyles.playIconContainer, { backgroundColor: isAddon ? theme.colors.info : theme.colors.primary }]}>
           {isLoading
-            ? <ActivityIndicator size={12} color="#fff" />
-            : <Ionicons name={isAddon ? "extension-puzzle-outline" : "server-outline"} size={13} color="#fff" />}
+            ? <ActivityIndicator size={12} color={isAddon ? '#fff' : (theme.colors.onPrimary || '#fff')} />
+            : <Ionicons name={isAddon ? "extension-puzzle-outline" : "server-outline"} size={13} color={isAddon ? '#fff' : (theme.colors.onPrimary || '#fff')} />}
         </View>
         <Text style={[localStyles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {source.providerName}
         </Text>
         {isAddon ? (
-          <View style={[localStyles.qualityBadge, { backgroundColor: 'rgba(59,130,246,0.15)', borderColor: 'rgba(59,130,246,0.35)', borderWidth: 1 }]}>
-            <Text style={[localStyles.qualityText, { color: '#3B82F6', fontWeight: '700' }]}>
+          <View style={[localStyles.qualityBadge, { backgroundColor: theme.colors.infoLight, borderColor: theme.colors.infoBorder, borderWidth: 1 }]}>
+            <Text style={[localStyles.qualityText, { color: theme.colors.info, fontWeight: '700' }]}>
               ADDON
             </Text>
           </View>
@@ -295,7 +326,7 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
           source.quality && source.quality !== 'Unknown' && (
             <View style={[localStyles.qualityBadge, qColor
               ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
-              : { backgroundColor: theme.colors.chipNeutral }]}>
+              : { backgroundColor: theme.colors.chipNeutral, borderColor: theme.colors.pillBorder }]}>
               <Text style={[localStyles.qualityText, qColor ? { color: qColor } : { color: theme.colors.textSecondary }]}>
                 {source.quality}
               </Text>
@@ -303,12 +334,12 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
           )
         )}
         <View style={[localStyles.streamPill, {
-          backgroundColor: isAddon ? 'rgba(59,130,246,0.14)' : 'rgba(245,158,11,0.14)',
-          borderColor: isAddon ? 'rgba(59,130,246,0.35)' : 'rgba(245,158,11,0.35)',
+          backgroundColor: isAddon ? theme.colors.infoLight : theme.colors.goldBg,
+          borderColor: isAddon ? theme.colors.infoBorder : theme.colors.goldBorder,
           borderWidth: 1,
         }]}>
-          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? "#3B82F6" : "#F59E0B"} />
-          <Text style={[localStyles.streamPillText, { color: isAddon ? "#3B82F6" : "#F59E0B", fontWeight: '600' }]}>
+          <Ionicons name={isLoading ? "sync" : "flash-outline"} size={10} color={isAddon ? theme.colors.info : theme.colors.gold} />
+          <Text style={[localStyles.streamPillText, { color: isAddon ? theme.colors.info : theme.colors.gold, fontWeight: '600' }]}>
             {isLoading ? 'Loading...' : 'Load'}
           </Text>
         </View>
@@ -320,14 +351,14 @@ const SourceCardItem = React.memo(({ source, theme, onTap, isLoading }) => {
 
       <View style={localStyles.streamFooter}>
         {source.size ? (
-          <View style={[localStyles.metaPill, { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.3)', borderWidth: 1 }]}>
-            <Ionicons name="save-outline" size={11} color="#10B981" />
-            <Text style={[localStyles.metaPillText, { color: '#10B981', fontWeight: '600' }]}>{source.size}</Text>
+          <View style={[localStyles.metaPill, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1 }]}>
+            <Ionicons name="save-outline" size={11} color={theme.colors.success} />
+            <Text style={[localStyles.metaPillText, { color: theme.colors.success, fontWeight: '600' }]}>{source.size}</Text>
           </View>
         ) : null}
         <LanguagePill languages={source.languages} theme={theme} />
         {specs.map((spec, idx) => (
-          <View key={`spec-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.inputBackground, marginRight: 0 }]}>
+          <View key={`spec-${idx}`} style={[localStyles.metaPill, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder, borderWidth: 1, marginRight: 0 }]}>
             <Text style={{ fontSize: 10, fontWeight: '700', color: theme.colors.textSecondary }}>{spec}</Text>
           </View>
         ))}
@@ -462,12 +493,24 @@ const InlineStreamList = ({
     const stream = selectedStreamDetails;
     return (
       <Modal visible={true} transparent={true} animationType="slide" onRequestClose={() => setSelectedStreamDetails(null)}>
-        <View style={localStyles.modalOverlay}>
-          <View style={[localStyles.modalContent, { backgroundColor: theme.colors.background }]}>
+        <View style={[localStyles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}>
+          <View style={[
+            localStyles.modalContent,
+            {
+              backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surface,
+              borderColor: theme.colors.glassBorder,
+              borderTopWidth: 1,
+            },
+            theme.shadows?.elevated,
+          ]}>
+            <View style={[localStyles.modalGrabHandle, { backgroundColor: theme.colors.borderStrong }]} />
             <View style={localStyles.modalHeader}>
               <Text style={[localStyles.modalTitle, { color: theme.colors.text }]}>Stream Details</Text>
-              <TouchableOpacity onPress={() => setSelectedStreamDetails(null)}>
-                <Ionicons name="close" size={24} color={theme.colors.text} />
+              <TouchableOpacity
+                onPress={() => setSelectedStreamDetails(null)}
+                style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: theme.colors.surfaceTinted, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <Ionicons name="close" size={18} color={theme.colors.text} />
               </TouchableOpacity>
             </View>
             <ScrollView style={localStyles.modalBody}>
@@ -479,21 +522,28 @@ const InlineStreamList = ({
               {stream.infoHash && (<><Text style={[localStyles.modalLabel, { color: theme.colors.textSecondary }]}>Info Hash</Text><Text style={[localStyles.modalValue, { color: theme.colors.text }]} selectable>{stream.infoHash}</Text></>)}
             </ScrollView>
             <View style={localStyles.modalActions}>
-              <TouchableOpacity style={[localStyles.modalButton, { backgroundColor: theme.colors.inputBackground }]} onPress={async () => { const link = stream.url || (stream.infoHash ? `magnet:?xt=urn:btih:${stream.infoHash}` : null); if (link) { await Clipboard.setStringAsync(link); Alert.alert('Copied', 'Stream URL/Magnet copied to clipboard.'); } else { Alert.alert('Error', 'No URL or magnet link available.'); } }}>
+              <TouchableOpacity
+                style={[localStyles.modalButton, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder, borderWidth: 1 }]}
+                onPress={async () => { const link = stream.url || (stream.infoHash ? `magnet:?xt=urn:btih:${stream.infoHash}` : null); if (link) { await Clipboard.setStringAsync(link); Alert.alert('Copied', 'Stream URL/Magnet copied to clipboard.'); } else { Alert.alert('Error', 'No URL or magnet link available.'); } }}
+              >
                 <Ionicons name="copy-outline" size={18} color={theme.colors.text} />
                 <Text style={[localStyles.modalButtonText, { color: theme.colors.text }]}>Copy Link</Text>
               </TouchableOpacity>
 
               {(selectedStreamDetails.url || selectedStreamDetails.isTorrent) && (
-                <TouchableOpacity style={[localStyles.modalButton, { backgroundColor: theme.colors.primary }]} onPress={async () => {
-                  let downloadUrl = selectedStreamDetails.url;
-                  if (selectedStreamDetails.isTorrent) {
-                    try { const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY); const parsedTarget = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_TARGET); const target = parsedTarget || parseGatewayTarget(EMBEDDED_GATEWAY_TARGET); downloadUrl = buildGatewayTorrentUrl(target, selectedStreamDetails.infoHash, selectedStreamDetails.fileIdx, selectedStreamDetails.trackers || []); } catch (_) { Alert.alert('Error', 'Could not parse gateway target for download.'); return; }
-                  } else { downloadUrl = await resolvePlayableUrl(selectedStreamDetails.url); }
-                  if (downloadUrl) { const filenameHint = selectedStreamDetails.title || selectedStreamDetails.name || meta.name || 'Stream'; const sourceTag = selectedStreamDetails.isTorrent ? 'magnet' : 'stremio-discover'; const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: selectedStreamDetails.headers || null }); if (success) { setSelectedStreamDetails(null); Alert.alert('Download Added', `"${filenameHint}" added to queue.`); navigation.getParent()?.navigate('Download'); } }
-                }}>
-                  <Ionicons name="download-outline" size={18} color="#fff" />
-                  <Text style={[localStyles.modalButtonText, { color: '#fff' }]}>Download</Text>
+                <TouchableOpacity
+                  style={[localStyles.modalButton, { overflow: 'hidden' }, theme.shadows?.accentGlow]}
+                  onPress={async () => {
+                    let downloadUrl = selectedStreamDetails.url;
+                    if (selectedStreamDetails.isTorrent) {
+                      try { const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY); const parsedTarget = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_TARGET); const target = parsedTarget || parseGatewayTarget(EMBEDDED_GATEWAY_TARGET); downloadUrl = buildGatewayTorrentUrl(target, selectedStreamDetails.infoHash, selectedStreamDetails.fileIdx, selectedStreamDetails.trackers || []); } catch (_) { Alert.alert('Error', 'Could not parse gateway target for download.'); return; }
+                    } else { downloadUrl = await resolvePlayableUrl(selectedStreamDetails.url); }
+                    if (downloadUrl) { const filenameHint = selectedStreamDetails.title || selectedStreamDetails.name || meta.name || 'Stream'; const sourceTag = selectedStreamDetails.isTorrent ? 'magnet' : 'stremio-discover'; const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: selectedStreamDetails.headers || null }); if (success) { setSelectedStreamDetails(null); Alert.alert('Download Added', `"${filenameHint}" added to queue.`); navigation.getParent()?.navigate('Download'); } }
+                  }}
+                >
+                  <LinearGradient colors={theme.colors.primaryGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                  <Ionicons name="download-outline" size={18} color={theme.colors.onPrimary || '#fff'} />
+                  <Text style={[localStyles.modalButtonText, { color: theme.colors.onPrimary || '#fff' }]}>Download</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -599,10 +649,10 @@ const InlineStreamList = ({
         const relInfo = getReleaseStatusInfo(meta);
         if (!relInfo?.isUnreleased) return null;
         return (
-          <View style={[localStyles.unreleasedBanner, { backgroundColor: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.35)' }]}>
-            <Ionicons name="alert-circle" size={19} color="#F59E0B" style={{ marginTop: 1 }} />
+          <View style={[localStyles.unreleasedBanner, { backgroundColor: theme.colors.warningLight, borderColor: theme.colors.warningBorder }]}>
+            <Ionicons name="alert-circle" size={19} color={theme.colors.warning} style={{ marginTop: 1 }} />
             <View style={{ flex: 1, marginLeft: 8 }}>
-              <Text style={[localStyles.unreleasedBannerTitle, { color: '#F59E0B' }]}>
+              <Text style={[localStyles.unreleasedBannerTitle, { color: theme.colors.warning }]}>
                 {`Unreleased Title (${relInfo?.label || 'Coming Soon'})`}
               </Text>
               <Text style={[localStyles.unreleasedBannerText, { color: theme.colors.textSecondary }]}>
@@ -629,14 +679,14 @@ const InlineStreamList = ({
           {statusEntries.length > 0 && (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto', flexWrap: 'wrap' }}>
               {statusCounts.available > 0 && (
-                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: 'rgba(16, 185, 129, 0.14)', borderWidth: 1, borderColor: 'rgba(16, 185, 129, 0.3)' }}>
-                  <Text style={{ color: '#10B981', fontSize: 10.5, fontWeight: '700' }}>
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: theme.colors.successLight, borderWidth: 1, borderColor: theme.colors.successBorder }}>
+                  <Text style={{ color: theme.colors.success, fontSize: 10.5, fontWeight: '700' }}>
                     {statusCounts.available} found
                   </Text>
                 </View>
               )}
               {statusCounts.searching > 0 && (
-                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: theme.colors.primaryLight, borderWidth: 1, borderColor: theme.colors.glassBorderGlow || theme.colors.primary }}>
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: theme.colors.badgeBg, borderWidth: 1, borderColor: theme.colors.badgeBorder }}>
                   <Text style={{ color: theme.colors.primary, fontSize: 10.5, fontWeight: '700' }}>
                     {statusCounts.searching} checking
                   </Text>
@@ -666,13 +716,16 @@ const InlineStreamList = ({
 
       {uniqueAddons.length > 1 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }} contentContainerStyle={{ paddingHorizontal: 4 }}>
-          {uniqueAddons.map((addonName) => (
-            <TouchableOpacity key={addonName}
-              style={[localStyles.addonTab, { borderColor: activeAddonTab === addonName ? theme.colors.primary : theme.colors.border, backgroundColor: activeAddonTab === addonName ? theme.colors.primaryLight : theme.colors.surface }]}
-              onPress={() => { setActiveAddonTab(addonName); setShowAll(false); }}>
-              <Text style={[localStyles.addonTabText, { color: activeAddonTab === addonName ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
-            </TouchableOpacity>
-          ))}
+          {uniqueAddons.map((addonName) => {
+            const isActiveTab = activeAddonTab === addonName;
+            return (
+              <TouchableOpacity key={addonName}
+                style={[localStyles.addonTab, { borderColor: isActiveTab ? theme.colors.cardBorderActive : theme.colors.pillBorder, backgroundColor: isActiveTab ? theme.colors.badgeBg : theme.colors.surfaceTinted }]}
+                onPress={() => { setActiveAddonTab(addonName); setShowAll(false); }}>
+                <Text style={[localStyles.addonTabText, { color: isActiveTab ? theme.colors.primary : theme.colors.textSecondary }]}>{addonName}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </ScrollView>
       )}
 
@@ -708,7 +761,7 @@ const InlineStreamList = ({
 
         {/* Provider tab status: why a selected provider has no card/streams */}
         {activeTabStatus && filteredSources.length === 0 && displayStreams.length === 0 && (
-          <View style={[localStyles.providerStatusRow, { borderColor: theme.colors.border }]}>
+          <View style={[localStyles.providerStatusRow, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder }]}>
             <Ionicons
               name={activeTabStatus.status === 'searching' ? 'search' : activeTabStatus.status === 'error' ? 'alert-circle-outline' : 'information-circle-outline'}
               size={15}
@@ -742,8 +795,8 @@ const InlineStreamList = ({
             style={[
               localStyles.showMoreButton,
               {
-                backgroundColor: theme.colors.cardBackgroundAlt || 'rgba(139,92,246,0.08)',
-                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surfaceTinted,
+                borderColor: theme.colors.cardBorderActive,
                 borderWidth: 1,
               },
             ]}
@@ -785,7 +838,9 @@ const localStyles = StyleSheet.create({
   addonTab: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, marginRight: 8, justifyContent: 'center' },
   addonTabText: { fontWeight: '600', fontSize: 12 },
   providerStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 999, borderCurve: 'continuous', borderWidth: 1, marginBottom: 12 },
-  streamCard: { padding: 14, borderRadius: 16, borderCurve: 'continuous', marginBottom: 12, borderWidth: 1 },
+  streamCard: { padding: 14, borderRadius: 16, borderCurve: 'continuous', marginBottom: 12, borderWidth: 1, overflow: 'hidden' },
+  topPickBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 999, borderWidth: 1 },
+  topPickText: { fontSize: 10, fontWeight: '800' },
   streamHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
   playIconContainer: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   streamName: { fontSize: 15, fontWeight: '700', flex: 1 },
@@ -799,6 +854,7 @@ const localStyles = StyleSheet.create({
   metaPillText: { fontSize: 11, fontWeight: '600' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderCurve: 'continuous', padding: 20, maxHeight: '80%' },
+  modalGrabHandle: { width: 38, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 12 },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
   modalTitle: { fontSize: 20, fontWeight: '700' },
   modalBody: { marginBottom: 20 },

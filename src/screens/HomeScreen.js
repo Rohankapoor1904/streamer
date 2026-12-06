@@ -236,12 +236,18 @@ export default function HomeScreen() {
         style={[
           styles.card,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: isDownloading ? (theme.colors.glassBorderGlow || theme.colors.primaryLight) : theme.colors.border,
-            shadowColor: theme.colors.cardShadow,
+            backgroundColor: isDownloading ? theme.colors.surfaceTintedStrong : theme.colors.cardBackground,
+            borderColor: isDownloading ? theme.colors.cardBorderActive : theme.colors.cardBorder,
           },
         ]}
       >
+        <LinearGradient
+          colors={isDownloading ? theme.colors.featuredCardGradient : theme.colors.cardGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
         <View style={styles.cardHeader}>
           <View
             style={[
@@ -326,7 +332,7 @@ export default function HomeScreen() {
 
             <View style={styles.telemetryPills}>
               {isDownloading && Boolean(item.speed) && (
-                <View style={[styles.telemetryPill, { backgroundColor: theme.colors.primaryLight }]}>
+                <View style={[styles.telemetryPill, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}>
                   <Ionicons name="speedometer-outline" size={11} color={theme.colors.primary} />
                   <Text style={[styles.telemetryText, { color: theme.colors.primary }]}>
                     {formatBytes(item.speed)}/s
@@ -335,9 +341,9 @@ export default function HomeScreen() {
               )}
 
               {Boolean(item.numPeers) && Number(item.numPeers) > 0 && (
-                <View style={[styles.telemetryPill, { backgroundColor: 'rgba(142, 174, 198, 0.14)' }]}>
-                  <Ionicons name="people-outline" size={11} color={theme.colors.accent || '#8EAEC6'} />
-                  <Text style={[styles.telemetryText, { color: theme.colors.accent || '#8EAEC6' }]}>
+                <View style={[styles.telemetryPill, { backgroundColor: theme.colors.infoLight, borderColor: theme.colors.infoBorder, borderWidth: 1 }]}>
+                  <Ionicons name="people-outline" size={11} color={theme.colors.info} />
+                  <Text style={[styles.telemetryText, { color: theme.colors.info }]}>
                     {item.numPeers} peers
                   </Text>
                 </View>
@@ -381,7 +387,7 @@ export default function HomeScreen() {
           )}
 
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
+            style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
             onPress={() => primaryAction(item.id)}
           >
             <Ionicons name={isDownloading ? 'pause' : 'play'} size={14} color={theme.colors.primary} />
@@ -389,7 +395,7 @@ export default function HomeScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.errorLight }]}
+            style={[styles.actionBtn, { backgroundColor: theme.colors.errorLight, borderColor: theme.colors.errorBorder, borderWidth: 1 }]}
             onPress={() => cancelDownload(item.id)}
           >
             <Ionicons name="close" size={14} color={theme.colors.error} />
@@ -428,19 +434,25 @@ export default function HomeScreen() {
         style={[
           styles.card,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : theme.colors.border,
-            shadowColor: theme.colors.cardShadow,
+            backgroundColor: theme.colors.cardBackground,
+            borderColor: isItemClip ? theme.colors.errorBorder : theme.colors.cardBorder,
           },
         ]}
       >
+        <LinearGradient
+          colors={theme.colors.cardGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
         <View style={styles.cardHeader}>
           <View
             style={[
               styles.fileIconWrap,
               {
-                backgroundColor: isItemClip ? 'rgba(229, 9, 20, 0.15)' : theme.colors.successLight,
-                borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : 'rgba(16, 185, 129, 0.35)',
+                backgroundColor: isItemClip ? theme.colors.errorLight : theme.colors.successLight,
+                borderColor: isItemClip ? theme.colors.errorBorder : theme.colors.successBorder,
               },
             ]}
           >
@@ -474,7 +486,7 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: 'rgba(16, 185, 129, 0.3)' }]}>
+          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder }]}>
             <Ionicons name="checkmark-circle" size={12} color={theme.colors.success} />
             <Text style={[styles.doneChipText, { color: theme.colors.success }]}>Done</Text>
           </View>
@@ -483,7 +495,7 @@ export default function HomeScreen() {
         <View style={styles.actionRow}>
           {(isVideo(itemFilename) || isItemClip) && (
             <TouchableOpacity
-              style={styles.playBtnWrap}
+              style={[styles.playBtnWrap, { borderWidth: 1, borderColor: theme.colors.pillBorder }]}
               onPress={() => handlePlay(item)}
               activeOpacity={0.8}
             >
@@ -493,24 +505,24 @@ export default function HomeScreen() {
                 end={{ x: 1, y: 0 }}
                 style={styles.playBtn}
               >
-                <Ionicons name="play" size={14} color="#0B0D14" />
-                <Text style={styles.playBtnText}>Play</Text>
+                <Ionicons name="play" size={14} color={theme.colors.onPrimary || '#FFFFFF'} />
+                <Text style={[styles.playBtnText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Play</Text>
               </LinearGradient>
             </TouchableOpacity>
           )}
 
           {isItemClip && (
             <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)', borderWidth: 1 }]}
+              style={[styles.actionBtn, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1 }]}
               onPress={() => handleSaveToGallery(item)}
             >
-              <Ionicons name="images-outline" size={14} color="#10B981" />
-              <Text style={[styles.actionBtnText, { color: '#10B981' }]}>Gallery</Text>
+              <Ionicons name="images-outline" size={14} color={theme.colors.success} />
+              <Text style={[styles.actionBtnText, { color: theme.colors.success }]}>Gallery</Text>
             </TouchableOpacity>
           )}
 
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
+            style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
             onPress={() => handleShare(item.fileUri)}
           >
             <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
@@ -540,7 +552,7 @@ export default function HomeScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
-      <AmbientGlow color={theme.colors.primary} />
+      <AmbientGlow colors={theme.colors.backgroundGlowGradient} color={theme.colors.primary} />
 
       {/* Cinematic Header */}
       <View style={styles.headerWrap}>
@@ -553,7 +565,7 @@ export default function HomeScreen() {
                 : `${completedDownloads.length} completed file${completedDownloads.length !== 1 ? 's' : ''}`}
             </Text>
             {activeSegment === 'queue' && totalSpeed > 0 && (
-              <View style={[styles.speedHeaderBadge, { backgroundColor: theme.colors.primaryLight, borderColor: `${theme.colors.primary}44` }]}>
+              <View style={[styles.speedHeaderBadge, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder }]}>
                 <Ionicons name="speedometer" size={11} color={theme.colors.primary} />
                 <Text style={[styles.speedHeaderBadgeText, { color: theme.colors.primary }]}>
                   {formatBytes(totalSpeed)}/s
@@ -588,9 +600,11 @@ export default function HomeScreen() {
         onChange={switchSegment}
         colors={{
           primary: theme.colors.primary,
-          primaryLight: theme.colors.primaryLight,
-          trackBg: theme.colors.surface,
-          trackBorder: theme.colors.border,
+          primaryGradient: theme.colors.primaryGradient,
+          onPrimary: theme.colors.onPrimary,
+          primaryLight: theme.colors.badgeBg,
+          trackBg: theme.colors.surfaceTinted,
+          trackBorder: theme.colors.pillBorder,
           labelMuted: theme.colors.textSecondary,
         }}
         style={styles.segmentWrap}
@@ -619,16 +633,16 @@ export default function HomeScreen() {
                   style={[
                     styles.composer,
                     {
-                      backgroundColor: theme.colors.surface,
-                      borderColor: isInputFocused ? (theme.colors.glassBorderGlow || theme.colors.primary) : theme.colors.border,
-                      shadowColor: theme.colors.cardShadow,
+                      backgroundColor: theme.colors.cardBackground,
+                      borderColor: isInputFocused ? theme.colors.cardBorderActive : theme.colors.cardBorder,
                     },
+                    theme.shadows?.card,
                   ]}
                 >
                   <LinearGradient
-                    colors={[theme.colors.surface, theme.colors.cardBackgroundAlt]}
+                    colors={theme.colors.cardGradient}
                     start={{ x: 0, y: 0 }}
-                    end={{ x: 0, y: 1 }}
+                    end={{ x: 1, y: 1 }}
                     style={styles.composerGradient}
                   >
                     <View style={styles.composerInner}>
@@ -676,7 +690,7 @@ export default function HomeScreen() {
 
                       <View style={styles.composerActions}>
                         <TouchableOpacity
-                          style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.chipNeutral }]}
+                          style={[styles.ghostBtn, { borderColor: theme.colors.pillBorder, backgroundColor: theme.colors.surfaceTinted }]}
                           onPress={handlePaste}
                           activeOpacity={0.7}
                         >
@@ -685,7 +699,7 @@ export default function HomeScreen() {
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                          style={styles.primaryBtn}
+                          style={[styles.primaryBtn, theme.shadows?.accentGlow]}
                           onPress={handleAdd}
                           activeOpacity={0.8}
                         >
@@ -695,8 +709,8 @@ export default function HomeScreen() {
                             end={{ x: 1, y: 0 }}
                             style={styles.primaryBtnGradient}
                           >
-                            <Ionicons name="arrow-down-circle-outline" size={15} color="#fff" />
-                            <Text style={styles.primaryBtnText}>Start Download</Text>
+                            <Ionicons name="arrow-down-circle-outline" size={15} color={theme.colors.onPrimary || '#FFFFFF'} />
+                            <Text style={[styles.primaryBtnText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Start Download</Text>
                           </LinearGradient>
                         </TouchableOpacity>
                       </View>

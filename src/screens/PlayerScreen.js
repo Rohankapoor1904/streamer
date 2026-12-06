@@ -84,6 +84,7 @@ import {
     getQualityIconName,
     cleanServerTitle,
     pickPreferredStream,
+    rankEpisodeCandidates,
 } from '../utils/playbackQuality';
 import styles from './player/playerStyles';
 import { LiveClockHud, BottomMenuRow, ChipButton, PlayerEpisodeItem } from './player/PlayerSubComponents';
@@ -95,6 +96,7 @@ import {
     parseDurationSeconds,
     QUALITY_OPTIONS,
     clamp,
+    extractBaseMediaId,
     INDICATOR_HIDE_MS,
     extractLangCode,
     ERROR_DEBOUNCE_MIDPLAY_MS,
@@ -103,7 +105,9 @@ import {
     cleanTitle,
     isLocalGatewayStreamUrl,
     pauseGatewaySession,
+    destroyGatewaySessionAsync,
     destroyGatewaySession,
+    isSameGatewayTorrentSession,
     resumeGatewaySession,
     setFileIdxInUrl,
     CONTROL_HIDE_MS,
@@ -113,6 +117,8 @@ import {
     TV_PROGRESS_THROTTLE_MS,
     MOBILE_PROGRESS_THROTTLE_MS,
     BUFFERING_DEBOUNCE_MS,
+    SEEK_COALESCE_DEBOUNCE_MS,
+    SEEK_BUFFER_GRACE_MS,
     SEEK_SETTLE_TIMEOUT_MS,
     GATEWAY_HOST_KEY,
     parseGatewayTarget,
@@ -151,6 +157,7 @@ import {
     getNextEpisodeItem,
     isSeekAwayFromEnd,
     normalizeAndSortEpisodes,
+    normalizeEpisodeTransitionInput,
     shouldShowManualNextButton,
     shouldPrefetchNextEpisode,
 } from './player/nextEpisodeHelpers';
@@ -395,7 +402,7 @@ export default function PlayerScreen() {
     const loadSeriesEpisodes = useCallback(async () => {
         const rawSeriesId = meta?.imdb_id || meta?.imdbId || (id && String(id).startsWith('tt') ? id : null) || id || meta?.id;
         if (!rawSeriesId) return;
-        const seriesId = String(rawSeriesId).split(':')[0];
+        const seriesId = extractBaseMediaId(rawSeriesId);
         setEpisodesLoading(true);
         setEpisodesLoadError(false);
         try {
@@ -439,7 +446,7 @@ export default function PlayerScreen() {
         }
 
         const tmdbNum = meta?.tmdbId || meta?.tmdb_id || (String(rawSeriesId).startsWith('tmdb:') ? String(rawSeriesId).replace('tmdb:', '') : (/^\d+$/.test(String(rawSeriesId)) ? String(rawSeriesId) : null));
-        const imdbId = (meta?.imdb_id || meta?.imdbId || (String(rawSeriesId).startsWith('tt') ? String(rawSeriesId) : '')).split(':')[0];
+        const imdbId = extractBaseMediaId(meta?.imdb_id || meta?.imdbId || (String(rawSeriesId).startsWith('tt') ? String(rawSeriesId) : ''));
 
         let isCancelled = false;
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -642,7 +649,7 @@ export default function PlayerScreen() {
                 const paramsSnapshot = routeParamsRef.current || {};
                 const targetMeta = meta || paramsSnapshot?.meta || {};
                 const rawMediaId = targetMeta?.id || targetMeta?.imdbId || targetMeta?.imdb_id || id;
-                const mediaId = rawMediaId ? String(rawMediaId).split(':')[0] : id;
+                const mediaId = rawMediaId ? extractBaseMediaId(rawMediaId) : id;
                 const isSeriesMedia = mediaType === 'series' || (season !== undefined && episode !== undefined);
                 const streamType = isSeriesMedia ? 'series' : 'movie';
                 const targetS = isSeriesMedia ? (season ?? 1) : null;
@@ -723,10 +730,10 @@ export default function PlayerScreen() {
     // collided across every series without an id.
     const contentSlug = String(mediaTitle || title || '')
         .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    const baseMediaId = id ? String(id).split(':')[0] : (contentSlug || 'series');
+    const baseMediaId = id ? extractBaseMediaId(id) : (contentSlug || 'series');
     const routeId = isSeries && currentSeason !== undefined && currentEpisode !== undefined
         ? `${baseMediaId}:${currentSeason}:${currentEpisode}`
-        : (id ? String(id).split(':')[0] : (safeUrl + '::' + (title || '')));
+        : (id ? extractBaseMediaId(id) : (safeUrl + '::' + (title || '')));
     const routeIdRef = useRef(routeId);
     routeIdRef.current = routeId;
     const isSeriesRef = useRef(isSeries);
@@ -739,7 +746,7 @@ export default function PlayerScreen() {
 
     const imdbId = useMemo(() => {
         if (!id) return null;
-        return String(id).split(':')[0];
+        return extractBaseMediaId(id);
     }, [id]);
 
     const finalBackground = useMemo(() => {
@@ -1328,10 +1335,13 @@ export default function PlayerScreen() {
     const pendingSeekTimerRef = useRef(null);
     const pendingSeekTargetRef = useRef(null);
     const lastSeekIssuedMsRef = useRef(0);
+    const seekGenerationRef = useRef(0);
     // Arms the seeking guard for imperative/initial seeks so pre-seek progress
     // ticks do not overwrite seekPositionRef or snap the timeline back.
     const armSeekGuard = useCallback((targetSec, startSec = 0) => {
         const nowMs = Date.now();
+        seekGenerationRef.current += 1;
+        const guardGen = seekGenerationRef.current;
         seekStartPosRef.current = startSec;
         seekPositionRef.current = targetSec;
         seekTargetRef.current = targetSec;
@@ -1340,7 +1350,9 @@ export default function PlayerScreen() {
         lastProgressRealTimeMsRef.current = nowMs;
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
         seekTimeoutRef.current = setTimeout(() => {
-            isSeekingRef.current = false;
+            if (seekGenerationRef.current === guardGen) {
+                isSeekingRef.current = false;
+            }
         }, SEEK_SETTLE_TIMEOUT_MS);
     }, []);
     const vlcSourceCacheRef = useRef(null);
@@ -1954,7 +1966,7 @@ export default function PlayerScreen() {
             season: isSeries ? currentSeason : undefined,
             episode: isSeries ? currentEpisode : undefined,
             mediaType: isSeries ? 'series' : 'movie',
-            seriesId: isSeries ? (id ? String(id).split(':')[0] : undefined) : undefined,
+            seriesId: isSeries ? (id ? extractBaseMediaId(id) : undefined) : undefined,
             quality: savedQuality || undefined,
             server: savedServer || undefined,
             targetProvider: route.params?.targetProvider || null,
@@ -3052,7 +3064,14 @@ export default function PlayerScreen() {
         if (Math.abs(ct - prevProgressPos) > 0.05) {
             lastProgressPositionRef.current = ct;
             lastProgressRealTimeMsRef.current = Date.now();
-            if (isStallBufferingRef.current && !isSeekingRef.current && pendingSeekTimerRef.current === null) {
+            if (
+                (isStallBufferingRef.current ||
+                    (overlayDismissedRef.current &&
+                        ct > prevProgressPos + 0.05 &&
+                        (isBufferingRef.current || bufferingTimerRef.current))) &&
+                !isSeekingRef.current &&
+                pendingSeekTimerRef.current === null
+            ) {
                 clearBufferingUi();
             }
         }
@@ -3192,6 +3211,7 @@ export default function PlayerScreen() {
                 isSeekingRef.current = false;
                 if (seekTimeoutRef.current) { clearTimeout(seekTimeoutRef.current); seekTimeoutRef.current = null; }
                 lastProgressRealTimeMsRef.current = Date.now();
+                clearBufferingUi();
                 if (!isDraggingTimelineRef.current) {
                     setCurrentTime(ct);
                     lastProgressUpdateMsRef.current = Date.now();
@@ -3341,7 +3361,13 @@ export default function PlayerScreen() {
                         localInitialBufferSkippedRef.current = true;
                         return;
                     }
-                    if (!bufferingTimerRef.current && pendingSeekTimerRef.current === null) {
+                    if (!bufferingTimerRef.current && pendingSeekTimerRef.current === null && !isSeekingRef.current) {
+                        const sinceLastSeekMs = lastSeekIssuedMsRef.current > 0
+                            ? Math.max(0, Date.now() - lastSeekIssuedMsRef.current)
+                            : Infinity;
+                        if (sinceLastSeekMs < SEEK_BUFFER_GRACE_MS) {
+                            return;
+                        }
                         const bufferingDebounceMs = isLocalFileRef.current ? 180 : BUFFERING_DEBOUNCE_MS;
                         bufferingTimerRef.current = setTimeout(() => {
                             bufferingTimerRef.current = null;
@@ -3486,7 +3512,7 @@ export default function PlayerScreen() {
         const addonName = route.params?.targetAddonName;
         const targetMeta = meta || route.params?.meta || {};
         const rawMediaId = targetMeta?.id || targetMeta?.imdbId || targetMeta?.imdb_id || id;
-        const mediaId = rawMediaId ? String(rawMediaId).split(':')[0] : id;
+        const mediaId = rawMediaId ? extractBaseMediaId(rawMediaId) : id;
         const streamType = isSeries ? 'series' : 'movie';
         const targetS = isSeries ? currentSeason : null;
         const targetE = isSeries ? currentEpisode : null;
@@ -4216,18 +4242,22 @@ export default function PlayerScreen() {
             return false;
         }
 
-        const target = clamp(base + deltaSec, 0, Math.max(0, dur - 0.25));
+        const maxSeekTarget = dur > 1 ? Math.max(0, dur - 1) : Math.max(0, dur - 0.25);
+        const target = clamp(base + deltaSec, 0, maxSeekTarget);
         pendingResumeTargetRef.current = 0;
         explicitStartTimeRef.current = null;
         explicitStartConsumedRef.current = true;
         if (autoNextCancelRef.current && isSeekAwayFromEnd(target, dur)) {
             autoNextCancelRef.current();
         }
+        seekGenerationRef.current += 1;
+        const tapGen = seekGenerationRef.current;
         pendingSeekTargetRef.current = target;
         seekPositionRef.current = target;
         seekTargetRef.current = target;
         seekStartPosRef.current = base;
         isSeekingRef.current = true;
+        lastSeekIssuedMsRef.current = Date.now();
 
         setCurrentTime(target);
         if (showControls) {
@@ -4240,9 +4270,11 @@ export default function PlayerScreen() {
         }
 
         const executeSeekAction = (targetSec) => {
+            if (seekGenerationRef.current !== tapGen) return;
             const currentDur = typeof getEffectiveDurationRef?.current === 'function' ? getEffectiveDurationRef.current() : (vlcDurationRef.current || duration || 0);
             if (currentDur <= 0) return;
-            const finalPos = clamp(targetSec, 0, Math.max(0, currentDur - 0.25));
+            const currentMaxTarget = currentDur > 1 ? Math.max(0, currentDur - 1) : Math.max(0, currentDur - 0.25);
+            const finalPos = clamp(targetSec, 0, currentMaxTarget);
             const nowMs = Date.now();
             seekPositionRef.current = finalPos;
             isSeekingRef.current = true;
@@ -4252,7 +4284,9 @@ export default function PlayerScreen() {
 
             if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
             seekTimeoutRef.current = setTimeout(() => {
-                isSeekingRef.current = false;
+                if (seekGenerationRef.current === tapGen) {
+                    isSeekingRef.current = false;
+                }
             }, SEEK_SETTLE_TIMEOUT_MS);
 
             seekSeqRef.current += 1;
@@ -4269,13 +4303,14 @@ export default function PlayerScreen() {
             }
         };
 
-        if (debounceMs > 0) {
+        const effectiveDebounceMs = debounceMs === 70 ? SEEK_COALESCE_DEBOUNCE_MS : debounceMs;
+        if (effectiveDebounceMs > 0) {
             pendingSeekTimerRef.current = setTimeout(() => {
                 pendingSeekTimerRef.current = null;
                 const finalTarget = pendingSeekTargetRef.current !== null ? pendingSeekTargetRef.current : target;
                 pendingSeekTargetRef.current = null;
                 executeSeekAction(finalTarget);
-            }, debounceMs);
+            }, effectiveDebounceMs);
         } else {
             pendingSeekTargetRef.current = null;
             executeSeekAction(target);
@@ -4552,12 +4587,20 @@ export default function PlayerScreen() {
             }
             return;
         }
-        const target = clamp(seconds, 0, Math.max(0, dur - 0.25));
+        if (pendingSeekTimerRef.current) {
+            clearTimeout(pendingSeekTimerRef.current);
+            pendingSeekTimerRef.current = null;
+        }
+        pendingSeekTargetRef.current = null;
+        const maxSeekTarget = dur > 1 ? Math.max(0, dur - 1) : Math.max(0, dur - 0.25);
+        const target = clamp(seconds, 0, maxSeekTarget);
         pendingResumeTargetRef.current = 0;
         explicitStartTimeRef.current = null;
         explicitStartConsumedRef.current = true;
         const startPos = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || 0);
         const nowMs = Date.now();
+        seekGenerationRef.current += 1;
+        const seekGen = seekGenerationRef.current;
         seekStartPosRef.current = startPos;
         seekPositionRef.current = target;
         isSeekingRef.current = true;
@@ -4567,7 +4610,9 @@ export default function PlayerScreen() {
 
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
         seekTimeoutRef.current = setTimeout(() => {
-            isSeekingRef.current = false;
+            if (seekGenerationRef.current === seekGen) {
+                isSeekingRef.current = false;
+            }
         }, SEEK_SETTLE_TIMEOUT_MS);
 
         seekSeqRef.current += 1;
@@ -5578,22 +5623,56 @@ export default function PlayerScreen() {
         }
     }, [handleSwitchStream]);
 
-    const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle, isAutoNext = false) => {
-        if (isClosingRef.current || isResolvingNextEpRef.current) return;
-        const targetS = Number(targetSeason ?? 1);
-        const targetE = Number(targetEpisode ?? 1);
+    const episodeSwitchGenRef = useRef(0);
+    const episodeSwitchAbortRef = useRef(null);
+    const resolvingEpisodeKeyRef = useRef('');
+    const abortInflightEpisodeSwitch = () => {
+        if (!episodeSwitchAbortRef.current) return;
+        try { episodeSwitchAbortRef.current.abort(); } catch (_) {}
+    };
+
+    const playTargetEpisode = useCallback(async (targetSeason, targetEpisode, targetTitle, isAutoNext = false, episodeContext = null) => {
+        if (isClosingRef.current) return;
+        const activeStreamObj = streamsList[selectedStreamIndex] || route.params?.stream || route.params?.selectedStream;
+        const normalizedInput = normalizeEpisodeTransitionInput({
+            targetSeason,
+            targetEpisode,
+            targetTitle,
+            isAutoNext,
+            episodeObj: episodeContext,
+            routeParams: route.params,
+            activeStream: activeStreamObj,
+            meta,
+            seriesId: id,
+            selectedQuality,
+            activeUrl: safeUrl,
+        });
+        const targetS = normalizedInput.season;
+        const targetE = normalizedInput.episode;
+        const targetEpKey = normalizedInput.episodeKey;
+
+        // Avoid restarting an identical in-flight episode request, but allow a newer episode click to supersede.
+        if (isResolvingNextEpRef.current && resolvingEpisodeKeyRef.current === targetEpKey) return;
+        abortInflightEpisodeSwitch();
+        episodeSwitchGenRef.current += 1;
+        const requestGen = episodeSwitchGenRef.current;
+        resolvingEpisodeKeyRef.current = targetEpKey;
+        const isStaleEpisodeSwitch = () => isClosingRef.current || episodeSwitchGenRef.current !== requestGen;
+
         // NEXT-EP FIX: the episode being switched to always starts from the beginning.
         forceStartFromZeroKeyRef.current = `${targetS}:${targetE}`;
 
         const prevSeason = currentSeason;
         const prevEpisode = currentEpisode;
-        const targetEpObj = sortedEpisodes.find(
-            v => Number(v.season ?? 1) === targetS && Number(v.episodeNumber ?? v.episode ?? 1) === targetE
-        ) || { season: targetS, episode: targetE, title: targetTitle || `Episode ${targetE}` };
+        const targetEpObj = (episodeContext && typeof episodeContext === 'object' ? episodeContext : null) ||
+            sortedEpisodes.find(
+                v => Number(v.season ?? 1) === targetS && Number(v.episodeNumber ?? v.episode ?? 1) === targetE
+            ) || { season: targetS, episode: targetE, title: normalizedInput.title };
 
         // NEXT-EP FIX: guard against network calls that never resolve (silent hangs).
         // Hoisted above try{} so both early returns and finally{} can always clean it up.
         const nextEpAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        episodeSwitchAbortRef.current = nextEpAbortCtrl;
         let nextEpResolveTimeoutId = null;
         let nextEpResolveTimeout = null;
         const clearNextEpTimeout = () => {
@@ -5634,16 +5713,24 @@ export default function PlayerScreen() {
             explicitStartConsumed: explicitStartConsumedRef.current,
         };
 
-        resetInitialLoadState();
+        // For manual episode selection (isAutoNext=false), show full-screen loading overlay immediately;
+        // for end-of-episode Next button (isAutoNext=true), keep current playback running under the banner
+        // until the next stream resolves, and apply full reset in applyNewEpisodeReset().
+        if (!isAutoNext) {
+            resetInitialLoadState();
+        }
         isResolvingNextEpRef.current = true;
         // Only show "Loading next episode…" bottom banner for auto-next / end-of-episode advance.
         // Manual episode selection (from drawer) already shows the full-screen loading overlay
         // via resetInitialLoadState(), so the banner would be redundant and confusing.
         if (isAutoNext) {
             setIsResolvingNextEp(true);
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+        } else {
+            isPlayingRef.current = false;
+            setIsPlaying(false);
         }
-        isPlayingRef.current = false;
-        setIsPlaying(false);
         setIsBuffering(true);
         // Season/episode state is applied only AFTER the target stream resolves
         // (success paths below). Updating it here made routeId, nextEpisodeObj
@@ -5706,15 +5793,16 @@ export default function PlayerScreen() {
         };
 
         try {
-            // 1. Check if current torrent contains this episode (multi-file torrent)
+            // 1. Check if current torrent contains this episode (multi-file season-pack torrent)
             if (torrentFiles && torrentFiles.length > 1 && (isLocalGatewayStreamUrl(safeUrl) || GATEWAY_URL_PATTERN.test(safeUrl))) {
                 const matchedIdx = findTorrentFileForEpisode(torrentFiles, targetS, targetE);
                 if (matchedIdx !== -1) {
                     await persistPreviousEpisodeState();
+                    if (isStaleEpisodeSwitch()) return;
                     const newUrl = setFileIdxInUrl(safeUrl, matchedIdx);
-                    const epLabel = targetTitle || `S${targetS} E${targetE}`;
+                    const epLabel = normalizedInput.title || `S${targetS} E${targetE}`;
 
-                    // Unmount and remount native VLC player cleanly
+                    // Unmount and remount native VLC player cleanly (same season-pack torrent preserved)
                     if (readyToPlayTimerRef.current) {
                         clearTimeout(readyToPlayTimerRef.current);
                     }
@@ -5740,28 +5828,30 @@ export default function PlayerScreen() {
                     setIsPlaying(true);
                     setRetryKey((k) => k + 1);
                     clearNextEpTimeout();
-                    isResolvingNextEpRef.current = false;
-                    setIsResolvingNextEp(false);
+                    if (episodeSwitchGenRef.current === requestGen) {
+                        isResolvingNextEpRef.current = false;
+                        setIsResolvingNextEp(false);
+                    }
                     return;
                 }
             }
 
-            // 3. Resolve streams from Provider or Addons
+            // 3. Resolve streams from Provider or Addons with per-provider independent timeouts
             setIsBuffering(true);
             let foundStreams = [];
             nextEpResolveTimeout = new Promise((_resolve, reject) => {
                 nextEpResolveTimeoutId = setTimeout(() => {
                     try { nextEpAbortCtrl?.abort(); } catch (_) {}
                     reject(new Error('next-ep-timeout'));
-                }, 25000);
+                }, 45000);
             });
             // Prevent unhandled rejection warning if resolved synchronously or cancelled early
             nextEpResolveTimeout.catch(() => {});
-            const rawTargetProvider = route.params?.targetProvider;
-            const currentTargetAddonId = route.params?.targetAddonId || route.params?.addonId;
-            const currentTargetAddonName = route.params?.targetAddonName || route.params?.addonName;
-            const currentTargetPostLink = route.params?.targetPostLink;
-            const currentTargetPostTitle = route.params?.targetPostTitle;
+            const rawTargetProvider = normalizedInput.provider || route.params?.targetProvider;
+            const currentTargetAddonId = normalizedInput.addonId;
+            const currentTargetAddonName = normalizedInput.addonName || route.params?.targetAddonName || route.params?.addonName;
+            const currentTargetPostLink = normalizedInput.postLink || route.params?.targetPostLink;
+            const currentTargetPostTitle = normalizedInput.postTitle || route.params?.targetPostTitle;
 
             // Assemble effective addons with active in-app resolvers
             const inbuilts = getInbuiltAddons();
@@ -5788,6 +5878,7 @@ export default function PlayerScreen() {
             // Make sure the provider list is loaded, otherwise a real provider is
             // misread as an addon and the slow all-addons search runs instead.
             try { await extensionManager.initialize(); } catch (_) {}
+            if (isStaleEpisodeSwitch()) return;
             // Clean provider lookup: only treat as provider if installed in ExtensionManager and not an addon ID
             const normalizedRawProvider = String(rawTargetProvider || '').toLowerCase();
             const isRealProvider = Boolean(
@@ -5799,66 +5890,118 @@ export default function PlayerScreen() {
             );
             const currentTargetProvider = isRealProvider ? rawTargetProvider : null;
 
-            const activeStreamObj = streamsList[selectedStreamIndex] || route.params?.stream || route.params?.selectedStream;
             // Remembered choice (provider/server + resolution). Falls back to the
-            // route params so it also works right after a Continue Watching resume,
-            // when streamsList is still empty.
+            // normalized episode/route metadata so it also works right after a Continue Watching resume.
             const preferredStream = activeStreamObj || {
-                quality: route.params?.quality || (selectedQuality !== 'Auto' ? selectedQuality : undefined),
-                server: route.params?.server,
-                addonId: route.params?.targetAddonId || undefined,
-                addonName: route.params?.targetProviderName || route.params?.targetAddonName || undefined,
+                quality: normalizedInput.quality || undefined,
+                server: normalizedInput.server || undefined,
+                targetProvider: currentTargetProvider || undefined,
+                addonId: currentTargetAddonId || undefined,
+                addonName: route.params?.targetProviderName || currentTargetAddonName || undefined,
             };
-            const preferredQualityLabel = preferredStream?.quality || (selectedQuality !== 'Auto' ? selectedQuality : undefined);
-            const preferredServerLabel = preferredStream?.server || route.params?.server || undefined;
+            const preferredQualityLabel = preferredStream?.quality || normalizedInput.quality || undefined;
+            const preferredServerLabel = preferredStream?.server || normalizedInput.server || undefined;
             const isAddonStream = Boolean(
-                (activeStreamObj?.addonId && !activeStreamObj.addonId.startsWith('provider.')) ||
+                (activeStreamObj?.addonId && !String(activeStreamObj.addonId).startsWith('provider.')) ||
                 currentTargetAddonId ||
                 !isRealProvider
             );
 
-            // Determine effective IMDb ID for series queries.
+            // Determine effective IMDb/series ID for series queries.
             // SPEED: only addon paths need it, so the TMDB lookup runs lazily
             // instead of blocking the provider path on every next-episode tap.
-            let effectiveStreamId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
+            let effectiveStreamId = normalizedInput.imdbId || meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
             let streamIdResolved = false;
             const ensureStreamId = async () => {
-            if (streamIdResolved) return effectiveStreamId;
-            streamIdResolved = true;
-            if (!effectiveStreamId) {
-                const rawId = String(id || meta?.tmdbId || meta?.tmdb_id || '');
-                const numId = meta?.tmdbId || meta?.tmdb_id || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : null));
-                if (numId && !nextEpAbortCtrl?.signal?.aborted) {
-                    try {
-                        if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
-                        const tmdbKey = getTmdbApiKey();
-                        if (tmdbKey && !nextEpAbortCtrl?.signal?.aborted) {
-                            const extRes = await Promise.race([
-                                fetch(`https://api.tmdb.org/3/tv/${numId}/external_ids?api_key=${encodeURIComponent(tmdbKey)}`, nextEpAbortCtrl ? { signal: nextEpAbortCtrl.signal } : undefined),
-                                nextEpResolveTimeout,
-                            ]);
-                            if (extRes?.ok) {
-                                const extData = await extRes.json();
-                                if (extData?.imdb_id && typeof extData.imdb_id === 'string' && extData.imdb_id.startsWith('tt')) {
-                                    effectiveStreamId = extData.imdb_id;
+                if (streamIdResolved) return effectiveStreamId;
+                streamIdResolved = true;
+                if (!effectiveStreamId) {
+                    const rawId = String(id || meta?.tmdbId || meta?.tmdb_id || '');
+                    const numId = meta?.tmdbId || meta?.tmdb_id || (rawId.startsWith('tmdb:') ? rawId.replace('tmdb:', '') : (/^\d+$/.test(rawId) ? rawId : null));
+                    if (numId && !nextEpAbortCtrl?.signal?.aborted) {
+                        try {
+                            if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+                            const tmdbKey = getTmdbApiKey();
+                            if (tmdbKey && !nextEpAbortCtrl?.signal?.aborted) {
+                                const extRes = await Promise.race([
+                                    fetch(`https://api.tmdb.org/3/tv/${numId}/external_ids?api_key=${encodeURIComponent(tmdbKey)}`, nextEpAbortCtrl ? { signal: nextEpAbortCtrl.signal } : undefined),
+                                    nextEpResolveTimeout,
+                                ]);
+                                if (extRes?.ok) {
+                                    const extData = await extRes.json();
+                                    if (extData?.imdb_id && typeof extData.imdb_id === 'string' && extData.imdb_id.startsWith('tt')) {
+                                        effectiveStreamId = extData.imdb_id;
+                                    }
                                 }
                             }
-                        }
-                    } catch (_) {}
+                        } catch (_) {}
+                    }
                 }
-            }
-            if (!effectiveStreamId) effectiveStreamId = id;
-            if (effectiveStreamId && String(effectiveStreamId).includes(':')) {
-                effectiveStreamId = String(effectiveStreamId).split(':')[0];
-            }
-            return effectiveStreamId;
+                if (!effectiveStreamId) effectiveStreamId = id;
+                if (effectiveStreamId) {
+                    effectiveStreamId = extractBaseMediaId(effectiveStreamId);
+                }
+                return effectiveStreamId;
             };
 
-            // 3.0 Fast addon path — if the user is watching via an addon or in-app streamer.
-            // A remembered scraper provider goes first (it is the user's choice).
+            const raceProviderStep = (promise, ms = 10000) => {
+                let stepTimer = null;
+                const stepTimeout = new Promise((resolve) => {
+                    stepTimer = setTimeout(() => resolve([]), ms);
+                });
+                return Promise.race([
+                    promise.finally(() => {
+                        if (stepTimer) clearTimeout(stepTimer);
+                    }),
+                    stepTimeout,
+                    nextEpResolveTimeout,
+                ]);
+            };
+
+            const resolveCandidateStreams = async (foundStreams) => {
+                if (!Array.isArray(foundStreams) || foundStreams.length === 0) return null;
+                const topStream = pickPreferredStream(foundStreams, preferredStream) || foundStreams[0];
+                const candidateStreams = rankEpisodeCandidates(foundStreams, preferredStream, topStream);
+                let storedGatewayHost = null;
+
+                for (const candidate of candidateStreams) {
+                    if (isStaleEpisodeSwitch()) return null;
+                    let playableNextUrl = null;
+                    try {
+                        if (candidate.isTorrent && candidate.infoHash) {
+                            if (storedGatewayHost === null) {
+                                storedGatewayHost = (await AsyncStorage.getItem(GATEWAY_HOST_KEY)) || EMBEDDED_GATEWAY_HOST;
+                            }
+                            const target = parseGatewayTarget(storedGatewayHost || EMBEDDED_GATEWAY_HOST);
+                            playableNextUrl = buildGatewayTorrentUrl(target, candidate.infoHash, candidate.fileIdx, candidate.trackers);
+                            if (playableNextUrl) {
+                                fetch(playableNextUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
+                            }
+                        } else if (candidate.url || candidate.link) {
+                            playableNextUrl = await resolvePlayableUrl(candidate.url || candidate.link);
+                        }
+                        if (playableNextUrl) {
+                            return {
+                                playableNextUrl,
+                                chosenStream: candidate,
+                                chosenIndex: Math.max(0, foundStreams.indexOf(candidate)),
+                                resolvedStreams: foundStreams,
+                            };
+                        }
+                    } catch (_) {
+                        playableNextUrl = null;
+                    }
+                }
+                return null;
+            };
+
+            let resolvedMatch = null;
+
+            // Step 1/2 (Fast Path): Active Addon first (same addon + matching/closest quality)
             if (isAddonStream && foundStreams.length === 0 && (!currentTargetProvider || currentTargetAddonId) && !nextEpAbortCtrl?.signal?.aborted) {
                 try {
                     await ensureStreamId();
+                    if (isStaleEpisodeSwitch()) return;
                     let matchAddon = effectiveAddons.find(a =>
                         (currentTargetAddonId && a.id === currentTargetAddonId) ||
                         (currentTargetAddonName && a.name === currentTargetAddonName)
@@ -5873,32 +6016,28 @@ export default function PlayerScreen() {
                     }
 
                     if (matchAddon && !nextEpAbortCtrl?.signal?.aborted) {
-                        const aStreams = await Promise.race([
+                        const aStreams = await raceProviderStep(
                             fetchStreamsFromAddon(matchAddon, 'series', effectiveStreamId, targetS, targetE, nextEpAbortCtrl?.signal),
-                            nextEpResolveTimeout,
-                        ]);
+                            18000
+                        );
                         if (Array.isArray(aStreams) && aStreams.length > 0) {
                             foundStreams = aStreams;
+                            resolvedMatch = await resolveCandidateStreams(foundStreams);
                         }
                     }
                 } catch (_) {}
             }
 
-            // 3.1. Instant in-memory cache hit check (Vega Parity)
-            if (foundStreams.length === 0 && currentTargetProvider) {
+            // Step 1/2 (Fast Path): Active Extension Provider (in-memory cache, then direct lookup + fallback retry)
+            if (!resolvedMatch && currentTargetProvider && !isStaleEpisodeSwitch()) {
                 const cached = extensionManager.getCachedStreams(currentTargetProvider, currentTargetPostLink, targetS, targetE);
                 if (Array.isArray(cached) && cached.length > 0) {
                     foundStreams = cached;
+                    resolvedMatch = await resolveCandidateStreams(foundStreams);
                 }
             }
 
-            // 3.2. Try Provider if not in cache (reuses targetPostLink to bypass Phase 1 re-search)
-            const raceProviderStep = (promise, ms = 10000) => Promise.race([
-                promise,
-                new Promise((resolve) => setTimeout(() => resolve([]), ms)),
-                nextEpResolveTimeout,
-            ]);
-            if (foundStreams.length === 0 && currentTargetProvider && !nextEpAbortCtrl?.signal?.aborted) {
+            if (!resolvedMatch && currentTargetProvider && !nextEpAbortCtrl?.signal?.aborted) {
                 try {
                     const pStreams = await raceProviderStep(
                         extensionManager.getStreamForProvider(
@@ -5912,7 +6051,7 @@ export default function PlayerScreen() {
                                 episode: targetE,
                                 targetPostLink: currentTargetPostLink,
                                 targetPostTitle: currentTargetPostTitle,
-                                episodeLink: targetEpObj?.link || targetEpObj?.sourceLink,
+                                episodeLink: normalizedInput.episodeLink || targetEpObj?.link || targetEpObj?.sourceLink,
                                 // Pass current quality & server so ExtensionManager sorts matching targets first
                                 preferredQuality: preferredQualityLabel,
                                 preferredServer: preferredServerLabel,
@@ -5923,16 +6062,17 @@ export default function PlayerScreen() {
                             targetE,
                             nextEpAbortCtrl?.signal
                         ),
-                        10000
+                        20000
                     );
                     if (Array.isArray(pStreams) && pStreams.length > 0) {
                         foundStreams = pStreams;
+                        resolvedMatch = await resolveCandidateStreams(foundStreams);
                     }
                 } catch (_) {}
             }
 
-            // 3.2b Retry without postLink if initial provider lookup returned empty
-            if (foundStreams.length === 0 && currentTargetProvider && currentTargetPostLink && !nextEpAbortCtrl?.signal?.aborted) {
+            // Retry same provider without postLink if initial provider lookup returned empty or unplayable
+            if (!resolvedMatch && currentTargetProvider && currentTargetPostLink && !nextEpAbortCtrl?.signal?.aborted) {
                 try {
                     const pStreams = await raceProviderStep(
                         extensionManager.getStreamForProvider(
@@ -5945,7 +6085,7 @@ export default function PlayerScreen() {
                                 season: targetS,
                                 episode: targetE,
                                 targetPostTitle: currentTargetPostTitle,
-                                episodeLink: targetEpObj?.link || targetEpObj?.sourceLink,
+                                episodeLink: normalizedInput.episodeLink || targetEpObj?.link || targetEpObj?.sourceLink,
                                 preferredQuality: preferredQualityLabel,
                                 preferredServer: preferredServerLabel,
                                 fastPreferred: false,
@@ -5955,129 +6095,122 @@ export default function PlayerScreen() {
                             targetE,
                             nextEpAbortCtrl?.signal
                         ),
-                        9000
+                        18000
                     );
                     if (Array.isArray(pStreams) && pStreams.length > 0) {
                         foundStreams = pStreams;
+                        resolvedMatch = await resolveCandidateStreams(foundStreams);
                     }
                 } catch (_) {}
             }
 
-            // 3.3 Try all active addons (fallback if neither targeted addon nor provider matched)
-            if (foundStreams.length === 0 && effectiveAddons.length > 0 && !nextEpAbortCtrl?.signal?.aborted) {
+            // Step 3 (Cross-Provider Fallback): Only if active provider/addon yielded no playable stream
+            if (!resolvedMatch && effectiveAddons.length > 0 && !nextEpAbortCtrl?.signal?.aborted) {
                 try {
                     await ensureStreamId();
-                    if (!nextEpAbortCtrl?.signal?.aborted) {
-                        const allAddonStreams = await Promise.race([
-                            searchAllAddons(
-                                effectiveAddons,
-                                'series',
-                                effectiveStreamId,
-                                targetS,
-                                targetE,
-                                null,
-                                nextEpAbortCtrl?.signal
-                            ),
-                            nextEpResolveTimeout,
-                        ]);
-                        if (Array.isArray(allAddonStreams) && allAddonStreams.length > 0) {
-                            foundStreams = allAddonStreams;
+                    if (!nextEpAbortCtrl?.signal?.aborted && !isStaleEpisodeSwitch()) {
+                        const fallbackAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                        const onParentAbort = () => {
+                            try { fallbackAbortCtrl?.abort(); } catch (_) {}
+                        };
+                        if (nextEpAbortCtrl?.signal && fallbackAbortCtrl) {
+                            nextEpAbortCtrl.signal.addEventListener?.('abort', onParentAbort, { once: true });
+                        }
+                        try {
+                            const collectedFallback = [];
+                            const allAddonStreams = await raceProviderStep(
+                                searchAllAddons(
+                                    effectiveAddons,
+                                    'series',
+                                    effectiveStreamId,
+                                    targetS,
+                                    targetE,
+                                    (chunk) => {
+                                        if (Array.isArray(chunk) && chunk.length > 0) {
+                                            collectedFallback.push(...chunk);
+                                        }
+                                    },
+                                    fallbackAbortCtrl?.signal || nextEpAbortCtrl?.signal
+                                ),
+                                22000
+                            );
+                            const candidateFallback = (Array.isArray(allAddonStreams) && allAddonStreams.length > 0)
+                                ? allAddonStreams
+                                : collectedFallback;
+                            if (candidateFallback.length > 0) {
+                                foundStreams = candidateFallback;
+                                resolvedMatch = await resolveCandidateStreams(foundStreams);
+                            }
+                        } finally {
+                            try { fallbackAbortCtrl?.abort(); } catch (_) {}
+                            nextEpAbortCtrl?.signal?.removeEventListener?.('abort', onParentAbort);
                         }
                     }
                 } catch (_) {}
             }
 
-            // If streams found, extract playable URL and start playback (trying fallbacks if #1 fails to resolve)
-            if (foundStreams.length > 0) {
-                try {
-                    // Match the same server, quality, and audio tag (Vega Parity)
-                    const topStream = pickPreferredStream(foundStreams, preferredStream) || foundStreams[0];
-                    const candidateStreams = topStream
-                        ? [topStream, ...foundStreams.filter((s) => s && s !== topStream)]
-                        : foundStreams.filter(Boolean);
-                    let chosenStream = topStream;
-                    let chosenIndex = Math.max(0, foundStreams.indexOf(topStream));
-                    let playableNextUrl = null;
-                    let storedGatewayHost = null;
+            if (isStaleEpisodeSwitch()) return;
 
-                    for (const candidate of candidateStreams) {
-                        try {
-                            if (candidate.isTorrent && candidate.infoHash) {
-                                if (storedGatewayHost === null) {
-                                    storedGatewayHost = (await AsyncStorage.getItem(GATEWAY_HOST_KEY)) || EMBEDDED_GATEWAY_HOST;
-                                }
-                                const target = parseGatewayTarget(storedGatewayHost || EMBEDDED_GATEWAY_HOST);
-                                playableNextUrl = buildGatewayTorrentUrl(target, candidate.infoHash, candidate.fileIdx, candidate.trackers);
-                                if (playableNextUrl) {
-                                    fetch(playableNextUrl.replace('/api/stream?', '/api/prewarm?')).catch(() => {});
-                                }
-                            } else if (candidate.url || candidate.link) {
-                                playableNextUrl = await resolvePlayableUrl(candidate.url || candidate.link);
-                            }
-                            if (playableNextUrl) {
-                                chosenStream = candidate;
-                                chosenIndex = Math.max(0, foundStreams.indexOf(candidate));
-                                break;
-                            }
-                        } catch (_) {
-                            playableNextUrl = null;
-                        }
-                    }
+            if (resolvedMatch && resolvedMatch.playableNextUrl) {
+                const { playableNextUrl, chosenStream, chosenIndex, resolvedStreams } = resolvedMatch;
+                await persistPreviousEpisodeState();
+                if (isStaleEpisodeSwitch()) return;
 
-                    if (playableNextUrl) {
-                        await persistPreviousEpisodeState();
-                        if (safeUrl !== playableNextUrl) {
-                            destroyGatewaySession(safeUrl);
-                        }
-                        const epLabel = targetTitle || chosenStream.title || `S${targetS} E${targetE}`;
-
-                        // Remount native VLC cleanly
-                        if (readyToPlayTimerRef.current) {
-                            clearTimeout(readyToPlayTimerRef.current);
-                        }
-                        setIsReadyToPlay(false);
-                        readyToPlayTimerRef.current = setTimeout(() => setIsReadyToPlay(true), 60);
-
-                        applyNewEpisodeReset();
-                        setStreamsList(foundStreams);
-                        setActiveStreamUrl(playableNextUrl);
-                        setActiveHeaders(chosenStream.headers || null);
-                        setSelectedAudioIndex(0);
-                        setSelectedStreamIndex(chosenIndex);
-                        navigation.setParams({
-                            url: playableNextUrl,
-                            season: targetS,
-                            episode: targetE,
-                            title: epLabel,
-                            startTime: 0,
-                            activeEpisode: targetEpObj,
-                            languageUrls: chosenStream.languageUrls || null,
-                            languages: chosenStream.languages || null,
-                            headers: chosenStream.headers || null,
-                            selectedStream: chosenStream,
-                            quality: chosenStream.quality || chosenStream.name || null,
-                            server: chosenStream.server || chosenStream.name || null,
-                            targetProvider: currentTargetProvider || null,
-                            targetAddonId: chosenStream.addonId || null,
-                            targetAddonName: chosenStream.addonName || null,
-                            targetPostLink: currentTargetPostLink || null,
-                            targetPostTitle: currentTargetPostTitle || null,
-                            isLocalFile: false,
-                        });
-                        setCurrentSeason(targetS);
-                        setCurrentEpisode(targetE);
-                        isPlayingRef.current = true;
-                        setIsPlaying(true);
-                        setRetryKey((k) => k + 1);
-                        clearNextEpTimeout();
-                        isResolvingNextEpRef.current = false;
-                        setIsResolvingNextEp(false);
-                        return;
-                    }
-                } catch (err) {
-                    console.warn('[PlayerScreen] Failed to start next episode stream:', err);
+                // Smart torrent cleanup: destroy old torrent immediately ONLY when infoHash changed
+                // (or switching away from gateway); preserve same season-pack infoHash for fast fileIdx switch.
+                if (safeUrl !== playableNextUrl && !isSameGatewayTorrentSession(safeUrl, playableNextUrl)) {
+                    await destroyGatewaySessionAsync(safeUrl, 700);
+                    if (isStaleEpisodeSwitch()) return;
                 }
+                const epLabel = normalizedInput.title || chosenStream.title || `S${targetS} E${targetE}`;
+
+                // Remount native VLC cleanly
+                if (readyToPlayTimerRef.current) {
+                    clearTimeout(readyToPlayTimerRef.current);
+                }
+                setIsReadyToPlay(false);
+                readyToPlayTimerRef.current = setTimeout(() => setIsReadyToPlay(true), 60);
+
+                applyNewEpisodeReset();
+                setStreamsList(resolvedStreams);
+                setActiveStreamUrl(playableNextUrl);
+                setActiveHeaders(chosenStream.headers || null);
+                setSelectedAudioIndex(0);
+                setSelectedStreamIndex(chosenIndex);
+                navigation.setParams({
+                    url: playableNextUrl,
+                    season: targetS,
+                    episode: targetE,
+                    title: epLabel,
+                    startTime: 0,
+                    activeEpisode: targetEpObj,
+                    languageUrls: chosenStream.languageUrls || null,
+                    languages: chosenStream.languages || null,
+                    headers: chosenStream.headers || null,
+                    selectedStream: chosenStream,
+                    quality: chosenStream.quality || chosenStream.name || null,
+                    server: chosenStream.server || chosenStream.name || null,
+                    targetProvider: currentTargetProvider || null,
+                    targetAddonId: chosenStream.addonId && !String(chosenStream.addonId).startsWith('provider.') ? chosenStream.addonId : null,
+                    targetAddonName: chosenStream.addonName || null,
+                    targetPostLink: currentTargetPostLink || null,
+                    targetPostTitle: currentTargetPostTitle || null,
+                    isLocalFile: false,
+                });
+                setCurrentSeason(targetS);
+                setCurrentEpisode(targetE);
+                isPlayingRef.current = true;
+                setIsPlaying(true);
+                setRetryKey((k) => k + 1);
+                clearNextEpTimeout();
+                if (episodeSwitchGenRef.current === requestGen) {
+                    isResolvingNextEpRef.current = false;
+                    setIsResolvingNextEp(false);
+                }
+                return;
             }
+
+            if (isStaleEpisodeSwitch()) return;
 
             // 4. Fallback: dismiss loading overlay gracefully and restore previous episode state
             clearNextEpTimeout();
@@ -6102,6 +6235,7 @@ export default function PlayerScreen() {
             isResolvingNextEpRef.current = false;
             setIsResolvingNextEp(false);
             setIsBuffering(false);
+            setShowInitialLoad(false);
             setInitialLoadComplete(true);
 
             Alert.alert(
@@ -6143,8 +6277,14 @@ export default function PlayerScreen() {
             );
         } finally {
             clearNextEpTimeout();
-            isResolvingNextEpRef.current = false;
-            setIsResolvingNextEp(false);
+            if (episodeSwitchGenRef.current === requestGen) {
+                isResolvingNextEpRef.current = false;
+                setIsResolvingNextEp(false);
+                resolvingEpisodeKeyRef.current = '';
+                if (episodeSwitchAbortRef.current === nextEpAbortCtrl) {
+                    episodeSwitchAbortRef.current = null;
+                }
+            }
         }
     }, [
         isClosingRef,
@@ -6186,17 +6326,19 @@ export default function PlayerScreen() {
         const epNum = ep.episodeNumber ?? ep.episode ?? 1;
         const epTitle = ep.title || ep.name || `Episode ${epNum}`;
         // isAutoNext=false → no "Loading next episode…" banner; full-screen overlay handles feedback
-        playTargetEpisode(epSeason, epNum, epTitle, false);
+        playTargetEpisode(epSeason, epNum, epTitle, false, ep);
     }, [playTargetEpisode]);
 
     const handlePlayNextEpisode = useCallback(() => {
-        if (!nextEpisodeObj || isResolvingNextEpRef.current) return;
-        if (nextEpKey) setDismissedNextEpKey(nextEpKey);
+        if (!nextEpisodeObj) return;
         const nextS = nextEpisodeObj.season ?? currentSeason ?? 1;
         const nextE = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
+        const nextKey = `${Number(nextS)}:${Number(nextE)}`;
+        if (isResolvingNextEpRef.current && resolvingEpisodeKeyRef.current === nextKey) return;
+        if (nextEpKey) setDismissedNextEpKey(nextEpKey);
         const nextTitle = nextEpisodeObj.title || `Episode ${nextE}`;
         // isAutoNext=true → show "Loading next episode…" banner (video keeps running)
-        playTargetEpisode(nextS, nextE, nextTitle, true);
+        playTargetEpisode(nextS, nextE, nextTitle, true, nextEpisodeObj);
     }, [nextEpisodeObj, nextEpKey, currentSeason, currentEpisode, playTargetEpisode]);
 
     // ── Next Episode Background Prefetch Engine (Vega Parity: useNextEpisodePrefetch) ──
@@ -6263,7 +6405,7 @@ export default function PlayerScreen() {
                 fetchStreamsFromAddon(
                     matchAddon,
                     'series',
-                    targetImdbId || id,
+                    extractBaseMediaId(targetImdbId || id),
                     targetS,
                     targetE
                 ).catch(() => {});
@@ -6480,7 +6622,10 @@ export default function PlayerScreen() {
     // Compose libVLC options for the active stream, injecting its Referer/User-Agent.
     const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
     const isLocalUri = Boolean(audioUrl && (audioUrl.startsWith('file://') || audioUrl.startsWith('content://')));
-    const vlcInitOptions = buildVlcInitOptions(activeHeaders, isNetworkStream);
+    const isLocalGateway = isLocalGatewayStreamUrl(effectiveVlcUrl);
+    const vlcInitOptions = isLocalGateway
+        ? buildVlcInitOptions(activeHeaders, isNetworkStream, { isLocalhost: true })
+        : buildVlcInitOptions(activeHeaders, isNetworkStream);
     const vlcSourceKey = `${effectiveVlcUrl || ''}|${isNetworkStream || isLocalUri ? 1 : 0}|${vlcInitOptions.join('\u0001')}`;
     if (!vlcSourceCacheRef.current || vlcSourceCacheRef.current.key !== vlcSourceKey) {
         vlcSourceCacheRef.current = {

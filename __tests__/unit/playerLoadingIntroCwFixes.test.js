@@ -73,12 +73,12 @@ describe('Player Loading, Intro Skip, and Continue Watching Fixes (v1.2.52)', ()
             expect(continueWatchingSrc).toContain('delete sanitizedMeta.episodes');
         });
 
-        test('PlayerScreen cleans compound series IDs when fetching Cinemeta metadata', () => {
-            expect(playerScreenSrc).toContain("const seriesId = String(rawSeriesId).split(':')[0]");
+        test('PlayerScreen cleans compound series IDs safely via extractBaseMediaId when fetching Cinemeta metadata', () => {
+            expect(playerScreenSrc).toContain('const seriesId = extractBaseMediaId(rawSeriesId)');
         });
 
-        test('PlayerScreen normalizes baseMediaId for routeId to avoid duplicate colons', () => {
-            expect(playerScreenSrc).toContain("const baseMediaId = id ? String(id).split(':')[0] : (contentSlug || 'series')");
+        test('PlayerScreen normalizes baseMediaId safely via extractBaseMediaId for routeId without corrupting tmdb: IDs', () => {
+            expect(playerScreenSrc).toContain("const baseMediaId = id ? extractBaseMediaId(id) : (contentSlug || 'series')");
             expect(playerScreenSrc).toContain('`${baseMediaId}:${currentSeason}:${currentEpisode}`');
         });
 

@@ -47,7 +47,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
     return (
         <View style={styles.cardWrapper}>
             <AnimatedCard
-                style={[styles.card, { backgroundColor: theme.colors.cardBackground, shadowColor: theme.colors.cardShadow, borderColor: theme.colors.border }]}
+                style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }]}
                 onPress={() => {
                     const parts = String(item.id || '').split(':');
                     const isSeries = item.mediaType === 'series' || (item.season !== undefined && item.episode !== undefined) || parts.length > 1;
@@ -124,7 +124,7 @@ const SeeAllCard = memo(({ item, navigation, theme, onShowMenu }) => {
                         </View>
                     )}
                     <LinearGradient
-                        colors={['transparent', 'rgba(0,0,0,0.85)']}
+                        colors={theme.colors.posterScrimGradient}
                         style={styles.gradientOverlay}
                     />
                     {progress > 0 && (
@@ -236,23 +236,24 @@ const SeeAllScreen = ({ navigation }) => {
                 onRequestClose={() => setSelectedItem(null)}
             >
                 <TouchableOpacity
-                    style={styles.modalOverlay}
+                    style={[styles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}
                     activeOpacity={1}
                     onPress={() => setSelectedItem(null)}
                 >
                     <View style={[
                         styles.modalContent,
                         {
-                            backgroundColor: theme.colors.surfaceGlass || theme.colors.surface,
+                            backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surface,
                             borderTopLeftRadius: 24,
                             borderTopRightRadius: 24,
                             borderLeftWidth: 1,
                             borderRightWidth: 1,
                             borderTopWidth: 1,
-                            borderColor: theme.colors.border,
-                        }
+                            borderColor: theme.colors.glassBorder,
+                        },
+                        theme.shadows?.elevated,
                     ]}>
-                        <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
+                        <View style={[styles.modalHandle, { backgroundColor: theme.colors.borderStrong }]} />
 
                         <Text style={[styles.modalTitle, { color: theme.colors.text }]} numberOfLines={1}>
                             {selectedItem.title}

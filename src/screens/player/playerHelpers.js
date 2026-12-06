@@ -18,6 +18,8 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
 const BUFFERING_DEBOUNCE_MS = 1100;
+const SEEK_COALESCE_DEBOUNCE_MS = 260;
+const SEEK_BUFFER_GRACE_MS = 450;
 const SEEK_SETTLE_TIMEOUT_MS = 5000;
 const POST_SEEK_STALL_COOLDOWN_MS = 11000;
 const PROGRESS_LIVENESS_WINDOW_MS = 1400;
@@ -57,8 +59,9 @@ const DEFAULT_VLC_USER_AGENT =
 // TV: skip the NDK mediacodec path - it is often blocklisted on Android TV
 // devices and causes VLC to stall silently in decoder init, never firing
 // onProgress. Use the JNI path + avcodec SW fallback which is universally
-// available on TV SoCs. Caching is set to 3000ms for responsive streaming without
-// exhausting TV RAM. Default clock-jitter (5000ms) is preserved.
+// available on TV SoCs. Caching is set to 3000ms for remote streams without
+// exhausting TV RAM. Aggressive frame-skipping flags (--drop-late-frames,
+// --skip-frames) are omitted so seeks never drop keyframes while audio plays ahead.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
     '--network-caching=3000',
@@ -67,13 +70,11 @@ const TV_VLC_OPTIONS = [
     '--prefetch-buffer-size=16384',
     '--prefetch-read-size=1048576',
     '--input-fast-seek',
-    '--drop-late-frames',
-    '--skip-frames',
 ];
 
 // Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// 3000ms network caching keeps initial start responsive while prefetch read-ahead and
-// --http-reconnect prevent buffer underruns and keep audio/video synced.
+// Remote streams use 3000ms network caching; localhost gateway streams lower caching
+// in buildVlcInitOptions to keep HTTP Range seeks snappy and A/V synced without skipping keyframes.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_jni,mediacodec_ndk,all',
     '--network-caching=3000',
@@ -82,14 +83,12 @@ const MOBILE_VLC_OPTIONS = [
     '--prefetch-buffer-size=32768',
     '--prefetch-read-size=2097152',
     '--input-fast-seek',
-    '--drop-late-frames',
-    '--skip-frames',
 ];
 
 // react-native-vlc-media-player has no `headers` passthrough, so per-stream HTTP
 // headers must be injected as libVLC init options. Scraper providers commonly
 // gate their CDNs on Referer/User-Agent and return 403 without them.
-const buildVlcInitOptions = (headers, isNetwork = true) => {
+const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
     const h = headers && typeof headers === 'object' ? headers : {};
     const pick = (...names) => {
         for (const name of names) {
@@ -99,11 +98,29 @@ const buildVlcInitOptions = (headers, isNetwork = true) => {
         return '';
     };
 
+    const isLocalhost = Boolean(
+        extra && typeof extra === 'object' ? extra.isLocalhost : extra
+    );
     const referer = pick('referer', 'referrer');
     const userAgent = pick('user-agent', 'useragent') || DEFAULT_VLC_USER_AGENT;
     const cookie = pick('cookie');
 
-    const options = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
+    const base = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
+    const options = isLocalhost
+        ? base.map((opt) => {
+            if (opt.startsWith('--network-caching=')) {
+                return Platform.isTV ? '--network-caching=1500' : '--network-caching=1200';
+            }
+            if (opt.startsWith('--live-caching=')) {
+                return Platform.isTV ? '--live-caching=1500' : '--live-caching=1200';
+            }
+            if (opt.startsWith('--file-caching=')) {
+                return Platform.isTV ? '--file-caching=1000' : '--file-caching=900';
+            }
+            return opt;
+        })
+        : base;
+
     if (isNetwork) {
         options.push('--http-reconnect');
         if (referer) {
@@ -185,6 +202,20 @@ const parseDurationSeconds = (val, options = false) => {
 
 // --- Helpers -------------------------------------------------------------------
 const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+
+const extractBaseMediaId = (id) => {
+    if (id === undefined || id === null) return id;
+    const str = String(id).trim();
+    if (!str) return str;
+    const imdbEpisodeMatch = str.match(/^(tt\d+):\d+:\d+$/i);
+    if (imdbEpisodeMatch) return imdbEpisodeMatch[1];
+    const prefixedEpisodeMatch = str.match(/^([a-z][a-z0-9_-]*:[^:]+):\d+:\d+$/i);
+    if (prefixedEpisodeMatch) return prefixedEpisodeMatch[1];
+    if (/^(tt\d+):/i.test(str)) {
+        return str.split(':')[0];
+    }
+    return str;
+};
 
 const cleanTitle = (rawTitle) => {
     if (!rawTitle) return '';
@@ -418,10 +449,34 @@ const resumeGatewaySession = async (rawUrl) => {
     }
 };
 
-const destroyGatewaySession = (rawUrl) => {
+const destroyGatewaySessionAsync = async (rawUrl, timeoutMs = 800) => {
     const session = getGatewaySessionFromUrl(rawUrl);
-    if (!session) return;
-    fetch(session.origin + '/api/destroy?infoHash=' + encodeURIComponent(session.infoHash)).catch(() => { });
+    if (!session) return false;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => {
+        try { controller.abort(); } catch (_) { }
+    }, timeoutMs) : null;
+    try {
+        const res = await fetch(
+            session.origin + '/api/destroy?infoHash=' + encodeURIComponent(session.infoHash),
+            controller ? { signal: controller.signal } : undefined
+        );
+        return Boolean(res && res.ok);
+    } catch (_) {
+        return false;
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+};
+
+const destroyGatewaySession = (rawUrl) => {
+    destroyGatewaySessionAsync(rawUrl).catch(() => { });
+};
+
+const isSameGatewayTorrentSession = (urlA, urlB) => {
+    const a = getGatewaySessionFromUrl(urlA);
+    const b = getGatewaySessionFromUrl(urlB);
+    return Boolean(a && b && a.infoHash && a.infoHash === b.infoHash);
 };
 
 const isLocalGatewayStreamUrl = (rawUrl) => Boolean(getGatewaySessionFromUrl(rawUrl));
@@ -797,6 +852,8 @@ export {
     TV_PROGRESS_THROTTLE_MS,
     MOBILE_PROGRESS_THROTTLE_MS,
     BUFFERING_DEBOUNCE_MS,
+    SEEK_COALESCE_DEBOUNCE_MS,
+    SEEK_BUFFER_GRACE_MS,
     SEEK_SETTLE_TIMEOUT_MS,
     POST_SEEK_STALL_COOLDOWN_MS,
     PROGRESS_LIVENESS_WINDOW_MS,
@@ -815,6 +872,7 @@ export {
     buildVlcInitOptions,
     parseDurationSeconds,
     clamp,
+    extractBaseMediaId,
     cleanTitle,
     extractQualityFromText,
     formatTime,
@@ -827,7 +885,9 @@ export {
     getGatewaySessionFromUrl,
     pauseGatewaySession,
     resumeGatewaySession,
+    destroyGatewaySessionAsync,
     destroyGatewaySession,
+    isSameGatewayTorrentSession,
     isLocalGatewayStreamUrl,
     GATEWAY_HOST_KEY,
     EMBEDDED_GATEWAY_HOST,

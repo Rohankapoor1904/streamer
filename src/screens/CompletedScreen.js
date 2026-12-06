@@ -152,9 +152,9 @@ export default function CompletedScreen() {
   };
 
   const renderItem = ({ item }) => (
-    <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: item.isClip ? 'rgba(229,9,20,0.3)' : theme.colors.border }]}>
+    <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: item.isClip ? theme.colors.errorBorder : theme.colors.cardBorder }]}>
       <View style={styles.cardHeader}>
-        <View style={[styles.iconWrap, { backgroundColor: item.isClip ? 'rgba(229,9,20,0.15)' : theme.colors.successLight }]}>
+        <View style={[styles.iconWrap, { backgroundColor: item.isClip ? theme.colors.errorLight : theme.colors.successLight, borderColor: item.isClip ? theme.colors.errorBorder : theme.colors.successBorder, borderWidth: 1 }]}>
           <Ionicons
             name={item.isClip ? 'cut' : isVideo(item.filename) ? 'videocam' : 'document'}
             size={16}
@@ -183,7 +183,7 @@ export default function CompletedScreen() {
             </Text>
           </View>
         </View>
-        <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight }]}>
+        <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1 }]}>
           <Ionicons name="checkmark" size={10} color={theme.colors.success} />
           <Text style={[styles.doneChipText, { color: theme.colors.success }]}>Done</Text>
         </View>
@@ -194,22 +194,22 @@ export default function CompletedScreen() {
           style={[styles.actionBtn, styles.playBtn, { backgroundColor: theme.colors.primary }]}
           onPress={() => handlePlay(item)}
         >
-          <Ionicons name="play" size={14} color="#fff" />
-          <Text style={styles.playBtnText}>Play</Text>
+          <Ionicons name="play" size={14} color={theme.colors.onPrimary || '#fff'} />
+          <Text style={[styles.playBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Play</Text>
         </TouchableOpacity>
 
         {item.isClip && (
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: 'rgba(16,185,129,0.15)' }]}
+            style={[styles.actionBtn, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1 }]}
             onPress={() => handleSaveToGallery(item)}
           >
-            <Ionicons name="images-outline" size={14} color="#10B981" />
-            <Text style={[styles.actionBtnText, { color: '#10B981' }]}>Gallery</Text>
+            <Ionicons name="images-outline" size={14} color={theme.colors.success} />
+            <Text style={[styles.actionBtnText, { color: theme.colors.success }]}>Gallery</Text>
           </TouchableOpacity>
         )}
 
         <TouchableOpacity
-          style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
+          style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
           onPress={() => handleShare(item)}
         >
           <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
@@ -254,26 +254,47 @@ export default function CompletedScreen() {
       {clipsCount > 0 && (
         <View style={styles.filterRow}>
           <TouchableOpacity
-            style={[styles.filterChip, filterType === 'all' && { backgroundColor: theme.colors.primary }]}
+            style={[
+              styles.filterChip,
+              {
+                backgroundColor: filterType === 'all' ? theme.colors.badgeBg : theme.colors.surfaceTinted,
+                borderColor: filterType === 'all' ? theme.colors.cardBorderActive : theme.colors.pillBorder,
+                borderWidth: 1,
+              },
+            ]}
             onPress={() => setFilterType('all')}
           >
-            <Text style={[styles.filterChipText, filterType === 'all' ? { color: '#fff' } : { color: theme.colors.textSecondary }]}>
+            <Text style={[styles.filterChipText, { color: filterType === 'all' ? theme.colors.primary : theme.colors.textSecondary }]}>
               All ({completedDownloads.length})
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.filterChip, filterType === 'clips' && { backgroundColor: '#E50914' }]}
+            style={[
+              styles.filterChip,
+              {
+                backgroundColor: filterType === 'clips' ? theme.colors.errorLight : theme.colors.surfaceTinted,
+                borderColor: filterType === 'clips' ? theme.colors.errorBorder : theme.colors.pillBorder,
+                borderWidth: 1,
+              },
+            ]}
             onPress={() => setFilterType('clips')}
           >
-            <Text style={[styles.filterChipText, filterType === 'clips' ? { color: '#fff' } : { color: theme.colors.textSecondary }]}>
+            <Text style={[styles.filterChipText, { color: filterType === 'clips' ? '#E50914' : theme.colors.textSecondary }]}>
               ✂️ Clips ({clipsCount})
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.filterChip, filterType === 'full' && { backgroundColor: theme.colors.primary }]}
+            style={[
+              styles.filterChip,
+              {
+                backgroundColor: filterType === 'full' ? theme.colors.badgeBg : theme.colors.surfaceTinted,
+                borderColor: filterType === 'full' ? theme.colors.cardBorderActive : theme.colors.pillBorder,
+                borderWidth: 1,
+              },
+            ]}
             onPress={() => setFilterType('full')}
           >
-            <Text style={[styles.filterChipText, filterType === 'full' ? { color: '#fff' } : { color: theme.colors.textSecondary }]}>
+            <Text style={[styles.filterChipText, { color: filterType === 'full' ? theme.colors.primary : theme.colors.textSecondary }]}>
               Full Downloads ({completedDownloads.length - clipsCount})
             </Text>
           </TouchableOpacity>
@@ -342,7 +363,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 999,
     borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,255,255,0.06)',
   },
   filterChipText: {
     fontSize: 12,

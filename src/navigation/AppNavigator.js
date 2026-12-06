@@ -78,7 +78,7 @@ const ActiveDownloadsSync = React.memo(function ActiveDownloadsSync({ onChange }
     return null;
 });
 
-const AnimatedTabIcon = React.memo(({ routeName, focused, color }) => {
+const AnimatedTabIcon = React.memo(({ routeName, focused, color, activeBg, activeBorder }) => {
     const scaleAnim = React.useRef(new Animated.Value(focused ? 1.05 : 1)).current;
     const rotateAnim = React.useRef(new Animated.Value(0)).current;
 
@@ -127,6 +127,11 @@ const AnimatedTabIcon = React.memo(({ routeName, focused, color }) => {
             <Animated.View
                 style={[
                     navStyles.iconPill,
+                    focused && {
+                        backgroundColor: activeBg || 'rgba(139, 92, 246, 0.16)',
+                        borderColor: activeBorder || 'rgba(139, 92, 246, 0.35)',
+                        borderWidth: 1,
+                    },
                     {
                         transform: [
                             { scale: scaleAnim },
@@ -256,6 +261,7 @@ const MainTabs = React.memo(function MainTabs() {
         borderTopWidth: 0,
         elevation: 0,
         shadowOpacity: 0,
+        shadowRadius: 0,
         height: 58 + (insets.bottom || 0),
         paddingBottom: Math.max(insets.bottom || 0, 6),
         paddingTop: 6,
@@ -273,24 +279,30 @@ const MainTabs = React.memo(function MainTabs() {
                     animation: 'none',
                     freezeOnBlur: true,
                     tabBarIcon: ({ focused, color }) => (
-                        <AnimatedTabIcon routeName={route.name} focused={focused} color={color} />
+                        <AnimatedTabIcon
+                            routeName={route.name}
+                            focused={focused}
+                            color={color}
+                            activeBg={theme.colors.badgeBg || theme.colors.primaryLight}
+                            activeBorder={theme.colors.badgeBorder || theme.colors.cardBorderActive}
+                        />
                     ),
                     tabBarActiveTintColor: theme.colors.primary,
-                    tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.45)',
+                    tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(15, 23, 42, 0.48)',
                     tabBarBackground: () => (
                         <LinearGradient
                             colors={isDark
                                 ? [
                                     'transparent',
-                                    theme.mode === 'pureBlack' ? 'rgba(0, 0, 0, 0.78)' : 'rgba(7, 9, 14, 0.78)',
-                                    theme.mode === 'pureBlack' ? '#000000' : '#07090E',
+                                    theme.mode === 'pureBlack' ? 'rgba(0, 0, 0, 0.80)' : 'rgba(7, 9, 14, 0.82)',
+                                    theme.colors.background,
                                 ]
                                 : [
-                                    'rgba(255, 255, 255, 0.0)',
-                                    'rgba(255, 255, 255, 0.84)',
-                                    'rgba(255, 255, 255, 0.98)',
+                                    'rgba(245, 247, 251, 0.0)',
+                                    'rgba(245, 247, 251, 0.86)',
+                                    theme.colors.background,
                                 ]}
-                            locations={[0, 0.55, 1]}
+                            locations={[0, 0.52, 1]}
                             style={StyleSheet.absoluteFill}
                             pointerEvents="none"
                         />
@@ -335,7 +347,7 @@ const MainTabs = React.memo(function MainTabs() {
                         tabBarBadge: activeCount > 0 ? activeCount : undefined,
                         tabBarBadgeStyle: {
                             backgroundColor: theme.colors.primary,
-                            color: '#FFFFFF',
+                            color: theme.colors.onPrimary || '#FFFFFF',
                             fontSize: 11,
                             fontWeight: '700',
                             minWidth: 18,

@@ -257,6 +257,36 @@ export const qualityBucket = (value) => {
     return '';
 };
 
+const BUCKET_HEIGHTS = {
+    '2160': 2160,
+    '1080': 1080,
+    '720': 720,
+    '480': 480,
+    '360': 360,
+};
+
+const normalizeProviderIdentity = (val) =>
+    String(val || '')
+        .toLowerCase()
+        .replace(/^provider\./, '')
+        .trim();
+
+const streamMatchesProvider = (stream, preference) => {
+    if (!stream || !preference) return false;
+    const prefProvider = normalizeProviderIdentity(
+        preference.targetProvider || preference.providerValue || preference.addonId || preference.addonName
+    );
+    if (!prefProvider) return false;
+    const sAddonId = normalizeProviderIdentity(stream.addonId);
+    const sProvVal = normalizeProviderIdentity(stream.providerValue);
+    const sAddonName = normalizeProviderIdentity(stream.addonName || stream.providerName);
+    return (
+        (sAddonId && sAddonId === prefProvider) ||
+        (sProvVal && sProvVal === prefProvider) ||
+        (sAddonName && sAddonName === prefProvider)
+    );
+};
+
 /**
  * Picks the stream that best matches the user's remembered choice:
  * same server/provider (+quality) first, then same quality from any server,
@@ -268,12 +298,63 @@ export const pickPreferredStream = (streams, preference) => {
     if (!preference) return streams[0];
     const sameServer = findSameServer(streams, preference);
     const wantedBucket = qualityBucket(preference.quality);
-    if (sameServer && (!wantedBucket || qualityBucket(sameServer.quality || sameServer.title) === wantedBucket)) {
+    if (sameServer && (!wantedBucket || qualityBucket(sameServer.quality || sameServer.title || sameServer.name) === wantedBucket)) {
+        return sameServer;
+    }
+    if (wantedBucket) {
+        const sameProviderExactQuality = streams.find(
+            (st) => st && streamMatchesProvider(st, preference) && qualityBucket(st.quality || st.title || st.name) === wantedBucket
+        );
+        if (sameProviderExactQuality) return sameProviderExactQuality;
+    }
+    if (sameServer) {
         return sameServer;
     }
     if (wantedBucket) {
         const sameQuality = streams.find((st) => st && qualityBucket(st.quality || st.title || st.name) === wantedBucket);
         if (sameQuality) return sameQuality;
     }
-    return sameServer || streams[0];
+    return streams[0];
+};
+
+/**
+ * Ranks episode switch candidates in strict priority:
+ * 1) Same provider/addon + matching quality (matching server first)
+ * 2) Same provider/addon + closest available quality
+ * 3) Fallback streams matching quality, then closest available quality
+ */
+export const rankEpisodeCandidates = (streams, preference, topStream = null) => {
+    const valid = (Array.isArray(streams) ? streams : []).filter(Boolean);
+    if (valid.length <= 1) return valid;
+
+    const wantedBucket = qualityBucket(preference?.quality);
+    const wantedHeight = BUCKET_HEIGHTS[wantedBucket] || 0;
+    const wantedServer = normalizeServerToken(preference);
+
+    const scoreCandidate = (stream) => {
+        const isSameProv = streamMatchesProvider(stream, preference);
+        const sBucket = qualityBucket(stream.quality || stream.title || stream.name);
+        const sHeight = BUCKET_HEIGHTS[sBucket] || 0;
+        const exactQuality = Boolean(wantedBucket && sBucket === wantedBucket);
+        const sServer = normalizeServerToken(stream);
+        const exactServer = Boolean(wantedServer && sServer && sServer === wantedServer);
+
+        let tierScore = 0;
+        if (isSameProv) tierScore += 10000;
+        if (exactQuality) tierScore += 2000;
+        if (exactServer) tierScore += 500;
+        if (stream === topStream && (!wantedBucket || exactQuality || isSameProv)) tierScore += 250;
+
+        if (wantedHeight > 0 && sHeight > 0) {
+            tierScore -= Math.abs(sHeight - wantedHeight);
+        } else if (sHeight > 0) {
+            tierScore += Math.round(sHeight / 10);
+        }
+        return tierScore;
+    };
+
+    return valid
+        .map((stream, index) => ({ stream, index, score: scoreCandidate(stream) }))
+        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+        .map((item) => item.stream);
 };

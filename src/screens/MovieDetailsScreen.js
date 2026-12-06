@@ -61,6 +61,16 @@ const formatEpisodeDate = (dateVal) => {
   }
 };
 
+export const shouldShowPlotToggle = (descriptionText, measuredLines, isExpanded) => {
+  const text = typeof descriptionText === 'string' ? descriptionText.trim() : '';
+  if (!text) return false;
+  if (isExpanded) return true;
+  if (typeof measuredLines === 'number' && measuredLines > 0) {
+    return measuredLines > 3;
+  }
+  return text.length > 110 || text.split(/\r?\n/).length > 3;
+};
+
 const EpisodeImage = React.memo(({ uri, fallbackUri, style, theme }) => {
   const [imgError, setImgError] = useState(false);
   const secureUri = uri && /^http:\/\//i.test(uri) ? uri.replace(/^http:\/\//i, 'https://') : uri;
@@ -131,6 +141,21 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const [visibleEpisodeCount, setVisibleEpisodeCount] = useState(EPISODE_PAGE_SIZE);
   const [watchedEpisodes, setWatchedEpisodes] = useState({});
   const [isPlotExpanded, setIsPlotExpanded] = useState(false);
+  const [plotMeasuredLines, setPlotMeasuredLines] = useState(null);
+  const descriptionText = useMemo(
+    () => (typeof meta?.description === 'string' ? meta.description.trim() : ''),
+    [meta?.description]
+  );
+
+  useEffect(() => {
+    setIsPlotExpanded(false);
+    setPlotMeasuredLines(null);
+  }, [descriptionText]);
+
+  const showPlotToggle = useMemo(
+    () => shouldShowPlotToggle(descriptionText, plotMeasuredLines, isPlotExpanded),
+    [descriptionText, plotMeasuredLines, isPlotExpanded]
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -856,7 +881,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 ) : null}
 
                 {meta.imdbRating ? (
-                  <View style={[styles.metaBadge, styles.imdbBadge]}>
+                  <View style={[styles.metaBadge, { backgroundColor: theme.colors.goldBg || 'rgba(251, 191, 36, 0.14)', borderColor: theme.colors.goldBorder || 'rgba(251, 191, 36, 0.38)' }]}>
                     <Ionicons name="star" size={11} color={theme.colors.gold} style={{ marginRight: 3 }} />
                     <Text style={[styles.metaBadgeText, { color: theme.colors.gold, fontWeight: '700' }]}>{meta.imdbRating}</Text>
                     <Text style={styles.imdbLabel}>IMDb</Text>
@@ -880,8 +905,8 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   const badgeText = detectedQuality || meta.rated || null;
                   if (!badgeText) return null;
                   return (
-                    <View style={[styles.metaBadge, { backgroundColor: 'rgba(255,255,255,0.06)', borderColor: 'rgba(255,255,255,0.1)' }]}>
-                      <Text style={[styles.metaBadgeText, { color: '#CBD5E1', fontSize: 10, letterSpacing: 0.5 }]}>{badgeText}</Text>
+                    <View style={[styles.metaBadge, { backgroundColor: theme.colors.badgeBg || theme.colors.pillBackground, borderColor: theme.colors.badgeBorder || theme.colors.pillBorder }]}>
+                      <Text style={[styles.metaBadgeText, { color: theme.colors.primary, fontSize: 10, letterSpacing: 0.5, fontWeight: '700' }]}>{badgeText}</Text>
                     </View>
                   );
                 })()}
@@ -892,7 +917,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 {/* Watch Trailer Button (Primary Pill) */}
                 {trailerId ? (
                   <TouchableOpacity
-                    style={styles.trailerActionBtn}
+                    style={[styles.trailerActionBtn, theme.shadows?.accentGlow]}
                     activeOpacity={0.85}
                     onPress={() => setPlayTrailerOnBanner(true)}
                   >
@@ -909,9 +934,9 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                     </LinearGradient>
                   </TouchableOpacity>
                 ) : releaseStatus?.isUnreleased ? (
-                  <View style={[styles.trailerActionBtn, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.4)', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
-                    <Ionicons name="time-outline" size={16} color="#F59E0B" />
-                    <Text style={{ color: '#F59E0B', fontWeight: '700', fontSize: 12.5 }}>Coming Soon</Text>
+                  <View style={[styles.trailerActionBtn, { backgroundColor: theme.colors.goldBg || 'rgba(245, 158, 11, 0.16)', borderColor: theme.colors.goldBorder || 'rgba(245, 158, 11, 0.4)', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
+                    <Ionicons name="time-outline" size={16} color={theme.colors.gold || '#F59E0B'} />
+                    <Text style={{ color: theme.colors.gold || '#F59E0B', fontWeight: '700', fontSize: 12.5 }}>Coming Soon</Text>
                   </View>
                 ) : null}
 
@@ -920,9 +945,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                   <TouchableOpacity
                     style={[
                       styles.actionIcon,
+                      theme.shadows?.sm,
                       {
-                        borderColor: isMovieWatched ? theme.colors.gold : theme.colors.glassBorder,
-                        backgroundColor: isMovieWatched ? 'rgba(251, 191, 36, 0.18)' : theme.colors.glassBackground,
+                        borderColor: isMovieWatched ? (theme.colors.goldBorder || theme.colors.gold) : theme.colors.glassBorder,
+                        backgroundColor: isMovieWatched ? (theme.colors.goldBg || 'rgba(251, 191, 36, 0.18)') : theme.colors.glassBackground,
                       }
                     ]}
                     activeOpacity={0.8}
@@ -940,6 +966,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 <TouchableOpacity
                   style={[
                     styles.actionIcon,
+                    theme.shadows?.sm,
                     {
                       borderColor: isLiked ? '#ff4757' : theme.colors.glassBorder,
                       backgroundColor: isLiked ? 'rgba(255, 71, 87, 0.18)' : theme.colors.glassBackground,
@@ -957,7 +984,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
                 {/* Share Details Icon */}
                 <TouchableOpacity
-                  style={[styles.actionIcon, { borderColor: theme.colors.glassBorder, backgroundColor: theme.colors.glassBackground }]}
+                  style={[styles.actionIcon, theme.shadows?.sm, { borderColor: theme.colors.glassBorder, backgroundColor: theme.colors.glassBackground }]}
                   activeOpacity={0.8}
                   onPress={async () => {
                     try {
@@ -979,25 +1006,56 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 </TouchableOpacity>
               </View>
 
-              {/* Plot / Synopsis with Expandable Read More */}
-              <View style={styles.plotContainer}>
+              {/* Plot / Synopsis with Expandable Show More */}
+              <View
+                collapsable={false}
+                style={[
+                  styles.plotContainer,
+                  {
+                    backgroundColor: theme.colors.surfaceTinted || theme.colors.cardBackground,
+                    borderColor: theme.colors.cardBorder || theme.colors.glassBorder,
+                  },
+                ]}
+              >
+                {Boolean(descriptionText) && (
+                  <Text
+                    pointerEvents="none"
+                    accessible={false}
+                    importantForAccessibility="no-hide-descendants"
+                    style={[styles.plot, styles.plotMeasure]}
+                    onTextLayout={(e) => {
+                      const count = e?.nativeEvent?.lines?.length;
+                      if (typeof count === 'number' && count > 0) {
+                        setPlotMeasuredLines((prev) => (prev === count ? prev : count));
+                      }
+                    }}
+                  >
+                    {descriptionText}
+                  </Text>
+                )}
                 <Text
+                  key={isPlotExpanded ? 'plot-expanded' : 'plot-collapsed'}
                   style={[styles.plot, { color: theme.colors.textSecondary }]}
                   numberOfLines={isPlotExpanded ? undefined : 3}
                 >
-                  {meta.description || 'No description available for this title.'}
+                  {descriptionText || 'No description available for this title.'}
                 </Text>
-                {meta.description && meta.description.length > 180 && (
+                {showPlotToggle && (
                   <TouchableOpacity
-                    onPress={() => {
-                      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                      setIsPlotExpanded(!isPlotExpanded);
-                    }}
+                    collapsable={false}
+                    onPress={() => setIsPlotExpanded((prev) => !prev)}
                     style={styles.readMoreBtn}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 16 }}
+                    activeOpacity={0.75}
                   >
                     <Text style={[styles.readMoreText, { color: theme.colors.primary }]}>
-                      {isPlotExpanded ? 'Show less' : 'Read more'}
+                      {isPlotExpanded ? 'Show less' : 'Show more'}
                     </Text>
+                    <Ionicons
+                      name={isPlotExpanded ? 'chevron-up' : 'chevron-down'}
+                      size={14}
+                      color={theme.colors.primary}
+                    />
                   </TouchableOpacity>
                 )}
               </View>
@@ -1095,8 +1153,8 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                                 style={[
                                   styles.seasonTab,
                                   {
-                                    backgroundColor: isSeasonActive ? theme.colors.primaryLight : (theme.colors.surfaceElevated || theme.colors.surface),
-                                    borderColor: isSeasonActive ? theme.colors.primary : theme.colors.glassBorder,
+                                    backgroundColor: isSeasonActive ? (theme.colors.badgeBg || theme.colors.primaryLight) : theme.colors.glassBackground,
+                                    borderColor: isSeasonActive ? (theme.colors.cardBorderActive || theme.colors.primary) : (theme.colors.pillBorder || theme.colors.glassBorder),
                                   }
                                 ]}
                                 activeOpacity={0.8}
@@ -1147,7 +1205,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                               styles.episodeCard,
                               {
                                 backgroundColor: theme.colors.cardBackground,
-                                borderColor: theme.colors.glassBorder,
+                                borderColor: theme.colors.cardBorder || theme.colors.glassBorder,
                                 opacity: isUpcoming ? 0.65 : 1,
                               }
                             ]}
@@ -1388,15 +1446,32 @@ const styles = StyleSheet.create({
   },
   plotContainer: {
     marginBottom: 16,
+    borderWidth: 1,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    padding: 14,
+    overflow: 'hidden',
   },
   plot: {
     fontSize: 14.5,
     lineHeight: 22,
     fontWeight: '400',
   },
+  plotMeasure: {
+    position: 'absolute',
+    top: 14,
+    left: 14,
+    right: 14,
+    opacity: 0,
+    zIndex: -1,
+  },
   readMoreBtn: {
-    marginTop: 4,
+    marginTop: 8,
+    paddingVertical: 2,
     alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   readMoreText: {
     fontSize: 12.5,

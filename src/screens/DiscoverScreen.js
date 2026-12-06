@@ -129,7 +129,7 @@ const GridItem = memo(({ item, theme }) => {
                 {
                     shadowColor: theme.colors.cardShadow,
                     backgroundColor: theme.colors.cardBackground,
-                    borderColor: theme.colors.borderLight || theme.colors.glassBorder,
+                    borderColor: theme.colors.cardBorder || theme.colors.glassBorder,
                 }
             ]}
         >
@@ -156,7 +156,7 @@ const GridItem = memo(({ item, theme }) => {
 
             {/* IMDb Rating Badge */}
             {item.imdbRating ? (
-                <View style={[styles.ratingBadge, { backgroundColor: 'rgba(10, 13, 20, 0.82)', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 0.5 }]}>
+                <View style={[styles.ratingBadge, { backgroundColor: theme.colors.glassBackgroundStrong || 'rgba(10, 13, 20, 0.82)', borderColor: theme.colors.goldBorder || theme.colors.glassBorder, borderWidth: 0.75 }]}>
                     <Ionicons name="star" size={9} color={theme.colors.gold} />
                     <Text style={[styles.ratingText, { color: theme.colors.gold }]}>{item.imdbRating}</Text>
                 </View>
@@ -172,8 +172,8 @@ const GridItem = memo(({ item, theme }) => {
 
             {/* Bottom Gradient Overlay */}
             <LinearGradient
-                colors={['transparent', 'rgba(0,0,0,0.5)', 'rgba(7,9,14,0.95)']}
-                locations={[0, 0.45, 1]}
+                colors={theme.colors.posterScrimGradient || ['transparent', 'rgba(7,9,14,0.18)', 'rgba(7,9,14,0.72)', 'rgba(7,9,14,0.96)']}
+                locations={[0, 0.35, 0.7, 1]}
                 style={styles.posterOverlay}
             >
                 <Text style={styles.posterTitle} numberOfLines={2}>{item.name}</Text>
@@ -368,7 +368,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     styles.cwCard,
                     {
                         backgroundColor: theme.colors.cardBackground,
-                        borderColor: theme.colors.glassBorder,
+                        borderColor: theme.colors.cardBorder || theme.colors.glassBorder,
                     }
                 ]}
                 onPress={() => {
@@ -453,8 +453,8 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                     </View>
 
                     <LinearGradient
-                        colors={['transparent', 'rgba(0,0,0,0.35)', 'rgba(7,9,14,0.85)']}
-                        locations={[0, 0.45, 1]}
+                        colors={theme.colors.posterScrimGradient || ['transparent', 'rgba(7,9,14,0.18)', 'rgba(7,9,14,0.72)', 'rgba(7,9,14,0.96)']}
+                        locations={[0, 0.35, 0.7, 1]}
                         style={styles.cwGradient}
                     />
 
@@ -472,8 +472,8 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                 </View>
 
                 {/* Metadata container with uniform height for all cards */}
-                <View style={styles.cwMetaContainer}>
-                    <Text style={styles.cwTitle} numberOfLines={1}>{item.title || 'Untitled'}</Text>
+                <View style={[styles.cwMetaContainer, { backgroundColor: theme.colors.surfaceTinted || theme.colors.cardBackground }]}>
+                    <Text style={[styles.cwTitle, { color: theme.colors.text }]} numberOfLines={1}>{item.title || 'Untitled'}</Text>
                     <Text style={[styles.cwSubtitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>
                         {subtitleText}
                     </Text>
@@ -484,14 +484,14 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                 style={[
                     styles.cwMenuButton,
                     {
-                        backgroundColor: 'rgba(13, 16, 26, 0.75)',
+                        backgroundColor: theme.colors.glassBackgroundStrong || 'rgba(13, 16, 26, 0.78)',
                         borderColor: theme.colors.glassBorder,
                     }
                 ]}
                 activeOpacity={0.7}
                 onPress={() => onShowMenu(item)}
             >
-                <Ionicons name="ellipsis-vertical" size={14} color="#fff" />
+                <Ionicons name="ellipsis-vertical" size={14} color={theme.colors.text || '#fff'} />
             </TouchableOpacity>
         </View>
     );
@@ -1095,8 +1095,8 @@ const DiscoverScreen = ({ navigation }) => {
                         <View style={[
                             styles.featuredBadge,
                             {
-                                backgroundColor: 'rgba(10, 13, 22, 0.78)',
-                                borderColor: theme.colors.glassBorderGlow,
+                                backgroundColor: theme.colors.glassBackgroundStrong || 'rgba(10, 13, 22, 0.78)',
+                                borderColor: theme.colors.badgeBorder || theme.colors.glassBorderGlow,
                             }
                         ]}>
                             <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
@@ -1109,8 +1109,8 @@ const DiscoverScreen = ({ navigation }) => {
 
                 {/* Bottom Rich Deep Gradient Blend */}
                 <LinearGradient
-                    colors={['transparent', 'rgba(7,9,14,0.12)', 'rgba(7,9,14,0.62)', 'rgba(7,9,14,0.92)']}
-                    locations={[0, 0.44, 0.78, 1]}
+                    colors={theme.colors.posterScrimGradient || ['transparent', 'rgba(7,9,14,0.18)', 'rgba(7,9,14,0.72)', 'rgba(7,9,14,0.96)']}
+                    locations={[0, 0.35, 0.72, 1]}
                     style={styles.heroGradient}
                     pointerEvents="none"
                 />
@@ -1191,7 +1191,7 @@ const DiscoverScreen = ({ navigation }) => {
                         <TouchableOpacity
                             activeOpacity={0.88}
                             onPress={() => handleItemPress(featuredItem, activeTab)}
-                            style={styles.heroPrimaryBtnContainer}
+                            style={[styles.heroPrimaryBtnContainer, !isHeroUnreleased && theme.shadows?.accentGlow]}
                         >
                             <LinearGradient
                                 colors={isHeroUnreleased ? ['#F59E0B', '#D97706'] : theme.colors.primaryGradient}
@@ -1199,8 +1199,8 @@ const DiscoverScreen = ({ navigation }) => {
                                 end={{ x: 1, y: 0 }}
                                 style={styles.heroPrimaryBtnGradient}
                             >
-                                <Ionicons name={isHeroUnreleased ? "time-outline" : "play"} size={15} color="#fff" />
-                                <Text style={styles.heroPrimaryBtnText}>
+                                <Ionicons name={isHeroUnreleased ? "time-outline" : "play"} size={15} color={isHeroUnreleased ? '#000' : (theme.colors.onPrimary || '#fff')} />
+                                <Text style={[styles.heroPrimaryBtnText, { color: isHeroUnreleased ? '#000' : (theme.colors.onPrimary || '#FFFFFF') }]}>
                                     {isHeroUnreleased ? 'Coming Soon' : 'Stream Now'}
                                 </Text>
                             </LinearGradient>
@@ -1210,15 +1210,15 @@ const DiscoverScreen = ({ navigation }) => {
                             style={[
                                 styles.heroSecondaryBtn,
                                 {
-                                    backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.13)' : theme.colors.glassBackground,
-                                    borderColor: theme.dark ? 'rgba(255, 255, 255, 0.24)' : theme.colors.glassBorder,
+                                    backgroundColor: theme.colors.glassBackground,
+                                    borderColor: theme.colors.glassBorder,
                                 }
                             ]}
                             activeOpacity={0.85}
                             onPress={() => handleItemPress(featuredItem, activeTab)}
                         >
-                            <Ionicons name="information-circle-outline" size={17} color={theme.colors.text} />
-                            <Text style={[styles.heroSecondaryBtnText, { color: theme.colors.text }]}>Details</Text>
+                            <Ionicons name="information-circle-outline" size={17} color={theme.dark ? '#FFFFFF' : theme.colors.text} />
+                            <Text style={[styles.heroSecondaryBtnText, { color: theme.dark ? '#FFFFFF' : theme.colors.text }]}>Details</Text>
                         </TouchableOpacity>
                     </View>
                 </View>
@@ -1437,10 +1437,10 @@ const DiscoverScreen = ({ navigation }) => {
                                     style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
                                     onPress={() => handleItemPress(item, item.type || 'movie')}
                                 >
-                                    <View style={styles.horizontalPosterWrap}>
+                                    <View style={[styles.horizontalPosterWrap, { borderColor: theme.colors.cardBorder || theme.colors.glassBorder }]}>
                                         <HorizontalPoster item={item} theme={theme} />
                                         {item.imdbRating ? (
-                                            <View style={[styles.ratingBadge, styles.ratingBadgeSmall]}>
+                                            <View style={[styles.ratingBadge, styles.ratingBadgeSmall, { backgroundColor: theme.colors.glassBackgroundStrong, borderColor: theme.colors.goldBorder || theme.colors.glassBorder }]}>
                                                 <Ionicons name="star" size={8} color={theme.colors.gold} />
                                                 <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
                                             </View>
@@ -1653,7 +1653,7 @@ const DiscoverScreen = ({ navigation }) => {
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <AmbientGlow color={theme.colors.primary} opacity={isDark ? 0.24 : 0.1} height={280} />
+            <AmbientGlow colors={theme.colors.backgroundGlowGradient} color={theme.colors.primary} height={280} />
             <KeyboardAvoidingView
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 style={{ flex: 1 }}
@@ -1670,8 +1670,9 @@ const DiscoverScreen = ({ navigation }) => {
                         <TouchableOpacity
                             style={[
                                 styles.headerFilterBtn,
+                                theme.shadows?.sm,
                                 {
-                                    backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+                                    backgroundColor: theme.colors.glassBackground,
                                     borderColor: theme.colors.glassBorder,
                                 }
                             ]}
@@ -1688,11 +1689,11 @@ const DiscoverScreen = ({ navigation }) => {
                         onPress={() => searchInputRef.current?.focus()}
                         style={[
                             styles.searchBar,
+                            theme.shadows?.sm,
                             {
                                 backgroundColor: isSearchFocused ? theme.colors.inputBackground : theme.colors.glassBackground,
-                                borderColor: isSearchFocused ? theme.colors.primary : theme.colors.glassBorder,
+                                borderColor: isSearchFocused ? (theme.colors.cardBorderActive || theme.colors.primary) : theme.colors.glassBorder,
                                 borderWidth: isSearchFocused ? 1.5 : 1,
-                                shadowColor: theme.colors.glassShadow,
                             },
                         ]}
                     >
@@ -1717,7 +1718,7 @@ const DiscoverScreen = ({ navigation }) => {
 
                     {/* Recent Search History Chips (Phase 5) */}
                     {isSearchFocused && !query.trim() && searchHistory.length > 0 && (
-                        <View style={{ marginHorizontal: 0, marginBottom: 2, padding: 14, borderRadius: 16, backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderWidth: 1, borderColor: theme.colors.glassBorder }}>
+                        <View style={{ marginHorizontal: 0, marginBottom: 2, padding: 14, borderRadius: 16, backgroundColor: theme.colors.surfaceTinted || theme.colors.surfaceElevated, borderWidth: 1, borderColor: theme.colors.cardBorder || theme.colors.glassBorder }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                     <Ionicons name="time-outline" size={14} color={theme.colors.textSecondary} />
@@ -1731,7 +1732,7 @@ const DiscoverScreen = ({ navigation }) => {
                                 {searchHistory.map((hist, idx) => (
                                     <TouchableOpacity
                                         key={hist || idx}
-                                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: theme.colors.cardBackgroundAlt || 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: theme.colors.glassBorder }}
+                                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: theme.colors.pillBackground || theme.colors.cardBackgroundAlt, borderWidth: 1, borderColor: theme.colors.pillBorder || theme.colors.glassBorder }}
                                         onPress={() => setQuery(hist)}
                                     >
                                         <Text style={{ fontSize: 12, color: theme.colors.text }}>{hist}</Text>
@@ -1776,8 +1777,8 @@ const DiscoverScreen = ({ navigation }) => {
                                         style={[
                                             styles.genreTab,
                                             {
-                                                backgroundColor: isGenreActive ? theme.colors.primaryLight : (theme.colors.surfaceElevated || theme.colors.surface),
-                                                borderColor: isGenreActive ? theme.colors.primary : theme.colors.glassBorder,
+                                                backgroundColor: isGenreActive ? (theme.colors.badgeBg || theme.colors.primaryLight) : theme.colors.glassBackground,
+                                                borderColor: isGenreActive ? (theme.colors.cardBorderActive || theme.colors.primary) : (theme.colors.pillBorder || theme.colors.glassBorder),
                                             },
                                         ]}
                                         activeOpacity={0.75}
@@ -2048,8 +2049,16 @@ const DiscoverScreen = ({ navigation }) => {
                     activeOpacity={1}
                     onPress={() => setIsFilterModalVisible(false)}
                 >
-                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder, maxHeight: '85%' }]}>
-                        <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
+                    <View style={[
+                        styles.modalContent,
+                        theme.shadows?.elevated,
+                        {
+                            backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surfaceElevated,
+                            borderColor: theme.colors.glassHighlight || theme.colors.glassBorder,
+                            maxHeight: '85%',
+                        }
+                    ]}>
+                        <View style={[styles.modalHandle, { backgroundColor: theme.colors.glassHighlight || theme.colors.border }]} />
 
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                             <Text style={[styles.modalTitle, { color: theme.colors.text, marginBottom: 0 }]}>Sort & Filter</Text>

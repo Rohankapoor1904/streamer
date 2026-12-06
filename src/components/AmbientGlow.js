@@ -15,11 +15,14 @@ const withAlpha = (color, alpha) => {
  * Soft atmospheric accent wash behind the screen header so dark/AMOLED views
  * retain subtle depth and warmth without loud blobs.
  */
-const AmbientGlow = memo(function AmbientGlow({ color = '#8B5CF6', opacity = 0.32, height = 310 }) {
+const AmbientGlow = memo(function AmbientGlow({ color = '#8B5CF6', colors = null, opacity = 0.32, height = 310 }) {
+  const gradientColors = Array.isArray(colors) && colors.length >= 2
+    ? colors
+    : [withAlpha(color, opacity), withAlpha(color, opacity * 0.35), 'transparent'];
   return (
     <LinearGradient
       pointerEvents="none"
-      colors={[withAlpha(color, opacity), withAlpha(color, opacity * 0.38), withAlpha(color, 0)]}
+      colors={gradientColors}
       locations={[0, 0.45, 1]}
       style={[styles.glow, { height }]}
     />

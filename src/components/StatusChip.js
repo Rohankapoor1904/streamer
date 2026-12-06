@@ -33,35 +33,35 @@ const StatusChip = ({
           grad: theme.colors.successGradient,
           flatBg: theme.colors.successLight,
           textColor: theme.colors.success,
-          borderColor: 'rgba(16, 185, 129, 0.3)',
+          borderColor: theme.colors.successBorder || 'rgba(16, 185, 129, 0.34)',
         };
       case 'error':
         return {
           grad: theme.colors.errorGradient,
           flatBg: theme.colors.errorLight,
           textColor: theme.colors.error,
-          borderColor: 'rgba(239, 68, 68, 0.3)',
+          borderColor: theme.colors.errorBorder || 'rgba(239, 68, 68, 0.34)',
         };
       case 'warning':
         return {
           grad: theme.colors.warningGradient,
           flatBg: theme.colors.warningLight,
           textColor: theme.colors.warning,
-          borderColor: 'rgba(245, 158, 11, 0.3)',
+          borderColor: theme.colors.warningBorder || 'rgba(245, 158, 11, 0.36)',
         };
       case 'primary':
         return {
           grad: theme.colors.primaryGradient,
-          flatBg: theme.colors.primaryLight,
+          flatBg: theme.colors.badgeBg || theme.colors.primaryLight,
           textColor: theme.colors.primary,
-          borderColor: theme.colors.borderLight || 'rgba(255, 255, 255, 0.08)',
+          borderColor: theme.colors.badgeBorder || theme.colors.cardBorderActive || 'rgba(255, 255, 255, 0.12)',
         };
       default: // info
         return {
           grad: [theme.colors.chipNeutral, theme.colors.pillBackground],
-          flatBg: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)',
+          flatBg: theme.colors.infoLight || (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)'),
           textColor: theme.colors.textSecondary,
-          borderColor: theme.colors.border,
+          borderColor: theme.colors.glassBorder || theme.colors.border,
         };
     }
   };

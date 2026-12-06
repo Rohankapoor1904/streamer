@@ -305,3 +305,76 @@ export function shouldPrefetchNextEpisode({
   }
   return duration - currentTime <= NEXT_EPISODE_PREFETCH_SECONDS || currentTime / duration >= WATCHED_FRACTION;
 }
+
+/**
+ * Normalizes episode switch input coming from either the end-of-episode
+ * Next Episode button or the in-player Episodes List drawer so both paths pass
+ * clean, consistent coordinates, provider identity, quality, and infoHash.
+ */
+export function normalizeEpisodeTransitionInput({
+  targetSeason,
+  targetEpisode,
+  targetTitle,
+  isAutoNext = false,
+  episodeObj = null,
+  routeParams = null,
+  activeStream = null,
+  meta = null,
+  seriesId = null,
+  selectedQuality = null,
+  activeUrl = '',
+} = {}) {
+  const rawSeason = episodeObj?.season ?? targetSeason ?? 1;
+  const rawEpisode = episodeObj?.episodeNumber ?? episodeObj?.episode ?? targetEpisode ?? 1;
+  const seasonNum = Number(rawSeason);
+  const episodeNum = Number(rawEpisode);
+  const season = Number.isFinite(seasonNum) && seasonNum >= 0 ? seasonNum : 1;
+  const episode = Number.isFinite(episodeNum) && episodeNum >= 0 ? episodeNum : 1;
+  const title = episodeObj?.title || episodeObj?.name || targetTitle || `Episode ${episode}`;
+
+  const rawAddonId = episodeObj?.addonId || routeParams?.targetAddonId || routeParams?.addonId || activeStream?.addonId || null;
+  const cleanAddonId = rawAddonId && !String(rawAddonId).startsWith('provider.') ? String(rawAddonId) : null;
+
+  const rawProvider =
+    episodeObj?.targetProvider ||
+    episodeObj?.provider ||
+    routeParams?.targetProvider ||
+    (rawAddonId && String(rawAddonId).startsWith('provider.') ? String(rawAddonId).replace(/^provider\./, '') : null) ||
+    activeStream?.providerValue ||
+    null;
+  const provider = rawProvider && !String(rawProvider).startsWith('addon.')
+    ? String(rawProvider).replace(/^provider\./, '')
+    : null;
+
+  const quality =
+    episodeObj?.quality ||
+    activeStream?.quality ||
+    routeParams?.quality ||
+    (selectedQuality && selectedQuality !== 'Auto' ? selectedQuality : null) ||
+    null;
+
+  let infoHash = activeStream?.infoHash || routeParams?.selectedStream?.infoHash || '';
+  if (!infoHash && activeUrl) {
+    const match = String(activeUrl).match(/[?&](?:infoHash|infohash|hash)=([a-zA-Z0-9]{32,40})/i);
+    if (match) infoHash = match[1].toLowerCase();
+  }
+
+  return {
+    season,
+    episode,
+    episodeKey: `${season}:${episode}`,
+    title,
+    isAutoNext: Boolean(isAutoNext),
+    imdbId: meta?.imdb_id || meta?.imdbId || (seriesId && String(seriesId).startsWith('tt') ? seriesId : null) || null,
+    seriesId: seriesId || meta?.id || null,
+    provider,
+    addonId: cleanAddonId,
+    addonName: episodeObj?.addonName || routeParams?.targetAddonName || routeParams?.addonName || activeStream?.addonName || null,
+    quality,
+    server: activeStream?.server || routeParams?.server || null,
+    infoHash: infoHash ? infoHash.toLowerCase() : null,
+    postLink: episodeObj?.postLink || routeParams?.targetPostLink || null,
+    postTitle: episodeObj?.postTitle || routeParams?.targetPostTitle || null,
+    episodeLink: episodeObj?.link || episodeObj?.sourceLink || null,
+  };
+}

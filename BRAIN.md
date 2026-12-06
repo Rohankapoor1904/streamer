@@ -2,6 +2,29 @@
 
 ---
 
+## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-05
+
+**Type:** Playback Engine Hardening + ADM Design System v9 Upgrade (Uncommitted Local Changes — No APK Build/Deploy)
+**Focus:**
+1. **Local Torrent Gateway Range Prioritization & Teardown (`torrent-streamer.js`, `nodejs-assets/nodejs-project/torrent-gateway.js`)**:
+   - **Root Cause:** `/api/stream` only marked head/tail 20MB windows as critical/high priority, leaving mid-file HTTP `Range` requests unprioritized after `+/-10s` seeks; `storeCacheSlots: 50` evicted recently played pieces quickly; rapid Range aborts risked leaked `activeStreams` counts and stale lookahead windows competing for peers.
+   - **Fix:** Retained WebTorrent `strategy: 'sequential'`, increased `STORE_CACHE_SLOTS = 140` (`96` mobile in embedded gateway), implemented `computeSeekPieceWindow` / `prioritizeStreamRange` (marking 10 pieces critical + 24MB lookahead and deselecting superseded per-file seek selections), evicted idle torrents (`activeStreams === 0`) when starting a new `infoHash`, and made `pipeStream` socket teardown idempotent across `req` `'aborted'`/`'close'` and `res` `'close'`/`'error'`.
+2. **Player Seek Coalescing, A/V Sync & Buffering Recovery (`src/screens/PlayerScreen.js`, `src/screens/player/playerHelpers.js`)**:
+   - **Root Cause:** Aggressive VLC frame-skipping flags (`--drop-late-frames`, `--skip-frames`) paired with uncalibrated loopback caching caused video freeze while audio ran ahead on seek; unthrottled double-tap seeks stacked native jumps; brief HTTP Range switches triggered stuck mid-play buffering spinners.
+   - **Fix:** Removed `--drop-late-frames` and `--skip-frames`, added loopback VLC caching profile (`--network-caching=1200`, `--file-caching=900` mobile / `1500`/`1000` TV), coalesced rapid seeks via `SEEK_COALESCE_DEBOUNCE_MS = 260` + `seekGenerationRef` clamped to `[0, duration - 1]`, added `SEEK_BUFFER_GRACE_MS = 450` before showing mid-play buffering during seeks, and cleared buffering unconditionally on advancing progress or `onPlaying`.
+3. **Next Episode Continuity, Provider Timeout Isolation & Smart Gateway Lifecycle (`PlayerScreen.js`, `nextEpisodeHelpers.js`, `addons.js`, `playbackQuality.js`)**:
+   - **Root Cause:** Compound IDs (`tmdb:1399`) broke on naive `.split(':')[0]`; episode lists and next-episode auto-play diverged in metadata normalization, `targetAddonId` matching (`provider.*`), and quality/provider ranking; slow addons delayed fast responders; tearing down same-`infoHash` season packs hurt multi-episode transitions.
+   - **Fix:** Unified transition normalization via `normalizeEpisodeTransitionInput`, added `extractBaseMediaId` (preserving `tmdb:<id>` and `season === 0`), enforced 3-step continuity via `rankEpisodeCandidates` (same provider+quality -> same provider closest quality -> cross-provider fallback), wired `episodeSwitchGenRef` + `AbortController` superseding with independent timeouts and incremental `searchAllAddons` collection, and preserved matching `infoHash` sessions while calling `/api/destroy` on different `infoHash` transitions.
+4. **ADM Design System v9 (`src/styles/theme.js`, `src/navigation/AppNavigator.js`, `src/components/*`, `src/screens/*`)**:
+   - **Root Cause:** Dark/AMOLED cards lacked subtle accent tinting, translucent glass layers were near-opaque with faint borders, `shadows` tokens were missing, Continue Watching metadata and `onPrimary` button ink broke in Light mode or lighter accents (`cyan`, `amber`, `emerald`, `sunset`).
+   - **Fix:** Added v9 tokens (`shadows` `{ sm, card, elevated, floatingBar, accentGlow }`, `surfaceTinted`, `surfaceTintedStrong`, `cardBorder`, `cardBorderActive`, `glassBackgroundStrong`, 3-stop `primaryGradient`/`backgroundGlowGradient`, 4-stop `posterScrimGradient`, `featuredCardGradient`, `tabBarBackground`/`tabBarBorder`, `onPrimary`, `badgeBg`/`badgeBorder`, `goldBg`/`goldBorder`, `info*`/`*Border` tokens) across all 3 modes × 10 accents while preserving legacy token compatibility, and adopted them across `GlassCard`, `GradientButton`, `StatusChip`, `SegmentedControl`, `AmbientGlow`, `EmptyState`, `AppUpdateModal`, `ErrorLogsModal`, `TopActorsSection`, `InlineStreamList`, `AppNavigator`, `DiscoverScreen`, `MovieDetailsScreen`, `StreamListScreen`, `LibraryScreen`, `HomeScreen`, `SettingsScreen`, `AddonsScreen`, `SeeAllScreen`, `CompletedScreen`, and `OnboardingScreen`.
+5. **Verification**:
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `npx eslint --quiet .`: `0` errors.
+   - `npx jest --runInBand --forceExit --silent`: `90/90` suites passed, `908/908` tests passed (including new `torrentStreamerRangePrioritization.test.js`, `seekDesyncAndNextEpisodeFixes.test.js`, and `themeDesignSystemV9.test.js`; note `playerStutterAndPrematureNextEpFixes.test.js`, `uiAuditEnhancements.test.js`, and `playerLoadingIntroCwFixes.test.js` had superseded assertions updated to match new non-drop-frames, `onPrimary`, and `extractBaseMediaId` contracts).
+
+---
+
 ## 🚀 Release: v1.3.13 (Build 1313) — 2026-12-04
 
 **Type:** Hotfix & Streaming Reliability Release — Restored Icons/Fonts, Download-Only Seek Fix & OTA Distribution

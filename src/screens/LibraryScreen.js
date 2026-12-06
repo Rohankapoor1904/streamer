@@ -56,9 +56,8 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
       style={[
         styles.likedCard,
         {
-          backgroundColor: theme.colors.surface,
-          borderColor: theme.colors.border,
-          shadowColor: theme.colors.cardShadow,
+          backgroundColor: theme.colors.cardBackground,
+          borderColor: theme.colors.cardBorder,
         },
       ]}
       activeOpacity={0.85}
@@ -90,7 +89,7 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
 
       {/* IMDb Rating Badge */}
       {Boolean(item.imdbRating) && (
-        <View style={styles.ratingBadge}>
+        <View style={[styles.ratingBadge, { backgroundColor: theme.colors.glassBackgroundStrong, borderColor: theme.colors.goldBorder }]}>
           <Ionicons name="star" size={8} color={theme.colors.gold || '#F59E0B'} />
           <Text style={[styles.ratingText, { color: theme.colors.gold || '#F59E0B' }]}>{item.imdbRating}</Text>
         </View>
@@ -98,16 +97,16 @@ const LibraryGridItem = memo(({ item, theme, navigation, onRemove }) => {
 
       {/* Media Type Badge */}
       <View style={[styles.typeBadge, {
-        backgroundColor: isSeries ? 'rgba(245, 158, 11, 0.20)' : 'rgba(0, 0, 0, 0.65)',
-        borderColor: isSeries ? 'rgba(245, 158, 11, 0.40)' : 'rgba(255, 255, 255, 0.15)',
+        backgroundColor: isSeries ? 'rgba(17, 12, 4, 0.72)' : 'rgba(10, 12, 18, 0.72)',
+        borderColor: isSeries ? theme.colors.goldBorder : 'rgba(255, 255, 255, 0.18)',
         borderWidth: 1,
       }]}>
-        <Text style={[styles.typeBadgeText, { color: isSeries ? '#F59E0B' : '#fff' }]}>{isSeries ? 'Series' : 'Movie'}</Text>
+        <Text style={[styles.typeBadgeText, { color: isSeries ? theme.colors.gold : '#fff' }]}>{isSeries ? 'Series' : 'Movie'}</Text>
       </View>
 
       {/* Title & Metadata Bottom Fade */}
       <LinearGradient
-        colors={['transparent', 'rgba(0, 0, 0, 0.60)', 'rgba(0, 0, 0, 0.95)']}
+        colors={theme.colors.posterScrimGradient}
         style={styles.posterOverlay}
       >
         <Text style={styles.posterTitle} numberOfLines={2}>
@@ -304,19 +303,26 @@ export default function LibraryScreen() {
         style={[
           styles.card,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : theme.colors.border,
-            shadowColor: theme.colors.cardShadow,
+            backgroundColor: theme.colors.cardBackground,
+            borderColor: isItemClip ? theme.colors.errorBorder : theme.colors.cardBorder,
+            overflow: 'hidden',
           },
         ]}
       >
+        <LinearGradient
+          colors={theme.colors.cardGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
         <View style={styles.cardHeader}>
           <View
             style={[
               styles.iconWrap,
               {
-                backgroundColor: isItemClip ? 'rgba(229, 9, 20, 0.15)' : theme.colors.successLight,
-                borderColor: isItemClip ? 'rgba(229, 9, 20, 0.35)' : 'rgba(16, 185, 129, 0.35)',
+                backgroundColor: isItemClip ? theme.colors.errorLight : theme.colors.successLight,
+                borderColor: isItemClip ? theme.colors.errorBorder : theme.colors.successBorder,
               },
             ]}
           >
@@ -350,7 +356,7 @@ export default function LibraryScreen() {
             </View>
           </View>
 
-          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: 'rgba(16, 185, 129, 0.3)' }]}>
+          <View style={[styles.doneChip, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder }]}>
             <Ionicons name="checkmark-circle" size={12} color={theme.colors.success} />
             <Text style={[styles.doneChipText, { color: theme.colors.success }]}>Done</Text>
           </View>
@@ -359,7 +365,7 @@ export default function LibraryScreen() {
         <View style={styles.actions}>
           {(isVideo(itemFilename) || isItemClip) && (
             <TouchableOpacity
-              style={styles.playBtnWrap}
+              style={[styles.playBtnWrap, { borderWidth: 1, borderColor: theme.colors.pillBorder }]}
               onPress={() => handlePlay(item)}
               activeOpacity={0.8}
             >
@@ -369,24 +375,24 @@ export default function LibraryScreen() {
                 end={{ x: 1, y: 0 }}
                 style={styles.playBtn}
               >
-                <Ionicons name="play" size={14} color="#fff" />
-                <Text style={styles.playBtnText}>Play</Text>
+                <Ionicons name="play" size={14} color={theme.colors.onPrimary || '#fff'} />
+                <Text style={[styles.playBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Play</Text>
               </LinearGradient>
             </TouchableOpacity>
           )}
 
           {isItemClip && (
             <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)', borderWidth: 1 }]}
+              style={[styles.actionBtn, { backgroundColor: theme.colors.successLight, borderColor: theme.colors.successBorder, borderWidth: 1 }]}
               onPress={() => handleSaveToGallery(item)}
             >
-              <Ionicons name="images-outline" size={14} color="#10B981" />
-              <Text style={[styles.actionBtnText, { color: '#10B981' }]}>Gallery</Text>
+              <Ionicons name="images-outline" size={14} color={theme.colors.success} />
+              <Text style={[styles.actionBtnText, { color: theme.colors.success }]}>Gallery</Text>
             </TouchableOpacity>
           )}
 
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.primaryLight }]}
+            style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
             onPress={() => handleShare(item.fileUri)}
           >
             <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
@@ -434,7 +440,7 @@ export default function LibraryScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
-      <AmbientGlow color={theme.colors.primary} />
+      <AmbientGlow colors={theme.colors.backgroundGlowGradient} color={theme.colors.primary} />
 
       {/* Screen Header */}
       <View style={styles.headerWrap}>
@@ -472,9 +478,11 @@ export default function LibraryScreen() {
         onChange={switchSegment}
         colors={{
           primary: theme.colors.primary,
-          primaryLight: theme.colors.primaryLight,
-          trackBg: theme.colors.surface,
-          trackBorder: theme.colors.border,
+          primaryGradient: theme.colors.primaryGradient,
+          onPrimary: theme.colors.onPrimary,
+          primaryLight: theme.colors.badgeBg,
+          trackBg: theme.colors.surfaceTinted,
+          trackBorder: theme.colors.pillBorder,
           labelMuted: theme.colors.textSecondary,
         }}
         style={styles.segmentWrap}
@@ -485,9 +493,10 @@ export default function LibraryScreen() {
         style={[
           styles.searchBar,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: isSearchFocused ? (theme.colors.glassBorderGlow || theme.colors.primary) : theme.colors.border,
+            backgroundColor: theme.colors.glassBackground,
+            borderColor: isSearchFocused ? theme.colors.cardBorderActive : theme.colors.glassBorder,
           },
+          isSearchFocused ? theme.shadows?.sm : null,
         ]}
       >
         <Ionicons
@@ -522,8 +531,8 @@ export default function LibraryScreen() {
               style={[
                 styles.filterCapsule,
                 likedFilter === 'all'
-                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                  : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
               ]}
               onPress={() => changeLikedFilter('all')}
             >
@@ -536,8 +545,8 @@ export default function LibraryScreen() {
               style={[
                 styles.filterCapsule,
                 likedFilter === 'movie'
-                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                  : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
               ]}
               onPress={() => changeLikedFilter('movie')}
             >
@@ -550,8 +559,8 @@ export default function LibraryScreen() {
               style={[
                 styles.filterCapsule,
                 likedFilter === 'series'
-                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                  : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
               ]}
               onPress={() => changeLikedFilter('series')}
             >
@@ -566,8 +575,8 @@ export default function LibraryScreen() {
               style={[
                 styles.filterCapsule,
                 downloadFilter === 'all'
-                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                  : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
               ]}
               onPress={() => changeDownloadFilter('all')}
             >
@@ -580,8 +589,8 @@ export default function LibraryScreen() {
               style={[
                 styles.filterCapsule,
                 downloadFilter === 'video'
-                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                  : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
               ]}
               onPress={() => changeDownloadFilter('video')}
             >
@@ -594,8 +603,8 @@ export default function LibraryScreen() {
               style={[
                 styles.filterCapsule,
                 downloadFilter === 'clip'
-                  ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                  : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                  : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
               ]}
               onPress={() => changeDownloadFilter('clip')}
             >

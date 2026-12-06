@@ -186,9 +186,9 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
         {(step.features || []).map((feature, index) => (
           <View
             key={feature?.title || feature?.icon || index}
-            style={[styles.featureCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            style={[styles.featureCard, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}
           >
-            <View style={[styles.featureIcon, { backgroundColor: theme.colors.primaryLight }]}>
+            <View style={[styles.featureIcon, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}>
               <Ionicons name={feature.icon} size={24} color={theme.colors.primary} />
             </View>
             <View style={styles.featureInfo}>
@@ -250,10 +250,10 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
           return (
             <View
               key={perm.id}
-              style={[styles.permissionCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: 1 }]}
+              style={[styles.permissionCard, { backgroundColor: theme.colors.cardBackground, borderColor: granted ? theme.colors.successBorder : theme.colors.cardBorder, borderWidth: 1 }, theme.shadows?.sm]}
             >
               <View style={styles.permissionHeader}>
-                <View style={[styles.permissionIcon, { backgroundColor: theme.colors.primaryLight }]}>
+                <View style={[styles.permissionIcon, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}>
                   <Ionicons name={perm.icon} size={22} color={theme.colors.primary} />
                 </View>
                 <View style={styles.permissionInfo}>
@@ -272,7 +272,7 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
                     style={[styles.grantButton, { backgroundColor: theme.colors.primary }]}
                     onPress={() => requestPermission(perm.id)}
                   >
-                    <Text style={[styles.grantButtonText, { color: '#FFFFFF' }]}>Grant</Text>
+                    <Text style={[styles.grantButtonText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Grant</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -309,9 +309,10 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
             styles.skipButton,
             {
               top: Math.max(insets?.top || 0, 24) + 10,
-              backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+              backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surfaceElevated || theme.colors.surface,
               borderColor: theme.colors.glassBorder || theme.colors.border,
             },
+            theme.shadows?.sm,
           ]}
           onPress={handleSkip}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -353,18 +354,21 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
         {/* Navigation Buttons */}
         <View style={styles.navigation}>
           <TouchableOpacity
-            style={styles.nextButton}
+            style={[styles.nextButton, theme.shadows?.accentGlow]}
             onPress={handleNext}
             activeOpacity={0.85}
           >
-            <View
-              style={[styles.nextButtonGradient, { backgroundColor: theme.colors.primary }]}
+            <LinearGradient
+              colors={theme.colors.primaryGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.nextButtonGradient}
             >
-              <Text style={[styles.nextButtonText, { color: '#FFFFFF' }]}>
+              <Text style={[styles.nextButtonText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>
                 {isLastStep ? 'Get Started' : 'Continue'}
               </Text>
-              <Ionicons name={isLastStep ? 'checkmark-circle' : 'arrow-forward'} size={18} color="#FFFFFF" />
-            </View>
+              <Ionicons name={isLastStep ? 'checkmark-circle' : 'arrow-forward'} size={18} color={theme.colors.onPrimary || '#FFFFFF'} />
+            </LinearGradient>
           </TouchableOpacity>
         </View>
       </SafeAreaView>

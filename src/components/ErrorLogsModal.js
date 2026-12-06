@@ -232,15 +232,15 @@ const ErrorLogsModal = ({ visible, onClose }) => {
                 style={[
                   styles.chip,
                   {
-                    backgroundColor: active ? colors.primary : colors.surfaceElevated,
-                    borderColor: active ? colors.primary : colors.border,
+                    backgroundColor: active ? (colors.badgeBg || colors.primaryLight) : (colors.surfaceTinted || colors.surfaceElevated),
+                    borderColor: active ? (colors.cardBorderActive || colors.primary) : (colors.pillBorder || colors.border),
                   },
                 ]}
               >
                 <Text
                   style={[
                     styles.chipText,
-                    { color: active ? '#FFFFFF' : colors.textSecondary },
+                    { color: active ? colors.primary : colors.textSecondary },
                   ]}
                 >
                   {label}{counts[key] != null ? ` (${counts[key]})` : ''}
@@ -275,12 +275,12 @@ const ErrorLogsModal = ({ visible, onClose }) => {
         )}
 
         {/* Footer actions */}
-        <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.surface }]}>
-          <TouchableOpacity style={[styles.footerBtn, { borderColor: colors.border }]} onPress={handleShare}>
+        <View style={[styles.footer, { borderTopColor: colors.glassBorder || colors.border, backgroundColor: colors.glassBackgroundStrong || colors.surface }]}>
+          <TouchableOpacity style={[styles.footerBtn, { backgroundColor: colors.surfaceTinted || colors.surfaceElevated, borderColor: colors.cardBorder || colors.border }]} onPress={handleShare}>
             <Ionicons name="share-outline" size={16} color={colors.primary} />
             <Text style={[styles.footerBtnText, { color: colors.primary }]}>Share All</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.footerBtn, { borderColor: LEVEL_COLORS.ERROR }]} onPress={handleClear}>
+          <TouchableOpacity style={[styles.footerBtn, { backgroundColor: colors.errorLight, borderColor: colors.errorBorder || LEVEL_COLORS.ERROR }]} onPress={handleClear}>
             <Ionicons name="trash-outline" size={16} color={LEVEL_COLORS.ERROR} />
             <Text style={[styles.footerBtnText, { color: LEVEL_COLORS.ERROR }]}>Clear</Text>
           </TouchableOpacity>

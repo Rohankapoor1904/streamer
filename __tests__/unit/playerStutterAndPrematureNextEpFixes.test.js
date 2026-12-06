@@ -19,9 +19,9 @@ describe('PlayerScreen Stutter & Premature Next Episode Bug Fixes (v1.2.79)', ()
             expect(playerScreenSrc).not.toContain("'--network-caching=12000'");
         });
 
-        test('includes frame drop and skip options to prevent audio/video desync freezes', () => {
-            expect(playerScreenSrc).toContain("'--drop-late-frames'");
-            expect(playerScreenSrc).toContain("'--skip-frames'");
+        test('omits aggressive frame-skipping flags that freeze video keyframes while audio runs ahead after seeks', () => {
+            expect(playerScreenSrc).not.toContain("'--drop-late-frames'");
+            expect(playerScreenSrc).not.toContain("'--skip-frames'");
         });
 
         test('passes vlcInitOptions with hardware acceleration and caching to both network streams and local files', () => {

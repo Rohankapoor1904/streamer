@@ -6,6 +6,7 @@ import { useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { LinearGradient } from 'expo-linear-gradient';
 import ErrorLogsModal from '../components/ErrorLogsModal';
 import AmbientGlow from '../components/AmbientGlow';
 import { clearContinueList } from '../utils/continueWatching';
@@ -466,7 +467,7 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-      <AmbientGlow color={theme.colors.primary} />
+      <AmbientGlow colors={theme.colors.backgroundGlowGradient} color={theme.colors.primary} />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={{ flex: 1 }}
@@ -476,7 +477,7 @@ export default function SettingsScreen() {
 
           {/* Profiles & Kids Lock */}
           <SectionHeader icon="people-outline" title={t('profilesSection')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
               {profiles.map((prof) => {
                 const isSelected = activeProfile?.id === prof.id;
@@ -486,8 +487,8 @@ export default function SettingsScreen() {
                     style={[
                       styles.limitChip,
                       {
-                        borderColor: isSelected ? theme.colors.primary : theme.colors.border,
-                        backgroundColor: isSelected ? theme.colors.primaryLight : theme.colors.inputBackground,
+                        borderColor: isSelected ? theme.colors.cardBorderActive : theme.colors.pillBorder,
+                        backgroundColor: isSelected ? theme.colors.badgeBg : theme.colors.surfaceTinted,
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 6,
@@ -525,7 +526,7 @@ export default function SettingsScreen() {
                 </View>
               </View>
               <TouchableOpacity
-                style={[styles.smallBtn, { backgroundColor: hasPin ? theme.colors.inputBackground : theme.colors.primary, borderWidth: hasPin ? 1 : 0, borderColor: theme.colors.border }]}
+                style={[styles.smallBtn, { backgroundColor: hasPin ? theme.colors.surfaceTinted : theme.colors.primary, borderWidth: 1, borderColor: hasPin ? theme.colors.cardBorder : theme.colors.pillBorder }]}
                 onPress={() => setPinModalState({
                   visible: true,
                   mode: hasPin ? 'clear' : 'set',
@@ -534,7 +535,7 @@ export default function SettingsScreen() {
                   error: '',
                 })}
               >
-                <Text style={[styles.smallBtnText, { color: hasPin ? theme.colors.text : '#fff' }]}>
+                <Text style={[styles.smallBtnText, { color: hasPin ? theme.colors.text : (theme.colors.onPrimary || '#fff') }]}>
                   {hasPin ? 'Remove PIN' : 'Set PIN'}
                 </Text>
               </TouchableOpacity>
@@ -543,7 +544,7 @@ export default function SettingsScreen() {
 
           {/* App Language */}
           <SectionHeader icon="language-outline" title={t('languageSection')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {UI_LANGUAGES.map((item) => {
                 const active = lang === item.code;
@@ -572,7 +573,14 @@ export default function SettingsScreen() {
 
           {/* Appearance & Theme */}
           <SectionHeader icon="color-palette-outline" title={t('appearanceTheme')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorderActive, overflow: 'hidden' }, theme.shadows?.sm]}>
+            <LinearGradient
+              colors={theme.colors.cardGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
             {/* Theme Mode Selector */}
             <Text style={[styles.label, { color: theme.colors.text, marginBottom: 8 }]}>Theme Mode</Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
@@ -594,8 +602,8 @@ export default function SettingsScreen() {
                       borderRadius: 999,
                       borderCurve: 'continuous',
                       borderWidth: 1,
-                      borderColor: isActive ? theme.colors.primary : theme.colors.border,
-                      backgroundColor: isActive ? theme.colors.primaryLight : theme.colors.inputBackground,
+                      borderColor: isActive ? theme.colors.cardBorderActive : theme.colors.pillBorder,
+                      backgroundColor: isActive ? theme.colors.badgeBg : theme.colors.surfaceTinted,
                       gap: 6,
                     }}
                     onPress={() => setThemeMode(key)}
@@ -653,7 +661,7 @@ export default function SettingsScreen() {
 
           {/* Downloads */}
           <SectionHeader icon="speedometer-outline" title={t('downloads')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <View style={styles.row}>
               <View style={styles.rowLabel}>
                 <Ionicons name="refresh-outline" size={18} color={theme.colors.textSecondary} />
@@ -723,8 +731,8 @@ export default function SettingsScreen() {
                         styles.limitChip,
                         styles.scheduleGridChip,
                         {
-                          borderColor: isActive ? theme.colors.primary : theme.colors.border,
-                          backgroundColor: isActive ? theme.colors.primaryLight : theme.colors.inputBackground,
+                          borderColor: isActive ? theme.colors.cardBorderActive : theme.colors.pillBorder,
+                          backgroundColor: isActive ? theme.colors.badgeBg : theme.colors.surfaceTinted,
                         },
                       ]}
                       onPress={() => updateSettings?.({
@@ -783,7 +791,7 @@ export default function SettingsScreen() {
 
           {/* Audio Preference */}
           <SectionHeader icon="volume-high-outline" title={t('audioPreference')} />
-          <View style={[styles.card, { backgroundColor: theme?.colors?.surface || '#14161D', borderColor: theme?.colors?.border || '#1F2432' }]}>
+          <View style={[styles.card, { backgroundColor: theme?.colors?.cardBackground || '#14161D', borderColor: theme?.colors?.cardBorder || '#1F2432' }, theme.shadows?.sm]}>
             <Text style={[styles.hint, { color: theme?.colors?.textSecondary || '#A1A8BA', marginBottom: 12 }]}>
               Prioritize torrent and stream sources matching your preferred language.
             </Text>
@@ -806,7 +814,7 @@ export default function SettingsScreen() {
 
           {/* Metadata / TMDB API Key */}
           <SectionHeader icon="film-outline" title="Metadata" />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <View style={styles.tmdbHeaderRow}>
               <Text style={[styles.label, { color: theme.colors.text }]}>Custom TMDB API key</Text>
               <View
@@ -899,14 +907,14 @@ export default function SettingsScreen() {
                   },
                 ]}
               >
-                <Text style={styles.smallBtnText}>Save</Text>
+                <Text style={[styles.smallBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
 
           {/* Torrent Gateway */}
           <SectionHeader icon="server-outline" title={t('torrentGateway')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <View style={[
@@ -972,8 +980,8 @@ export default function SettingsScreen() {
                       style={[
                         styles.limitChip,
                         {
-                          backgroundColor: active ? (theme.colors.primaryLight || 'rgba(139, 92, 246, 0.20)') : theme.colors.inputBackground,
-                          borderColor: active ? theme.colors.primary : theme.colors.border,
+                          backgroundColor: active ? theme.colors.badgeBg : theme.colors.surfaceTinted,
+                          borderColor: active ? theme.colors.cardBorderActive : theme.colors.pillBorder,
                         },
                       ]}
                     >
@@ -991,17 +999,17 @@ export default function SettingsScreen() {
                 disabled={isTesting}
               >
                 {isTesting ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                  <ActivityIndicator size="small" color={theme.colors.onPrimary || '#fff'} />
                 ) : (
                   <>
-                    <Ionicons name="refresh" size={14} color="#fff" />
-                    <Text style={styles.smallBtnText}>Test Connection</Text>
+                    <Ionicons name="refresh" size={14} color={theme.colors.onPrimary || '#fff'} />
+                    <Text style={[styles.smallBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Test Connection</Text>
                   </>
                 )}
               </TouchableOpacity>
               
               <TouchableOpacity
-                style={[styles.smallBtn, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border, borderWidth: 1, flex: 1, justifyContent: 'center' }]}
+                style={[styles.smallBtn, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder, borderWidth: 1, flex: 1, justifyContent: 'center' }]}
                 onPress={restartGateway}
               >
                 <Ionicons name="power" size={14} color={theme.colors.text} />
@@ -1012,7 +1020,7 @@ export default function SettingsScreen() {
 
           {/* Backup & Restore */}
           <SectionHeader icon="archive-outline" title={t('backupRestore')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <Text style={[styles.hint, { color: theme.colors.textSecondary, marginBottom: 12 }]}>
               Save My List, Continue Watching, addons, providers and settings to a file, or restore them on a new device. Addon links can contain debrid API keys, so keep the file private.
             </Text>
@@ -1023,11 +1031,11 @@ export default function SettingsScreen() {
                 disabled={isBackupBusy}
                 accessibilityRole="button"
               >
-                <Ionicons name="download-outline" size={14} color="#fff" />
-                <Text style={styles.smallBtnText}>Create Backup</Text>
+                <Ionicons name="download-outline" size={14} color={theme.colors.onPrimary || '#fff'} />
+                <Text style={[styles.smallBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Create Backup</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.smallBtn, { backgroundColor: theme.colors.inputBackground, borderColor: theme.colors.border, borderWidth: 1, flex: 1, justifyContent: 'center' }]}
+                style={[styles.smallBtn, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder, borderWidth: 1, flex: 1, justifyContent: 'center' }]}
                 onPress={handleImportBackup}
                 disabled={isBackupBusy}
                 accessibilityRole="button"
@@ -1046,7 +1054,7 @@ export default function SettingsScreen() {
 
           {/* Dev Tools */}
           <SectionHeader icon="code-outline" title={t('developerTools')} />
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <TouchableOpacity style={styles.linkRow} onPress={() => navigation.navigate('DevTorrent')}>
               <Ionicons name="bug-outline" size={18} color={theme.colors.primary} />
               <Text style={[styles.linkText, { color: theme.colors.primary }]}>Dev Torrent Tools</Text>
@@ -1093,7 +1101,7 @@ export default function SettingsScreen() {
           </View>
 
           {/* Danger Zone */}
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.errorBorder }, theme.shadows?.sm]}>
             <TouchableOpacity
               style={styles.linkRow}
               onPress={() => {
@@ -1136,12 +1144,12 @@ export default function SettingsScreen() {
 
           {/* App Updates Section */}
           <Text style={[styles.sectionHeader, { color: theme.colors.primary }]}>APP UPDATES</Text>
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={[styles.card, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}>
             <View style={[styles.row, { borderBottomWidth: 0, paddingVertical: 12 }]}>
               <View style={{ flex: 1, marginRight: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                   <Text style={[styles.settingLabel, { color: theme.colors.text }]}>Streamer Auto-Update</Text>
-                  <View style={{ backgroundColor: `${theme.colors.primary}20`, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                  <View style={{ backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
                     <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '700' }}>
                       v{getAppVersion()}
                     </Text>
@@ -1153,25 +1161,28 @@ export default function SettingsScreen() {
               </View>
 
               <TouchableOpacity
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  backgroundColor: theme.colors.primary,
-                  paddingHorizontal: 14,
-                  paddingVertical: 9,
-                  borderRadius: 10,
-                  gap: 6,
-                }}
+                style={[
+                  {
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    backgroundColor: theme.colors.primary,
+                    paddingHorizontal: 14,
+                    paddingVertical: 9,
+                    borderRadius: 10,
+                    gap: 6,
+                  },
+                  theme.shadows?.sm,
+                ]}
                 onPress={handleManualCheckUpdates}
                 disabled={isCheckingUpdate}
                 activeOpacity={0.8}
               >
                 {isCheckingUpdate ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                  <ActivityIndicator size="small" color={theme.colors.onPrimary || '#fff'} />
                 ) : (
                   <>
-                    <Ionicons name="cloud-download-outline" size={16} color="#fff" />
-                    <Text style={{ color: '#fff', fontSize: 13, fontWeight: '600' }}>Check</Text>
+                    <Ionicons name="cloud-download-outline" size={16} color={theme.colors.onPrimary || '#fff'} />
+                    <Text style={{ color: theme.colors.onPrimary || '#fff', fontSize: 13, fontWeight: '600' }}>Check</Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -1197,12 +1208,24 @@ export default function SettingsScreen() {
           animationType="slide"
           onRequestClose={() => setShowLangModal(false)}
         >
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+          <View style={[styles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}>
+            <View style={[
+              styles.modalContent,
+              {
+                backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surface,
+                borderColor: theme.colors.glassBorder,
+                borderTopWidth: 1,
+              },
+              theme.shadows?.elevated,
+            ]}>
+              <View style={[styles.modalGrabHandle, { backgroundColor: theme.colors.borderStrong }]} />
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Select Language</Text>
-                <TouchableOpacity onPress={() => setShowLangModal(false)}>
-                  <Ionicons name="close" size={24} color={theme.colors.text} />
+                <TouchableOpacity
+                  onPress={() => setShowLangModal(false)}
+                  style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: theme.colors.surfaceTinted, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Ionicons name="close" size={18} color={theme.colors.text} />
                 </TouchableOpacity>
               </View>
               <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
@@ -1262,8 +1285,17 @@ export default function SettingsScreen() {
           animationType="fade"
           onRequestClose={() => setPinModalState((prev) => ({ ...prev, visible: false }))}
         >
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+          <View style={[styles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}>
+            <View style={[
+              styles.modalContent,
+              {
+                backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surface,
+                borderColor: theme.colors.glassBorder,
+                borderTopWidth: 1,
+              },
+              theme.shadows?.elevated,
+            ]}>
+              <View style={[styles.modalGrabHandle, { backgroundColor: theme.colors.borderStrong }]} />
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: theme.colors.text }]}>
                   {pinModalState.mode === 'set'
@@ -1272,8 +1304,11 @@ export default function SettingsScreen() {
                       ? 'Enter PIN to Remove'
                       : 'Enter Kids PIN'}
                 </Text>
-                <TouchableOpacity onPress={() => setPinModalState((prev) => ({ ...prev, visible: false }))}>
-                  <Ionicons name="close" size={24} color={theme.colors.text} />
+                <TouchableOpacity
+                  onPress={() => setPinModalState((prev) => ({ ...prev, visible: false }))}
+                  style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: theme.colors.surfaceTinted, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Ionicons name="close" size={18} color={theme.colors.text} />
                 </TouchableOpacity>
               </View>
               <TextInput
@@ -1310,7 +1345,7 @@ export default function SettingsScreen() {
                   }
                 }}
               >
-                <Text style={styles.smallBtnText}>Confirm</Text>
+                <Text style={[styles.smallBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Confirm</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1435,6 +1470,13 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 20,
     maxHeight: '80%',
+  },
+  modalGrabHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginBottom: 12,
   },
   modalHeader: {
     flexDirection: 'row',

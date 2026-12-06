@@ -1,11 +1,12 @@
 import React, { memo } from 'react';
-import { StyleSheet, View, Platform } from 'react-native';
+import { StyleSheet, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 
 /**
- * GlassCard — Unslopped Matte Card Container
- * Content-first, quiet container with crisp hairlines, neutral surface steps,
- * and zero battery-draining continuous animation loops or neon glows.
+ * GlassCard — ADM v9 Cinematic Glass Surface Container
+ * Layered depth with crisp specular rim borders, optional subtle card gradient,
+ * and cross-platform shadow presets from the active theme.
  *
  * Props:
  *   children      – card content
@@ -13,9 +14,7 @@ import { useTheme } from '../context/ThemeContext';
  *   intensity     – 'light' | 'default' | 'strong'
  *   elevated      – drop-shadow elevation
  *   dark          – dark-mode override
- *   shimmer       – ignored (unslopped: animated shimmers removed)
- *   variant       – 'default' | 'primary' | 'surface' — surface tint
- *   borderGlow    – ignored (unslopped: quiet hairline preserved)
+ *   variant       – 'default' | 'primary' | 'surface' | 'tinted' | 'featured'
  */
 
 const GlassCard = ({
@@ -30,31 +29,60 @@ const GlassCard = ({
 }) => {
   const { theme, isDark: contextIsDark } = useTheme();
   const isDark = dark || contextIsDark;
+  const c = theme?.colors || {};
 
-  let bg = theme.colors.cardBackground;
-  if (variant === 'primary') {
-    bg = theme.colors.primaryLight;
+  let bg = c.cardBackground;
+  let borderColor = c.cardBorder || c.glassBorder || 'rgba(255, 255, 255, 0.09)';
+  let gradColors = null;
+
+  if (variant === 'primary' || variant === 'featured') {
+    bg = c.surfaceTintedStrong || c.primaryLight;
+    borderColor = c.cardBorderActive || c.glassBorderGlow || c.primary;
+    gradColors = c.featuredCardGradient || c.cardGradient || null;
+  } else if (variant === 'tinted') {
+    bg = c.surfaceTinted || c.cardBackground;
+    borderColor = c.cardBorder || c.glassBorder;
   } else if (variant === 'surface') {
-    bg = theme.colors.surfaceElevated;
+    bg = c.surfaceElevated || c.cardBackgroundAlt;
+    gradColors = c.cardGradient || null;
+  } else if (intensity === 'light') {
+    bg = c.glassBackground || (isDark ? 'rgba(18, 23, 35, 0.68)' : 'rgba(255, 255, 255, 0.72)');
+    borderColor = c.glassBorder || borderColor;
+    gradColors = c.glassGradient || null;
+  } else if (intensity === 'strong') {
+    bg = c.glassBackgroundStrong || c.surfaceElevated;
+    borderColor = c.glassBorder || borderColor;
   } else {
-    if (intensity === 'light') {
-      bg = isDark ? '#0E1119' : 'rgba(255, 255, 255, 0.65)';
-    } else if (intensity === 'strong') {
-      bg = isDark ? '#161B28' : '#FFFFFF';
-    }
+    gradColors = c.cardGradient || null;
   }
 
-  const borderColor = theme.colors.border || 'rgba(255, 255, 255, 0.08)';
+  const shadowPreset = elevated ? (theme?.shadows?.card || styles.elevatedFallback) : null;
 
   return (
     <View
       style={[
         styles.container,
-        elevated && (isDark ? styles.elevatedDark : styles.elevated),
+        shadowPreset,
         { backgroundColor: bg, borderColor },
         style,
       ]}
     >
+      {Array.isArray(gradColors) && gradColors.length >= 2 && (
+        <LinearGradient
+          colors={gradColors}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0.4, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+      )}
+      <View
+        pointerEvents="none"
+        style={[
+          styles.topSpecularRim,
+          { backgroundColor: c.glassHighlight || 'rgba(255, 255, 255, 0.14)' },
+        ]}
+      />
       {children}
     </View>
   );
@@ -68,27 +96,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 16,
   },
-  elevated: {
-    ...Platform.select({
-      ios: {
-        shadowColor: 'rgba(0, 0, 0, 0.06)',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 1,
-        shadowRadius: 12,
-      },
-      android: { elevation: 3 },
-    }),
+  topSpecularRim: {
+    position: 'absolute',
+    top: 0,
+    left: 14,
+    right: 14,
+    height: StyleSheet.hairlineWidth,
+    opacity: 0.7,
   },
-  elevatedDark: {
-    ...Platform.select({
-      ios: {
-        shadowColor: 'rgba(0, 0, 0, 0.40)',
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.6,
-        shadowRadius: 16,
-      },
-      android: { elevation: 4 },
-    }),
+  elevatedFallback: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.45,
+    shadowRadius: 14,
+    elevation: 4,
   },
 });
 

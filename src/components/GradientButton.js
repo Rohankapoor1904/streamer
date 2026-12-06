@@ -81,11 +81,16 @@ const GradientButton = ({
       style={[
         styles.container,
         { transform: [{ scale: pressScale }] },
-        variant === 'glass' && {
-          backgroundColor: theme.colors.cardBackground,
-          borderColor: theme.colors.border,
-          borderWidth: 1,
-        },
+        variant !== 'glass' && !disabled && (theme.shadows?.accentGlow || null),
+        variant === 'glass'
+          ? {
+              backgroundColor: theme.colors.glassBackground,
+              borderColor: theme.colors.glassBorder || theme.colors.border,
+              borderWidth: 1,
+            }
+          : {
+              borderColor: theme.colors.glassHighlight || 'rgba(255, 255, 255, 0.16)',
+            },
         style,
       ]}
     >

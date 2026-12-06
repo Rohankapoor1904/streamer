@@ -21,6 +21,8 @@ import { FlashList } from '@shopify/flash-list';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { LinearGradient } from 'expo-linear-gradient';
+import AmbientGlow from '../components/AmbientGlow';
 import { getInbuiltAddons, fetchStreamsFromAddon, isStreamCapableAddon } from '../utils/addons';
 import { fetchMetaDetail } from '../utils/cinemeta';
 import { useDownloadApp } from '../context/DownloadContext';
@@ -185,8 +187,9 @@ const getQualityColor = (quality) => {
   return null;
 };
 
-const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongPress }) => {
+const StreamCardItem = React.memo(({ stream, index = -1, theme, selectedTab, onPlay, onLongPress }) => {
   const qColor = getQualityColor(stream.quality);
+  const isFeatured = index === 0;
   // Determine stream "type" for visual treatment using precomputed values
   const isDirectHttp = stream.isDirectHttp;
   const isLoopback = stream.isLoopback;
@@ -212,13 +215,15 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
     return raw;
   }, [stream.name, stream.addonName, stream.providerName, stream.addonId, selectedTab]);
 
-  const cardBorder = isCachedDebrid
-    ? 'rgba(163, 196, 168, 0.55)'   // sage border for cached debrid
-    : stream.isTorrent
-      ? 'rgba(142, 174, 198, 0.40)' // icy blue border for torrent
-      : isDirectHttp
-        ? 'rgba(163, 196, 168, 0.35)'// sage border for direct http
-        : 'rgba(255, 255, 255, 0.12)';
+  const cardBorder = isFeatured
+    ? (theme.colors.cardBorderActive || theme.colors.primary)
+    : isCachedDebrid
+      ? (theme.colors.successBorder || 'rgba(16, 185, 129, 0.45)')
+      : stream.isTorrent
+        ? (theme.colors.infoBorder || 'rgba(56, 189, 248, 0.35)')
+        : isDirectHttp
+          ? (theme.colors.successBorder || 'rgba(16, 185, 129, 0.32)')
+          : (theme.colors.cardBorder || theme.colors.glassBorder || theme.colors.border);
 
   const playIconBg = isCachedDebrid
     ? '#10B981'                     // emerald for cached
@@ -252,11 +257,27 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
 
   return (
     <AnimatedCard
-      style={[styles.streamCard, { backgroundColor: theme.colors.surface, borderColor: cardBorder }]}
+      style={[
+        styles.streamCard,
+        {
+          backgroundColor: isFeatured ? (theme.colors.surfaceTintedStrong || theme.colors.cardBackground) : theme.colors.cardBackground,
+          borderColor: cardBorder,
+          overflow: 'hidden',
+        },
+      ]}
       onPress={handlePress}
       onLongPress={handleLongPress}
       delayLongPress={2000}
     >
+      {isFeatured && Array.isArray(theme.colors.featuredCardGradient) && (
+        <LinearGradient
+          colors={theme.colors.featuredCardGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+      )}
       {/* Uncluttered Header: only play icon, title (full flex: 1), and primary quality badge on right */}
       <View style={styles.streamHeader}>
         <View style={[styles.playIconContainer, { backgroundColor: playIconBg }]}>
@@ -265,19 +286,24 @@ const StreamCardItem = React.memo(({ stream, theme, selectedTab, onPlay, onLongP
         <Text style={[styles.streamName, { color: theme.colors.text }]} numberOfLines={1}>
           {cleanDisplayName}
         </Text>
+        {isFeatured && (
+          <View style={[styles.qualityBadge, { backgroundColor: theme.colors.badgeBg || theme.colors.primaryLight, borderColor: theme.colors.badgeBorder || theme.colors.primary }]}>
+            <Text style={[styles.qualityText, { color: theme.colors.primary, fontWeight: '700' }]}>Top</Text>
+          </View>
+        )}
         {stream.quality && stream.quality !== 'Unknown' && (
           <View style={[
             styles.qualityBadge,
             stream.quality === '4K' || stream.quality === '2160p'
-              ? { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: 'rgba(245, 158, 11, 0.45)', borderWidth: 1 }
+              ? { backgroundColor: theme.colors.goldBg || 'rgba(245, 158, 11, 0.16)', borderColor: theme.colors.goldBorder || 'rgba(245, 158, 11, 0.45)', borderWidth: 1 }
               : qColor
                 ? { backgroundColor: qColor + '22', borderColor: qColor + '55' }
-                : { backgroundColor: theme.colors.chipNeutral }
+                : { backgroundColor: theme.colors.chipNeutral, borderColor: theme.colors.pillBorder || 'transparent' }
           ]}>
             <Text style={[
               styles.qualityText,
               (stream.quality === '4K' || stream.quality === '2160p')
-                ? { color: '#F59E0B', fontWeight: '600', letterSpacing: 0.2 }
+                ? { color: theme.colors.gold || '#F59E0B', fontWeight: '600', letterSpacing: 0.2 }
                 : qColor ? { color: qColor } : { color: theme.colors.textSecondary }
             ]}>
               {stream.quality}
@@ -1220,8 +1246,19 @@ const StreamListScreen = ({ route, navigation }) => {
     const stream = selectedStreamDetails;
     return (
       <Modal visible={true} transparent={true} animationType="slide" onRequestClose={() => setSelectedStreamDetails(null)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
+        <View style={[styles.modalOverlay, { backgroundColor: theme.colors.overlay || 'rgba(0,0,0,0.65)' }]}>
+          <View style={[
+            styles.modalContent,
+            theme.shadows?.elevated,
+            {
+              backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surfaceElevated,
+              borderTopColor: theme.colors.glassHighlight || theme.colors.glassBorder,
+              borderLeftColor: theme.colors.glassBorder,
+              borderRightColor: theme.colors.glassBorder,
+              borderWidth: 1,
+              borderBottomWidth: 0,
+            }
+          ]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Stream Details</Text>
               <TouchableOpacity onPress={() => setSelectedStreamDetails(null)}>
@@ -1357,9 +1394,10 @@ const StreamListScreen = ({ route, navigation }) => {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <AmbientGlow colors={theme.colors.backgroundGlowGradient} color={theme.colors.primary} height={240} />
 
       {/* Header Info */}
-      <View style={[styles.headerInfo, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.surfaceGlass || theme.colors.surface, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+      <View style={[styles.headerInfo, { borderBottomColor: theme.colors.cardBorder || theme.colors.border, backgroundColor: theme.colors.surfaceTinted || theme.colors.surfaceGlass || theme.colors.surface, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
         <View style={{ flex: 1 }}>
           <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>{meta.name}</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
@@ -1367,7 +1405,7 @@ const StreamListScreen = ({ route, navigation }) => {
               {streamType === 'series' ? `Season ${season} • Episode ${episode}` : (meta.year ? `${meta.year} • Movie` : 'Movie')}
             </Text>
             {(streams.length > 0 || sources.length > 0) && (
-              <View style={{ backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.glassBorderGlow, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+              <View style={{ backgroundColor: theme.colors.badgeBg || theme.colors.primaryLight, borderColor: theme.colors.badgeBorder || theme.colors.glassBorderGlow, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
                 <Text style={{ color: theme.colors.primary, fontSize: 11, fontWeight: '600' }}>
                   {streams.length > 0
                     ? `${streams.length} stream${streams.length === 1 ? '' : 's'} • ${sources.length} source${sources.length === 1 ? '' : 's'}`
@@ -1412,20 +1450,20 @@ const StreamListScreen = ({ route, navigation }) => {
                 <View style={{
                   flexDirection: 'row',
                   alignItems: 'center',
-                  backgroundColor: 'rgba(245, 158, 11, 0.12)',
-                  borderColor: 'rgba(245, 158, 11, 0.35)',
+                  backgroundColor: theme.colors.goldBg || 'rgba(245, 158, 11, 0.12)',
+                  borderColor: theme.colors.goldBorder || 'rgba(245, 158, 11, 0.35)',
                   borderWidth: 1,
                   borderRadius: 12,
                   padding: 12,
                   marginBottom: 14,
                   gap: 10,
                 }}>
-                  <Ionicons name="information-circle" size={20} color="#F59E0B" />
+                  <Ionicons name="information-circle" size={20} color={theme.colors.gold || '#F59E0B'} />
                   <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#F59E0B', marginBottom: 2 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: theme.colors.gold || '#F59E0B', marginBottom: 2 }}>
                       {unreleasedInfo.label || 'Upcoming Release'}
                     </Text>
-                    <Text style={{ fontSize: 11.5, color: 'rgba(255, 255, 255, 0.7)', lineHeight: 16 }}>
+                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, lineHeight: 16 }}>
                       This title has not been officially released yet. Any available streams may be trailers, teasers, or placeholders.
                     </Text>
                   </View>

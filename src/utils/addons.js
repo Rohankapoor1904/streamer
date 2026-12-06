@@ -326,11 +326,28 @@ export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
  * @param {AbortSignal} signal (Optional) Abort signal
  * @returns {Array} Array of stream objects tagged with the addon provider
  */
+export const extractBaseMediaId = (id) => {
+    if (id === undefined || id === null) return id;
+    const str = String(id).trim();
+    if (!str) return str;
+    const imdbEpisodeMatch = str.match(/^(tt\d+):\d+:\d+$/i);
+    if (imdbEpisodeMatch) return imdbEpisodeMatch[1];
+    const prefixedEpisodeMatch = str.match(/^([a-z][a-z0-9_-]*:[^:]+):\d+:\d+$/i);
+    if (prefixedEpisodeMatch) return prefixedEpisodeMatch[1];
+    if (/^(tt\d+):/i.test(str)) {
+        return str.split(':')[0];
+    }
+    return str;
+};
+
 export const fetchStreamsFromAddon = async (addon, type, id, season, episode, signal) => {
     // Hoist queryId and cacheKey before the try block so the outer catch can
     // safely call inflightRequests.delete(cacheKey) without a ReferenceError.
-    const baseId = id ? String(id).split(':')[0] : id;
-    const queryId = type === 'series' && season && episode
+    const baseId = extractBaseMediaId(id);
+    const hasEpisodeCoords =
+        season !== undefined && season !== null && String(season).trim() !== '' &&
+        episode !== undefined && episode !== null && String(episode).trim() !== '';
+    const queryId = type === 'series' && hasEpisodeCoords
         ? `${baseId}:${season}:${episode}`
         : id;
     const cacheKey = `${addon?.id || 'addon'}:${type}:${queryId}`;
@@ -595,6 +612,7 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
 
     let totalStreamsFound = 0;
     let searchComplete = false;
+    const allStreams = [];
 
     if (signal?.aborted) return [];
 
@@ -632,21 +650,46 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
             return [];
         }
 
+        let timeoutTimer = null;
+        let timeoutOnAbort = null;
         const timeoutPromise = new Promise((_, reject) => {
-            let t;
-            const onAbort = () => {
-                clearTimeout(t);
-                removeAbortListener(signal, onAbort);
+            timeoutOnAbort = () => {
+                clearTimeout(timeoutTimer);
+                removeAbortListener(signal, timeoutOnAbort);
                 reject(new Error('Addon aborted'));
             };
-            t = setTimeout(() => {
-                removeAbortListener(signal, onAbort);
+            timeoutTimer = setTimeout(() => {
+                removeAbortListener(signal, timeoutOnAbort);
                 reject(new Error('Addon timeout'));
             }, ADDON_TIMEOUT_MS);
             if (signal) {
-                addAbortListener(signal, onAbort);
+                addAbortListener(signal, timeoutOnAbort);
             }
         });
+        const clearAddonTimer = () => {
+            if (timeoutTimer) {
+                clearTimeout(timeoutTimer);
+                timeoutTimer = null;
+            }
+            if (timeoutOnAbort) {
+                removeAbortListener(signal, timeoutOnAbort);
+                timeoutOnAbort = null;
+            }
+        };
+
+        let streamedChunkCount = 0;
+        const recordStreams = (chunk) => {
+            if (!Array.isArray(chunk) || chunk.length === 0) return;
+            allStreams.push(...chunk);
+            streamedChunkCount += chunk.length;
+            totalStreamsFound += chunk.length;
+            if (totalStreamsFound >= MAX_STREAMS) {
+                searchComplete = true;
+            }
+            if (onStreamFound && !signal?.aborted) {
+                onStreamFound(chunk);
+            }
+        };
 
         const addonPromise = (async () => {
             try {
@@ -667,44 +710,38 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
                 }
 
                 if (typeof activeResolver === 'function') {
+                    const resolverOnStreamFound = (chunk) => {
+                        recordStreams(chunk);
+                    };
                     const streams = await activeResolver({
                         type,
                         id,
                         season,
                         episode,
                         gatewayIp,
-                        onStreamFound,
+                        onStreamFound: resolverOnStreamFound,
                         signal
                     });
                     if (signal?.aborted) return [];
-                    // Count toward the global cap even after searchComplete —
-                    // late deliveries from already-running resolvers are still
-                    // valuable and are delivered via onStreamFound below.
-                    if (streams && streams.length > 0) {
-                        totalStreamsFound += streams.length;
-                        if (totalStreamsFound >= MAX_STREAMS) {
-                            searchComplete = true;
-                        }
+                    if (streamedChunkCount === 0 && Array.isArray(streams) && streams.length > 0) {
+                        recordStreams(streams);
                     }
                     return streams || [];
                 }
 
                 const streams = await fetchStreamsFromAddon({ ...addon, gatewayIp }, type, id, season, episode, signal);
                 if (signal?.aborted) return [];
-                // Deliver even after the global cutoff fired — searchComplete only
-                // stops NEW addons from starting. An addon that already finished
-                // its fetch must not have its streams silently dropped.
-                if (streams && streams.length > 0 && onStreamFound) {
+                if (Array.isArray(streams) && streams.length > 0) {
+                    allStreams.push(...streams);
                     totalStreamsFound += streams.length;
-                    // Yield to UI before flushing streams
-                    await new Promise(resolve => setTimeout(resolve, 16));
-                    if (!signal?.aborted) {
-                        onStreamFound(streams);
-                    }
-
-                    // Check for early termination
                     if (totalStreamsFound >= MAX_STREAMS) {
                         searchComplete = true;
+                    }
+                    if (onStreamFound) {
+                        await new Promise(resolve => setTimeout(resolve, 16));
+                        if (!signal?.aborted) {
+                            onStreamFound(streams);
+                        }
                     }
                 }
                 return streams || [];
@@ -717,57 +754,53 @@ export const searchAllAddons = async (addonList, type, id, season, episode, onSt
         try {
             return await Promise.race([addonPromise, timeoutPromise]);
         } catch (e) {
-            // Timeout or error - return empty array
             return [];
+        } finally {
+            clearAddonTimer();
         }
     });
 
     // Global timeout wrapper for all searches
+    let globalTimer = null;
+    let globalOnAbort = null;
     const globalTimeoutPromise = new Promise((resolve) => {
         if (signal?.aborted) {
             searchComplete = true;
             resolve([]);
             return;
         }
-        let t;
-        const onAbort = () => {
-            clearTimeout(t);
-            removeAbortListener(signal, onAbort);
+        globalOnAbort = () => {
+            clearTimeout(globalTimer);
+            removeAbortListener(signal, globalOnAbort);
             searchComplete = true;
             resolve([]);
         };
-        t = setTimeout(() => {
-            removeAbortListener(signal, onAbort);
+        globalTimer = setTimeout(() => {
+            removeAbortListener(signal, globalOnAbort);
             searchComplete = true;
             resolve([]);
         }, GLOBAL_TIMEOUT_MS);
         if (signal) {
-            addAbortListener(signal, onAbort);
+            addAbortListener(signal, globalOnAbort);
         }
     });
 
-    // Aggregate all successful streams into one flat array
-    const allStreams = [];
-
     try {
-        // Race between all addon searches and global timeout
         await Promise.race([
-            Promise.all(
-                promises.map(p => p.catch(() => {
-                    // Silent catch - errors already logged
-                    return [];
-                }))
-            ).then(results => {
-                results.forEach(result => {
-                    if (Array.isArray(result) && result.length > 0) {
-                        allStreams.push(...result);
-                    }
-                });
-            }),
-            globalTimeoutPromise
+            Promise.allSettled(promises),
+            globalTimeoutPromise,
         ]);
     } catch (error) {
         console.error('[searchAllAddons] Fatal error:', error.message);
+    } finally {
+        if (globalTimer) {
+            clearTimeout(globalTimer);
+            globalTimer = null;
+        }
+        if (globalOnAbort) {
+            removeAbortListener(signal, globalOnAbort);
+            globalOnAbort = null;
+        }
     }
 
     return allStreams;

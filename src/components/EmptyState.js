@@ -17,11 +17,13 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
   const text = colors.text || '#F8FAFC';
   const muted = colors.textSecondary || '#94A3B8';
   const primary = colors.primary || '#3B82F6';
-  const chipBg = colors.surfaceElevated || 'rgba(255, 255, 255, 0.05)';
+  const chipBg = colors.surfaceTintedStrong || colors.surfaceElevated || 'rgba(255, 255, 255, 0.06)';
+  const chipBorder = colors.badgeBorder || colors.glassBorder || 'rgba(255, 255, 255, 0.12)';
+  const actionText = colors.onPrimary || '#FFFFFF';
 
   return (
     <View style={styles.wrap}>
-      <View style={[styles.iconWrap, { backgroundColor: chipBg, borderColor: 'rgba(255, 255, 255, 0.08)' }]}>
+      <View style={[styles.iconWrap, { backgroundColor: chipBg, borderColor: chipBorder }]}>
         <Ionicons name={icon} size={30} color={primary} />
       </View>
       {title ? <Text style={[styles.title, { color: text }]}>{title}</Text> : null}
@@ -32,7 +34,7 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
         <Text
           style={[
             styles.actionBtn,
-            { color: '#FFFFFF', backgroundColor: primary },
+            { color: actionText, backgroundColor: primary },
           ]}
           onPress={action.onPress}
         >

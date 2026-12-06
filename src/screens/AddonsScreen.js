@@ -402,14 +402,21 @@ export default function AddonsScreen() {
             style={[
               styles.addonCard,
               {
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
-                shadowColor: theme.colors.cardShadow,
+                backgroundColor: theme.colors.cardBackground,
+                borderColor: theme.colors.cardBorder,
               },
+              theme.shadows?.sm,
             ]}
           >
+            <LinearGradient
+              colors={theme.colors.cardGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
             <View style={styles.repoHeaderRow}>
-              <View style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+              <View style={[styles.iconContainer, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder }]}>
                 <Ionicons name="git-branch-outline" size={20} color={theme.colors.primary} />
               </View>
               <View style={styles.addonTitleBlock}>
@@ -426,7 +433,7 @@ export default function AddonsScreen() {
 
             <View style={styles.presetRow}>
               <TouchableOpacity
-                style={[styles.presetChip, { backgroundColor: theme.colors.chipNeutral, borderColor: theme.colors.border }]}
+                style={[styles.presetChip, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder }]}
                 onPress={() => setNewProviderSourceUrl('vega-org')}
               >
                 <Ionicons name="shield-checkmark-outline" size={12} color={theme.colors.primary} />
@@ -489,8 +496,8 @@ export default function AddonsScreen() {
                 end={{ x: 1, y: 0 }}
                 style={styles.primaryBtnGradient}
               >
-                <Ionicons name="checkmark-done" size={15} color="#FFFFFF" />
-                <Text style={styles.primaryBtnText}>Switch Repository</Text>
+                <Ionicons name="checkmark-done" size={15} color={theme.colors.onPrimary || '#FFFFFF'} />
+                <Text style={[styles.primaryBtnText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Switch Repository</Text>
               </LinearGradient>
             </TouchableOpacity>
           </View>
@@ -498,7 +505,7 @@ export default function AddonsScreen() {
           {/* Action Buttons Bar: Sync & Enable All */}
           <View style={styles.actionGridRow}>
             <TouchableOpacity
-              style={[styles.halfActionBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[styles.halfActionBtn, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}
               disabled={isSyncingAll}
               onPress={async () => {
                 setIsSyncingAll(true);
@@ -524,7 +531,7 @@ export default function AddonsScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.halfActionBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[styles.halfActionBtn, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}
               onPress={async () => {
                 await enableAllProviders();
                 Alert.alert('Enabled', 'All installed scrapers are now active.');
@@ -595,15 +602,22 @@ export default function AddonsScreen() {
         style={[
           styles.addonCard,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.border,
-            shadowColor: theme.colors.cardShadow,
+            backgroundColor: theme.colors.cardBackground,
+            borderColor: theme.colors.cardBorder,
             marginTop: 8,
           },
+          theme.shadows?.sm,
         ]}
       >
+        <LinearGradient
+          colors={theme.colors.cardGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
         <View style={styles.repoHeaderRow}>
-          <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+          <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder }]}>
             <Ionicons name="star-outline" size={20} color={theme.colors.primary} />
           </AnimatedIconContainer>
           <View style={styles.addonTitleBlock}>
@@ -661,11 +675,11 @@ export default function AddonsScreen() {
                       style={styles.recommendedInstallGradient}
                     >
                       {isInstalling ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
+                        <ActivityIndicator size="small" color={theme.colors.onPrimary || '#FFFFFF'} />
                       ) : (
                         <>
-                          <Ionicons name="add-circle-outline" size={13} color="#FFFFFF" />
-                          <Text style={styles.recommendedInstallText}>Install</Text>
+                          <Ionicons name="add-circle-outline" size={13} color={theme.colors.onPrimary || '#FFFFFF'} />
+                          <Text style={[styles.recommendedInstallText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Install</Text>
                         </>
                       )}
                     </LinearGradient>
@@ -682,15 +696,22 @@ export default function AddonsScreen() {
         style={[
           styles.addonCard,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.border,
-            shadowColor: theme.colors.cardShadow,
+            backgroundColor: theme.colors.cardBackground,
+            borderColor: theme.colors.cardBorder,
             marginTop: 8,
           },
+          theme.shadows?.sm,
         ]}
       >
+        <LinearGradient
+          colors={theme.colors.cardGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
         <View style={styles.repoHeaderRow}>
-          <View style={[styles.iconContainer, { backgroundColor: theme.colors.primaryLight }]}>
+          <View style={[styles.iconContainer, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder }]}>
             <Ionicons name="link-outline" size={20} color={theme.colors.primary} />
           </View>
           <View style={styles.addonTitleBlock}>
@@ -757,11 +778,11 @@ export default function AddonsScreen() {
             style={styles.primaryBtnGradient}
           >
             {isInstallingCustom ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
+              <ActivityIndicator size="small" color={theme.colors.onPrimary || '#FFFFFF'} />
             ) : (
               <>
-                <Ionicons name="add-circle-outline" size={15} color="#FFFFFF" />
-                <Text style={styles.primaryBtnText}>Install Manifest</Text>
+                <Ionicons name="add-circle-outline" size={15} color={theme.colors.onPrimary || '#FFFFFF'} />
+                <Text style={[styles.primaryBtnText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Install Manifest</Text>
               </>
             )}
           </LinearGradient>
@@ -828,12 +849,18 @@ export default function AddonsScreen() {
           style={[
             styles.addonCard,
             {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              shadowColor: theme.colors.cardShadow,
+              backgroundColor: theme.colors.cardBackground,
+              borderColor: isInstalled ? theme.colors.cardBorderActive : theme.colors.cardBorder,
             },
           ]}
         >
+          <LinearGradient
+            colors={theme.colors.cardGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
           <View style={styles.addonHeader}>
             <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: palette.bg, borderColor: palette.border }]}>
               <Text style={[styles.scraperMonogram, { color: palette.text }]}>{initials}</Text>
@@ -916,11 +943,11 @@ export default function AddonsScreen() {
                   style={styles.primaryBtnGradient}
                 >
                   {isInstalling ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color={theme.colors.onPrimary || '#FFFFFF'} />
                   ) : (
                     <>
-                      <Ionicons name="cloud-download-outline" size={14} color="#FFFFFF" />
-                      <Text style={styles.primaryBtnText}>Install Scraper</Text>
+                      <Ionicons name="cloud-download-outline" size={14} color={theme.colors.onPrimary || '#FFFFFF'} />
+                      <Text style={[styles.primaryBtnText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Install Scraper</Text>
                     </>
                   )}
                 </LinearGradient>
@@ -939,14 +966,20 @@ export default function AddonsScreen() {
           style={[
             styles.addonCard,
             {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              shadowColor: theme.colors.cardShadow,
+              backgroundColor: theme.colors.cardBackground,
+              borderColor: installed ? theme.colors.successBorder : theme.colors.cardBorder,
             },
           ]}
         >
+          <LinearGradient
+            colors={theme.colors.cardGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
           <View style={styles.addonHeader}>
-            <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
+            <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder }]}>
               <AddonLogo uri={c.logo} isCommunity={true} theme={theme} />
             </AnimatedIconContainer>
             <View style={styles.addonTitleBlock}>
@@ -1008,11 +1041,11 @@ export default function AddonsScreen() {
                   style={styles.primaryBtnGradient}
                 >
                   {installingUrls.includes(c.url) ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color={theme.colors.onPrimary || '#FFFFFF'} />
                   ) : (
                     <>
-                      <Ionicons name="add-circle-outline" size={15} color="#FFFFFF" />
-                      <Text style={styles.primaryBtnText}>Install Addon</Text>
+                      <Ionicons name="add-circle-outline" size={15} color={theme.colors.onPrimary || '#FFFFFF'} />
+                      <Text style={[styles.primaryBtnText, { color: theme.colors.onPrimary || '#FFFFFF' }]}>Install Addon</Text>
                     </>
                   )}
                 </LinearGradient>
@@ -1032,12 +1065,18 @@ export default function AddonsScreen() {
           style={[
             styles.addonCard,
             {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              shadowColor: theme.colors.cardShadow,
+              backgroundColor: theme.colors.cardBackground,
+              borderColor: isEnabled ? theme.colors.cardBorderActive : theme.colors.cardBorder,
             },
           ]}
         >
+          <LinearGradient
+            colors={theme.colors.cardGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
           <View style={styles.addonHeader}>
             <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: palette.bg, borderColor: palette.border }]}>
               <Text style={[styles.scraperMonogram, { color: palette.text }]}>{initials}</Text>
@@ -1099,14 +1138,20 @@ export default function AddonsScreen() {
           style={[
             styles.addonCard,
             {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              shadowColor: theme.colors.cardShadow,
+              backgroundColor: theme.colors.cardBackground,
+              borderColor: theme.colors.cardBorder,
             },
           ]}
         >
+          <LinearGradient
+            colors={theme.colors.cardGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
           <View style={styles.addonHeader}>
-            <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.chipNeutral }]}>
+            <AnimatedIconContainer style={[styles.iconContainer, { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.cardBorder }]}>
               <AddonLogo uri={addon.logo} isCommunity={false} theme={theme} />
             </AnimatedIconContainer>
             <View style={styles.addonTitleBlock}>
@@ -1115,7 +1160,7 @@ export default function AddonsScreen() {
                   {addon.name}
                 </Text>
                 {isBuiltin ? (
-                  <View style={[styles.builtinBadge, { backgroundColor: theme.colors.primaryLight, borderColor: `${theme.colors.primary}55` }]}>
+                  <View style={[styles.builtinBadge, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder }]}>
                     <Text style={[styles.builtinBadgeText, { color: theme.colors.primary }]}>Built-in</Text>
                   </View>
                 ) : (
@@ -1195,7 +1240,7 @@ export default function AddonsScreen() {
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} backgroundColor={theme.colors.background} />
 
-      <AmbientGlow color={theme.colors.primary} />
+      <AmbientGlow colors={theme.colors.backgroundGlowGradient} color={theme.colors.primary} />
 
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1213,7 +1258,7 @@ export default function AddonsScreen() {
             </View>
 
             <TouchableOpacity
-              style={[styles.refreshBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[styles.refreshBtn, { backgroundColor: theme.colors.glassBackground, borderColor: theme.colors.glassBorder }, theme.shadows?.sm]}
               onPress={handleRefresh}
               disabled={isRefreshing}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -1231,9 +1276,10 @@ export default function AddonsScreen() {
             style={[
               styles.searchBar,
               {
-                backgroundColor: theme.colors.surface,
-                borderColor: isSearchFocused ? (theme.colors.glassBorderGlow || theme.colors.primary) : theme.colors.border,
+                backgroundColor: theme.colors.glassBackground,
+                borderColor: isSearchFocused ? theme.colors.cardBorderActive : theme.colors.glassBorder,
               },
+              isSearchFocused ? theme.shadows?.sm : null,
             ]}
           >
             <Ionicons
@@ -1280,8 +1326,8 @@ export default function AddonsScreen() {
                   style={[
                     styles.filterCapsule,
                     isFilterActive
-                      ? { backgroundColor: theme.colors.primaryLight, borderColor: theme.colors.primary }
-                      : { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                      ? { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.cardBorderActive }
+                      : { backgroundColor: theme.colors.surfaceTinted, borderColor: theme.colors.pillBorder },
                   ]}
                   activeOpacity={0.75}
                   onPress={() => {
@@ -1310,7 +1356,7 @@ export default function AddonsScreen() {
                       <Text
                         style={[
                           styles.filterBadgeText,
-                          { color: isFilterActive ? '#FFFFFF' : theme.colors.textSecondary },
+                          { color: isFilterActive ? (theme.colors.onPrimary || '#FFFFFF') : theme.colors.textSecondary },
                         ]}
                       >
                         {count}

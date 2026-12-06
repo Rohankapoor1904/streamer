@@ -9,6 +9,10 @@ const PORT = Number(process.env.PORT || 9999);
 const DOWNLOAD_PATH = path.resolve(__dirname, 'torrent_cache');
 const IDLE_TIMEOUT_MS = Number(process.env.IDLE_TIMEOUT_MS || 1000 * 60 * 10);
 const READY_TIMEOUT_MS = Number(process.env.READY_TIMEOUT_MS || 60000);
+const STORE_CACHE_SLOTS = 140;
+const SEEK_CRITICAL_BYTES = 12 * 1024 * 1024;
+const SEEK_LOOKAHEAD_BYTES = 25 * 1024 * 1024;
+const INITIAL_WINDOW_BYTES = 20 * 1024 * 1024;
 
 const DEFAULT_TRACKERS = [
   'http://tracker.opentrackr.org:1337/announce',
@@ -101,7 +105,9 @@ const waitForReady = (torrent, timeoutMs = READY_TIMEOUT_MS) =>
   });
 
 const chooseFile = (torrent, fileIdx) => {
-  if (typeof fileIdx !== 'undefined' && Number.isInteger(Number(fileIdx))) {
+  if (!torrent || !Array.isArray(torrent.files) || torrent.files.length === 0) return null;
+  const hasExplicitIdx = fileIdx !== undefined && fileIdx !== null && String(fileIdx).trim() !== '';
+  if (hasExplicitIdx && Number.isInteger(Number(fileIdx))) {
     const idx = Number(fileIdx);
     if (torrent.files[idx]) return torrent.files[idx];
   }
@@ -112,6 +118,123 @@ const chooseFile = (torrent, fileIdx) => {
     if (match) return match;
   }
   return sorted[0] || null;
+};
+
+const evictIdleTorrents = (exceptInfoHash = '') => {
+  for (const [key, entry] of activeTorrents.entries()) {
+    if (exceptInfoHash && key === exceptInfoHash) continue;
+    if ((entry?.activeStreams || 0) > 0 || (entry?.pendingPrepares || 0) > 0) continue;
+    destroyManagedTorrent(key);
+  }
+};
+
+const computeSeekPieceWindow = ({ fileOffset, fileLength, pieceLength, rangeStart = 0, rangeEnd = null }) => {
+  if (!pieceLength || pieceLength <= 0 || !fileLength || fileLength <= 0) return null;
+  const startPiece = Math.floor(fileOffset / pieceLength);
+  const endPiece = Math.max(startPiece, Math.ceil((fileOffset + fileLength) / pieceLength) - 1);
+  const safeRangeStart = Math.max(0, Math.min(fileLength - 1, Number(rangeStart) || 0));
+  const safeRangeEnd = rangeEnd === null || rangeEnd === undefined
+    ? fileLength - 1
+    : Math.max(safeRangeStart, Math.min(fileLength - 1, Number(rangeEnd) || safeRangeStart));
+
+  const reqStartPiece = Math.max(startPiece, Math.floor((fileOffset + safeRangeStart) / pieceLength));
+  const reqEndPiece = Math.min(endPiece, Math.floor((fileOffset + safeRangeEnd) / pieceLength));
+
+  const targetCriticalPieces = pieceLength >= 2 * 1024 * 1024
+    ? Math.min(12, Math.max(4, Math.ceil(SEEK_CRITICAL_BYTES / pieceLength)))
+    : Math.max(8, Math.min(12, Math.ceil(SEEK_CRITICAL_BYTES / pieceLength)));
+  const criticalEndPiece = Math.min(endPiece, reqStartPiece + targetCriticalPieces - 1);
+
+  const lookaheadPieces = Math.max(targetCriticalPieces, Math.ceil(SEEK_LOOKAHEAD_BYTES / pieceLength));
+  const lookaheadEndPiece = Math.min(endPiece, reqStartPiece + lookaheadPieces - 1);
+
+  return {
+    startPiece,
+    endPiece,
+    reqStartPiece,
+    reqEndPiece,
+    criticalStartPiece: reqStartPiece,
+    criticalEndPiece,
+    lookaheadStartPiece: reqStartPiece,
+    lookaheadEndPiece,
+  };
+};
+
+const prioritizeInitialFileWindows = (managed, file) => {
+  const torrent = managed?.torrent;
+  if (!torrent || !file || managed._headTailFile === file) return;
+  if (Array.isArray(managed._headTailRanges) && typeof torrent.deselect === 'function') {
+    managed._headTailRanges.forEach(([s, e]) => {
+      try { torrent.deselect(s, e, true); } catch (_) { }
+    });
+  }
+  managed._headTailRanges = [];
+  managed._headTailFile = file;
+  const pieceLength = torrent.pieceLength;
+  if (!pieceLength || file.length <= 0) return;
+
+  const startPiece = Math.floor(file.offset / pieceLength);
+  const endPiece = Math.ceil((file.offset + file.length) / pieceLength) - 1;
+  const initialPieces = Math.min(
+    Math.ceil(INITIAL_WINDOW_BYTES / pieceLength),
+    Math.max(1, endPiece - startPiece + 1)
+  );
+  try {
+    if (startPiece <= endPiece) {
+      const headEnd = Math.min(endPiece, startPiece + initialPieces - 1);
+      torrent.select(startPiece, headEnd, true);
+      managed._headTailRanges.push([startPiece, headEnd]);
+      if (typeof torrent.critical === 'function') {
+        torrent.critical(startPiece, Math.min(endPiece, startPiece + Math.min(11, initialPieces - 1)));
+      }
+    }
+    if (endPiece >= startPiece + initialPieces) {
+      const tailStart = Math.max(startPiece, endPiece - initialPieces + 1);
+      torrent.select(tailStart, endPiece, true);
+      managed._headTailRanges.push([tailStart, endPiece]);
+    }
+  } catch (_) { }
+};
+
+const prioritizeStreamRange = (managed, file, rangeStart, rangeEnd) => {
+  const torrent = managed?.torrent;
+  if (!torrent || !file) return null;
+  const win = computeSeekPieceWindow({
+    fileOffset: file.offset || 0,
+    fileLength: file.length || 0,
+    pieceLength: torrent.pieceLength,
+    rangeStart,
+    rangeEnd,
+  });
+  if (!win) return null;
+
+  if (!managed.seekSelections) {
+    managed.seekSelections = new Map();
+  }
+  const fileKey = file.path || file.name || String(file.offset || 0);
+  const prev = managed.seekSelections.get(fileKey);
+
+  try {
+    if (
+      prev &&
+      (prev.startPiece !== win.lookaheadStartPiece || prev.endPiece !== win.lookaheadEndPiece) &&
+      typeof torrent.deselect === 'function'
+    ) {
+      torrent.deselect(prev.startPiece, prev.endPiece, true);
+    }
+    if (typeof torrent.critical === 'function') {
+      torrent.critical(win.criticalStartPiece, win.criticalEndPiece);
+    }
+    if (typeof torrent.select === 'function') {
+      torrent.select(win.lookaheadStartPiece, win.lookaheadEndPiece, true);
+    }
+    managed.seekSelections.set(fileKey, {
+      startPiece: win.lookaheadStartPiece,
+      endPiece: win.lookaheadEndPiece,
+    });
+  } catch (_) { }
+
+  return win;
 };
 
 const deleteTorrentFiles = (torrent) => {
@@ -185,6 +308,8 @@ const getOrCreateManaged = async (infoHash, trackers = []) => {
   }
 
   const createPromise = (async () => {
+    evictIdleTorrents(infoHash);
+
     let torrent = client.get(infoHash);
     if (!torrent) {
       const magnet = buildMagnet(infoHash, trackers);
@@ -192,7 +317,7 @@ const getOrCreateManaged = async (infoHash, trackers = []) => {
         path: DOWNLOAD_PATH,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
         strategy: 'sequential',
-        storeCacheSlots: 50
+        storeCacheSlots: STORE_CACHE_SLOTS,
       });
     }
 
@@ -200,8 +325,12 @@ const getOrCreateManaged = async (infoHash, trackers = []) => {
       torrent,
       lastAccess: Date.now(),
       activeStreams: 0,
+      pendingPrepares: 0,
       readyPromise: waitForReady(torrent),
       lastError: '',
+      seekSelections: new Map(),
+      _selectedFile: null,
+      _headTailFile: null,
     };
 
     torrent.on('done', () => {
@@ -236,14 +365,21 @@ app.get('/api/stream', async (req, res) => {
   const trackers = parseTrackers(req.query);
 
   let managed;
+  let countedPrepare = false;
   try {
     managed = await getOrCreateManaged(infoHash, trackers);
     managed.lastAccess = Date.now();
+    managed.pendingPrepares = (managed.pendingPrepares || 0) + 1;
+    countedPrepare = true;
     await Promise.race([
       managed.readyPromise,
       new Promise((_, reject) => setTimeout(() => reject(new Error('TORRENT_READY_TIMEOUT')), READY_TIMEOUT_MS)),
     ]);
   } catch (error) {
+    if (managed && countedPrepare) {
+      managed.pendingPrepares = Math.max(0, (managed.pendingPrepares || 1) - 1);
+      countedPrepare = false;
+    }
     if (String(error?.message || '').includes('TORRENT_READY_TIMEOUT')) {
       destroyManagedTorrent(infoHash);
       res.status(504).send('Torrent metadata timed out');
@@ -254,49 +390,50 @@ app.get('/api/stream', async (req, res) => {
     return;
   }
 
+  const releasePrepare = () => {
+    if (managed && countedPrepare) {
+      managed.pendingPrepares = Math.max(0, (managed.pendingPrepares || 1) - 1);
+      countedPrepare = false;
+    }
+  };
+
   const torrent = managed.torrent;
   const file = chooseFile(torrent, fileIdx);
   if (!file) {
+    releasePrepare();
     res.status(404).send('File not found in torrent');
     return;
   }
 
-  // Deselect all OTHER files so WebTorrent focuses bandwidth on the target file only.
-  // Then explicitly select the chosen file so its pieces are actively downloaded.
-  try {
-    if (Array.isArray(torrent.files)) {
-      torrent.files.forEach((f) => {
-        if (f && f !== file && typeof f.deselect === 'function') {
-          f.deselect();
-        }
-      });
-    }
-    if (typeof file.select === 'function') {
-      file.select();
-    }
-  } catch (_) { }
-
-  // Prioritize start/end pieces for faster first frame and metadata reads.
-  const pieceLength = torrent.pieceLength;
-  if (pieceLength && file.length > 0) {
-    const startPiece = Math.floor(file.offset / pieceLength);
-    const endPiece = Math.ceil((file.offset + file.length) / pieceLength) - 1;
-    const twentyMBPieces = Math.ceil((20 * 1024 * 1024) / pieceLength);
-    const piecesToSelect = Math.min(twentyMBPieces, Math.max(1, endPiece - startPiece + 1));
-
+  // Deselect all OTHER files only when switching onto a new file so WebTorrent
+  // focuses bandwidth on the active episode without wiping seek selections on replay.
+  if (managed._selectedFile !== file) {
+    managed._selectedFile = file;
     try {
-      if (startPiece <= endPiece) {
-        torrent.select(startPiece, Math.min(endPiece, startPiece + piecesToSelect - 1), true);
-        torrent.critical(startPiece, Math.min(endPiece, startPiece + Math.min(12, piecesToSelect)));
+      if (managed.seekSelections && managed.seekSelections.size > 0 && typeof torrent.deselect === 'function') {
+        for (const prev of managed.seekSelections.values()) {
+          torrent.deselect(prev.startPiece, prev.endPiece, true);
+        }
+        managed.seekSelections.clear();
       }
-      if (endPiece >= startPiece + piecesToSelect) {
-        torrent.select(Math.max(startPiece, endPiece - piecesToSelect + 1), endPiece, true);
+      if (Array.isArray(torrent.files)) {
+        torrent.files.forEach((f) => {
+          if (f && f !== file && typeof f.deselect === 'function') {
+            f.deselect();
+          }
+        });
+      }
+      if (typeof file.select === 'function') {
+        file.select();
       }
     } catch (_) { }
   }
 
+  prioritizeInitialFileWindows(managed, file);
+
   managed.activeStreams += 1;
   managed.lastAccess = Date.now();
+  releasePrepare();
 
   let streamClosed = false;
   const finishStream = () => {
@@ -319,26 +456,62 @@ app.get('/api/stream', async (req, res) => {
   };
 
   const pipeStream = (readStream) => {
-    req.once('close', () => {
-      try { readStream.destroy(); } catch (_) { }
-    });
-    res.once('close', () => {
-      try { readStream.destroy(); } catch (_) { }
+    const abortRead = () => {
+      try {
+        if (readStream && typeof readStream.destroy === 'function' && !readStream.destroyed) {
+          readStream.destroy();
+        }
+      } catch (_) { }
       finishStream();
+    };
+    const cleanupListeners = () => {
+      req.removeListener('aborted', abortRead);
+      req.removeListener('close', abortRead);
+      res.removeListener('close', abortRead);
+      res.removeListener('error', onResError);
+    };
+    const onResError = (error) => {
+      const code = error?.code || '';
+      if (code !== 'ECONNRESET' && code !== 'ERR_STREAM_PREMATURE_CLOSE' && !streamClosed) {
+        console.warn('Torrent response stream error:', error?.message || error);
+      }
+      abortRead();
+      cleanupListeners();
+    };
+
+    req.once('aborted', abortRead);
+    req.once('close', abortRead);
+    res.once('close', () => {
+      abortRead();
+      cleanupListeners();
+    });
+    res.once('error', onResError);
+    readStream.once('end', () => {
+      finishStream();
+      cleanupListeners();
+    });
+    readStream.once('close', () => {
+      finishStream();
+      cleanupListeners();
     });
     readStream.once('error', (error) => {
-      console.warn('Torrent read stream error:', error?.message || error);
+      const code = error?.code || '';
+      if (code !== 'ERR_STREAM_PREMATURE_CLOSE' && code !== 'ECONNRESET') {
+        console.warn('Torrent read stream error:', error?.message || error);
+      }
       if (!res.headersSent) {
-        res.status(500).send('Failed to read torrent stream');
+        try { res.status(500).send('Failed to read torrent stream'); } catch (_) { }
       } else {
-        try { res.destroy(error); } catch (_) { }
+        try { if (!res.destroyed) res.destroy(); } catch (_) { }
       }
       finishStream();
+      cleanupListeners();
     });
     readStream.pipe(res);
   };
 
   if (!range) {
+    prioritizeStreamRange(managed, file, 0, Math.min(total - 1, SEEK_LOOKAHEAD_BYTES - 1));
     writeHeaders(200, { 'Content-Length': total });
     pipeStream(file.createReadStream());
     return;
@@ -359,6 +532,8 @@ app.get('/api/stream', async (req, res) => {
 
   const { start, end } = ranges[0];
   const chunkSize = end - start + 1;
+
+  prioritizeStreamRange(managed, file, start, end);
 
   writeHeaders(206, {
     'Content-Range': `bytes ${start}-${end}/${total}`,
@@ -407,17 +582,34 @@ app.get('/api/destroy', (req, res) => {
   res.json({ ok: true, destroyed: true });
 });
 
-setInterval(() => {
-  const current = Date.now();
-  for (const [key, managed] of activeTorrents.entries()) {
-    if (managed.activeStreams > 0) continue;
-    if (current - managed.lastAccess <= IDLE_TIMEOUT_MS) continue;
-    console.log(`Destroying idle torrent ${key}`);
-    destroyManagedTorrent(key);
-  }
-}, 1000 * 60);
+if (require.main === module) {
+  const idleTimer = setInterval(() => {
+    const current = Date.now();
+    for (const [key, managed] of activeTorrents.entries()) {
+      if (managed.activeStreams > 0) continue;
+      if (current - managed.lastAccess <= IDLE_TIMEOUT_MS) continue;
+      console.log(`Destroying idle torrent ${key}`);
+      destroyManagedTorrent(key);
+    }
+  }, 1000 * 60);
+  if (typeof idleTimer.unref === 'function') idleTimer.unref();
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`Torrent streamer listening on http://127.0.0.1:${PORT}`);
-  console.log('Stream endpoint: /api/stream?infoHash=<infoHash>&fileIdx=0&tr=tracker1&tr=tracker2');
-});
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`Torrent streamer listening on http://127.0.0.1:${PORT}`);
+    console.log('Stream endpoint: /api/stream?infoHash=<infoHash>&fileIdx=0&tr=tracker1&tr=tracker2');
+  });
+}
+
+module.exports = {
+  app,
+  client,
+  activeTorrents,
+  STORE_CACHE_SLOTS,
+  normalizeInfoHash,
+  chooseFile,
+  evictIdleTorrents,
+  computeSeekPieceWindow,
+  prioritizeStreamRange,
+  getOrCreateManaged,
+  destroyManagedTorrent,
+};

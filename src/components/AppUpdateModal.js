@@ -11,6 +11,7 @@ import {
     Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 import { downloadAndInstallUpdate, getAppVersion } from '../utils/AppUpdateService';
 
@@ -74,7 +75,9 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
         }
     };
 
-    const accentColor = theme?.colors?.primary || '#3B82F6';
+    const c = theme?.colors || {};
+    const accentColor = c.primary || '#3B82F6';
+    const onPrimaryColor = c.onPrimary || '#FFFFFF';
     const percentInt = Math.round(progress * 100);
 
     return (
@@ -88,7 +91,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                 }
             }}
         >
-            <View style={styles.backdrop}>
+            <View style={[styles.backdrop, { backgroundColor: c.overlay || 'rgba(0,0,0,0.72)' }]}>
                 <TouchableOpacity
                     style={StyleSheet.absoluteFill}
                     activeOpacity={1}
@@ -99,23 +102,33 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                     }}
                     accessibilityLabel="Dismiss update backdrop"
                 />
-                <View style={[styles.sheetContainer, { backgroundColor: theme?.colors?.surfaceElevated || '#121420', borderColor: theme?.colors?.glassBorder || 'rgba(255,255,255,0.12)' }]}>
+                <View
+                    style={[
+                        styles.sheetContainer,
+                        theme?.shadows?.elevated,
+                        {
+                            backgroundColor: c.glassBackgroundStrong || c.surfaceElevated || '#121420',
+                            borderColor: c.glassHighlight || c.glassBorder || 'rgba(255,255,255,0.14)',
+                        },
+                    ]}
+                >
+                    <View style={[styles.grabHandle, { backgroundColor: c.glassHighlight || 'rgba(255,255,255,0.22)' }]} />
                     {/* Header */}
                     <View style={styles.header}>
-                        <View style={[styles.iconWrap, { backgroundColor: `${accentColor}25` }]}>
+                        <View style={[styles.iconWrap, { backgroundColor: c.badgeBg || `${accentColor}25`, borderColor: c.badgeBorder || 'transparent', borderWidth: 1 }]}>
                             <Ionicons name="rocket-outline" size={24} color={accentColor} />
                         </View>
                         <View style={{ flex: 1 }}>
-                            <Text style={[styles.title, { color: '#FFFFFF' }]} numberOfLines={2}>
+                            <Text style={[styles.title, { color: c.text || '#FFFFFF' }]} numberOfLines={2}>
                                 {updateInfo.title || 'App Update Available'}
                             </Text>
                             <View style={styles.versionRow}>
-                                <View style={[styles.versionBadge, { backgroundColor: `${accentColor}20` }]}>
+                                <View style={[styles.versionBadge, { backgroundColor: c.badgeBg || `${accentColor}20`, borderColor: c.badgeBorder || 'transparent', borderWidth: 1 }]}>
                                     <Text style={[styles.versionText, { color: accentColor }]}>
                                         {`v${updateInfo.version}`}
                                     </Text>
                                 </View>
-                                <Text style={styles.subtext}>
+                                <Text style={[styles.subtext, { color: c.textSecondary || 'rgba(255,255,255,0.6)' }]}>
                                     {`Current: v${currentVersion}`}
                                     {updateInfo.fileSize > 0 ? ` • ${formatBytes(updateInfo.fileSize)}` : ''}
                                 </Text>
@@ -123,21 +136,28 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                         </View>
                         {!isDownloading && (
                             <TouchableOpacity
-                                style={styles.closeBtn}
+                                style={[styles.closeBtn, { backgroundColor: c.chipNeutral || 'rgba(255,255,255,0.08)' }]}
                                 onPress={onClose}
                                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                                 accessibilityLabel="Close update dialog"
                                 accessibilityRole="button"
                             >
-                                <Ionicons name="close" size={20} color="rgba(255,255,255,0.6)" />
+                                <Ionicons name="close" size={20} color={c.textSecondary || 'rgba(255,255,255,0.6)'} />
                             </TouchableOpacity>
                         )}
                     </View>
 
                     {/* Changelog section */}
-                    <Text style={styles.sectionLabel}>WHAT'S NEW</Text>
+                    <Text style={[styles.sectionLabel, { color: c.textTertiary || 'rgba(255,255,255,0.5)' }]}>WHAT'S NEW</Text>
                     <ScrollView
-                        style={styles.changelogScroll}
+                        style={[
+                            styles.changelogScroll,
+                            {
+                                backgroundColor: c.cardBackgroundAlt || 'rgba(0,0,0,0.30)',
+                                borderColor: c.cardBorder || c.border || 'rgba(255,255,255,0.08)',
+                                borderWidth: 1,
+                            },
+                        ]}
                         contentContainerStyle={styles.changelogScrollContent}
                         showsVerticalScrollIndicator={true}
                         nestedScrollEnabled={true}
@@ -156,11 +176,11 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                                             {isBullet ? (
                                                 <View style={[styles.bulletDot, { backgroundColor: accentColor }]} />
                                             ) : null}
-                                            <Text style={styles.changelogLineText}>
+                                            <Text style={[styles.changelogLineText, { color: c.textSecondary || 'rgba(255,255,255,0.88)' }]}>
                                                 {displayText.split(/(\*\*[^*]+\*\*)/g).map((part, pIdx) => {
                                                     if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
                                                         return (
-                                                            <Text key={pIdx} style={styles.changelogBoldText}>
+                                                            <Text key={pIdx} style={[styles.changelogBoldText, { color: c.text || '#FFFFFF' }]}>
                                                                 {part.slice(2, -2)}
                                                             </Text>
                                                         );
@@ -172,7 +192,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                                     );
                                 })
                             ) : (
-                                <Text style={styles.changelogLineText}>
+                                <Text style={[styles.changelogLineText, { color: c.textSecondary || 'rgba(255,255,255,0.88)' }]}>
                                     Performance improvements, bug fixes, and general player optimizations.
                                 </Text>
                             )}
@@ -182,14 +202,14 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                     {/* Download Progress Bar */}
                     {isDownloading && (
                         <View style={styles.progressContainer}>
-                            <View style={styles.progressTrack}>
+                            <View style={[styles.progressTrack, { backgroundColor: c.chipNeutral || 'rgba(255,255,255,0.1)' }]}>
                                 <View style={[styles.progressFill, { width: `${percentInt}%`, backgroundColor: accentColor }]} />
                             </View>
                             <View style={styles.progressInfoRow}>
-                                <Text style={styles.progressText}>
+                                <Text style={[styles.progressText, { color: c.textSecondary || 'rgba(255,255,255,0.6)' }]}>
                                     {`Downloading: ${percentInt}%`}
                                 </Text>
-                                <Text style={styles.progressText}>
+                                <Text style={[styles.progressText, { color: c.textSecondary || 'rgba(255,255,255,0.6)' }]}>
                                     {`${formatBytes(bytesWritten)} / ${formatBytes(totalBytes)}`}
                                 </Text>
                             </View>
@@ -197,7 +217,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                     )}
 
                     {errorMsg && (
-                        <Text style={styles.errorText} numberOfLines={2}>
+                        <Text style={[styles.errorText, { color: c.error || '#EF4444' }]} numberOfLines={2}>
                             {errorMsg}
                         </Text>
                     )}
@@ -205,43 +225,57 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                     {/* Action Buttons */}
                     <View style={styles.buttonRow}>
                         <TouchableOpacity
-                            style={[styles.primaryBtn, { backgroundColor: accentColor }]}
+                            style={[styles.primaryBtnWrap, theme?.shadows?.accentGlow]}
                             onPress={handleDownloadAndInstall}
                             disabled={isDownloading}
-                            activeOpacity={0.8}
+                            activeOpacity={0.85}
                         >
-                            {isDownloading ? (
-                                <View style={styles.btnInner}>
-                                    <ActivityIndicator size="small" color="#FFFFFF" />
-                                    <Text style={styles.primaryBtnText}>
-                                        {`Downloading (${percentInt}%)`}
-                                    </Text>
-                                </View>
-                            ) : (
-                                <View style={styles.btnInner}>
-                                    <Ionicons
-                                        name={downloadCompleted ? "checkmark-circle" : "cloud-download-outline"}
-                                        size={18}
-                                        color="#FFFFFF"
-                                    />
-                                    <Text style={styles.primaryBtnText}>
-                                        {downloadCompleted
-                                            ? 'Install Update Now'
-                                            : `Update Now ${updateInfo.fileSize > 0 ? `(${formatBytes(updateInfo.fileSize)})` : ''}`}
-                                    </Text>
-                                </View>
-                            )}
+                            <LinearGradient
+                                colors={c.primaryGradient || [accentColor, accentColor]}
+                                start={{ x: 0, y: 0 }}
+                                end={{ x: 1, y: 0 }}
+                                style={styles.primaryBtn}
+                            >
+                                {isDownloading ? (
+                                    <View style={styles.btnInner}>
+                                        <ActivityIndicator size="small" color={onPrimaryColor} />
+                                        <Text style={[styles.primaryBtnText, { color: onPrimaryColor }]}>
+                                            {`Downloading (${percentInt}%)`}
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    <View style={styles.btnInner}>
+                                        <Ionicons
+                                            name={downloadCompleted ? "checkmark-circle" : "cloud-download-outline"}
+                                            size={18}
+                                            color={onPrimaryColor}
+                                        />
+                                        <Text style={[styles.primaryBtnText, { color: onPrimaryColor }]}>
+                                            {downloadCompleted
+                                                ? 'Install Update Now'
+                                                : `Update Now ${updateInfo.fileSize > 0 ? `(${formatBytes(updateInfo.fileSize)})` : ''}`}
+                                        </Text>
+                                    </View>
+                                )}
+                            </LinearGradient>
                         </TouchableOpacity>
 
                         {!isDownloading && (
                             <TouchableOpacity
-                                style={styles.secondaryBtn}
+                                style={[
+                                    styles.secondaryBtn,
+                                    {
+                                        backgroundColor: c.chipNeutral || 'rgba(255,255,255,0.06)',
+                                        borderColor: c.border || 'rgba(255,255,255,0.09)',
+                                        borderWidth: 1,
+                                    },
+                                ]}
                                 onPress={onClose}
                                 activeOpacity={0.7}
                                 accessibilityLabel="Remind me later"
                                 accessibilityRole="button"
                             >
-                                <Text style={styles.secondaryBtnText}>Remind Me Later</Text>
+                                <Text style={[styles.secondaryBtnText, { color: c.textSecondary || 'rgba(255,255,255,0.7)' }]}>Remind Me Later</Text>
                             </TouchableOpacity>
                         )}
                     </View>
@@ -267,8 +301,15 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         borderBottomWidth: 0,
         paddingHorizontal: 20,
-        paddingTop: 20,
+        paddingTop: 12,
         paddingBottom: Platform.OS === 'ios' ? 36 : 24,
+    },
+    grabHandle: {
+        alignSelf: 'center',
+        width: 38,
+        height: 4,
+        borderRadius: 2,
+        marginBottom: 14,
     },
     header: {
         flexDirection: 'row',
@@ -392,6 +433,12 @@ const styles = StyleSheet.create({
     },
     buttonRow: {
         gap: 10,
+    },
+    primaryBtnWrap: {
+        width: '100%',
+        borderRadius: 999,
+        borderCurve: 'continuous',
+        overflow: 'hidden',
     },
     primaryBtn: {
         width: '100%',
