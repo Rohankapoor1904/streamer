@@ -2,6 +2,56 @@
 
 ---
 
+## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-06 (Phase 2: Player Audit)
+
+**Type:** Player Render-Storm Elimination, Seek/Proxy Tuning & Episode-Switching Reliability (No APK Build/Deploy)
+**Focus:**
+1. **JS-Thread Render Storm Elimination (`src/screens/PlayerScreen.js`)**:
+   - Throttled & gated `setLoadProgress` in `onVlcBuffer` using rounded integer tracking (`lastCommittedLoadProgressRef`), `150ms` minimum UI emit interval (except `0`/`100`), and `(!overlayDismissedRef.current || isControlsVisibleRef.current)`.
+   - Removed `currentTime` and `duration` from `onVlcEnd`, `playTargetEpisode`, `handleClose`, `handleSwitchStream`, `handleNavigateToStreamList`, and `handleSkipIntro` `useCallback` dependency arrays by reading `seekPositionRef.current`, `lastProgressTimeRef.current`, `currentTimeRef.current`, `vlcDurationRef.current`, and `durationRef.current`.
+   - Moved `progressBarRef` `findNodeHandle` + `setNativeProps` (`nextFocusLeft`/`nextFocusRight`) out of the inline render `ref` callback into the `Platform.isTV`-guarded `useEffect`.
+   - Gated `endsAtText` memo on `isControlsVisible` and quantized `currentTime` into 30-second buckets (`endsAtBucket`).
+   - Added `episodesFetchAttemptedRef` guard in `loadSeriesEpisodes` auto-fetch effect to stop repeated API retries on 0–1 episode series.
+2. **Seek Latency, Local Proxy Caching & A/V Sync (`src/screens/PlayerScreen.js`, `src/screens/player/playerHelpers.js`)**:
+   - Lowered `SEEK_COALESCE_DEBOUNCE_MS` from `350ms` to `180ms` while keeping multi-tap burst coalescing intact.
+   - Added `isLoopbackStreamUrl` in `playerHelpers.js` and applied localhost caching (`--network-caching=1200` mobile / `1500` TV, `--file-caching=900` / `1000`, `--prefetch-buffer-size=8192`, `--prefetch-read-size=524288`) to both local torrent gateway and `LocalStreamProxyModule` loopback URLs, omitting external `--http-referrer`/`--http-cookies`/`--http-user-agent` flags when `isLocalProxy` is true.
+   - Fixed `finishTimelineGesture` to unpause (`setIsPlaying(true)`) before issuing `seekTo(targetSec)` on the next animation frame when `shouldRestorePlay` is true, and extended `handleResumeStall` to give `LocalStreamProxyModule` and recently-seeked/actively-downloading HTTP streams an 11–14s refill window instead of a 4.5s rewind nudge.
+3. **Episode Switching Races, Rollback & Cross-Season Fixes (`src/screens/PlayerScreen.js`, `src/screens/player/playerHelpers.js`, `src/screens/player/nextEpisodeHelpers.js`)**:
+   - Guarded `useEffect([safeUrl])` against wiping teardown buffering when `!safeUrl && isResolvingNextEpRef.current`, added `skipNextSafeUrlResetRef` + `skipNextProgressLoadRef` so failed-switch rollback does not re-run `resetInitialLoadState()` or overwrite `seekPositionRef` to `0:00`, and cleared `activeProxyUrlRef` / `proxiedStreamState` during `playTargetEpisode` teardown.
+   - Checked season-pack `matchedSeasonPackIdx` BEFORE `pauseGatewaySession(prevUrl)` so same-hash episode switches never race `/api/pause` against `/api/prewarm`.
+   - Added `zeroPeerTimeoutMs` fast-fail (`5000ms` when `numPeers === 0`) and candidate-tiered timeouts (`10000ms` first / `8000ms` fallbacks) in `prepareGatewayTorrentStream` / `resolveCandidateStreams`, plus gateway re-prewarm/resume on rollback if `prevUrl` was destroyed or paused.
+   - Cleared Season 1 `targetPostLink` on cross-season switches (`targetS !== prevSeason`) in `playTargetEpisode` and `maybePrefetchNextEpisode`, fixed `isAddonStream` / `normalizeEpisodeTransitionInput` priority when `provider.*` is active, and cached prefetched addon streams in `prefetchedAddonStreamsRef` (5-min TTL) for 0ms lookup on Next Episode.
+4. **Verification**:
+   - `node scripts/tdz_check.js` (`PlayerScreen.js`, `playerHelpers.js`, `nextEpisodeHelpers.js`): `0` TDZ errors.
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `npx jest --runInBand --forceExit --silent`: `96/96` suites passed, `937/937` tests passed (including new `playerPhase2Fixes.test.js`).
+
+---
+
+## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-06
+
+**Type:** Startup, Navigation, Splash & Context Performance Optimization (Phase 1 — No APK Build/Deploy)
+**Focus:**
+1. **Lazy Screen Loading & Navigation Stability (`src/navigation/AppNavigator.js`)**:
+   - **Root Cause:** Eager imports of `PlayerScreen` (479 KB) and secondary screens/modals ran before Frame 1; clustered `1800ms / 2200ms / 2600ms / 3600ms` tab pre-mounts collided with `extensionManager.initialize()` (`2200ms`) and `Discover` scrolling; `TabScene` used `useIsFocused()` (extra blur/focus re-renders) with broken `enter.setValue(0.92)` math; `MainTabs` recreated `tabBarBackground` `<LinearGradient>` on `activeCount` updates; `Discover` `tabPress` forced search resets when returning from other tabs; `OnboardingScreen` ignored custom dark themes like `pureBlack`.
+   - **Fix:** Converted non-initial stack screens (`Player`, `MovieDetails`, `StreamList`, `SeeAll`, `DevTorrent`), `OnboardingScreen`, `AppUpdateModal`, and `checkForAppUpdates` (deferred to `5500ms`) to lazy `getComponent` / `require()` factories; moved all secondary tabs (`Download`, `Library`, `Addons`, `Settings`) to unified `lazy: true` + `freezeOnBlur: true` + lazy `require()`; removed `useIsFocused()` from `TabScene` and fixed `enter.setValue(0)` (`140ms`, `opacity: [0.92, 1]`, `translateY: [6, 0]`); extracted `React.memo(TabBarBackground)` and memoized `screenOptions`; guarded `Discover` `tabPress` reset on `navigation.isFocused()`; passed `theme={theme}` to `OnboardingScreen` and consumed `useDownloadReady()`.
+2. **Context Splitting, Boot Disk-Write Elimination & Bug Fixes (`src/context/DownloadContext.js`)**:
+   - **Root Cause:** `AppContent` subscribed to mutable `DownloadAppContext`; `ExtensionManager`/`UpdateProviders` evaluated eagerly at boot; `@adm_likes_v1` ran a separate `AsyncStorage.getItem`; hydrating `downloads` triggered an immediate `STORAGE_KEY` disk write on cold start and on `addons` changes; unmount cleanup read `entry?.downloadResumable` instead of `entry?.resumable`; `addDownload` and `cancelDownload` read stale `downloads` closures after `await`; unreachable `localhost` probes scanned up to 254 subnet IPs.
+   - **Fix:** Added `DownloadBootstrapContext` / `useDownloadReady()` (decoupling `isContextReady` & `initialOnboardingCompleted`); lazy-loaded `ExtensionManager`, `UpdateProviders`, and `storageMaintenance`; batched `@adm_likes_v1` and `@adm_onboarding_completed` into `loadData()`'s `AsyncStorage.multiGet`; removed `addons` from the downloads persistence effect and added `skipNextDownloadsPersistRef` + `downloadsDirtyRef` to skip cold-start writes; fixed `entry?.resumable` unmount pause, `downloadsRef.current` lookups, and capped subnet probing (`MAX_SUBNET_SCAN_HOSTS = 20`, `MAX_SUBNET_PROBE_BUDGET_MS = 8000`).
+3. **Splash GPU Overdraw & Exit Handoff (`src/components/BrandedSplash.js`)**:
+   - **Root Cause:** 10 per-edge `LinearGradient` shaders + 1 fullscreen scaling `LinearGradient` increased GPU compositing cost; `traceLoop`/`breathLoop` kept running during exit; `onExitComplete` was gated on `finished`.
+   - **Fix:** Replaced 10 per-edge `LinearGradient`s with solid core strokes, made the fullscreen ambient `LinearGradient` static with a lightweight centered breathing aura disc, stopped `traceLoop`/`breathLoop` immediately when `isReady` triggers exit, and guarded `onExitComplete` idempotently regardless of `finished`.
+4. **Android Boot Config & Build Audit (`app.json`)**:
+   - Changed `expo.userInterfaceStyle` from `"light"` to `"dark"` to match `#07090E`.
+   - Audited `android/app/build.gradle`, `android/gradle.properties`, `android/app/proguard-rules.pro`, and `scripts/setup-16kb-libnode.js`: R8/ProGuard remains intentionally disabled (required by `expo-modules-core` Kotlin reflection `@Metadata` and missing VLC keep rules), and `useLegacyPackaging: true` remains required for `libnode.so` (especially `x86` not covered by `setup-16kb-libnode.js`) and VLC `.so` extraction.
+5. **Verification**:
+   - `node scripts/tdz_check.js` (with `NODE_PATH=node_modules\.pnpm\@babel+parser@7.29.8\node_modules`): `0` TDZ errors on `AppNavigator.js`, `BrandedSplash.js`, `DownloadContext.js`.
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `npx eslint --quiet` on all modified files: `0` errors.
+   - `npx jest --runInBand --forceExit --silent`: `95/95` suites passed, `933/933` tests passed (added `startupPhase1Fixes.test.js`; updated superseded assertions in `playerSeekStallLoopFix.test.js` and fixed `expect(...) ||` bug in `permissionRequest.test.js`).
+
+---
+
 ## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-05
 
 **Type:** Playback Engine Hardening + ADM Design System v9 Upgrade (Uncommitted Local Changes — No APK Build/Deploy)
@@ -3194,3 +3244,58 @@ npm run type-check  # Run compiler diagnostics check
   - **Verification**:
     - 55/55 Jest test suites passing (535/535 tests, 100% pass rate).
     - Detailed documentation logged in `docs/features/ATTRACTIVE_FRIENDLY_THEME_AND_ROUNDED_HUD_FIXES_V1282.md`.
+
+
+---
+
+### Streaming Engine Audit & Optimization (Phase 3)
+- **Duplicate & Boilerplate File Cleanup**:
+  - Verified active mobile gateway runtime is [`nodejs-assets/nodejs-project/torrent-gateway.js`](file:///d:/streamer/adm/nodejs-assets/nodejs-project/torrent-gateway.js) (loaded by `main.js`).
+  - Kept `torrent-streamer.js` (used by `torrentStreamerRangePrioritization.test.js`, `torrentStreamerSecurity.test.js`, and `"start-streamer"` script) and `start-gateway.js` (emulator dev runner importing `torrent-gateway.js`). Confirmed no `torrent-gateway (1).js` existed in the repository.
+  - Removed unused `nodejs-assets/nodejs-project/sample-main.js` and `nodejs-assets/nodejs-project/sample-package.json`, and updated [`nodejs-assets/file.list`](file:///d:/streamer/adm/nodejs-assets/file.list) to drop those entries.
+- **Torrent Gateway Hardening (`nodejs-assets/nodejs-project/torrent-gateway.js`) & Status Scaling (`src/screens/PlayerScreen.js`)**:
+  - Removed mutable module-global `currentRequestOrigin`; threaded per-request `reqOrigin` through `withCors`, `sendJson`, `streamFile`, and all API handlers.
+  - Tracked and cleared `session._headTailRanges` and `session._criticalRange` on episode/file switches and `/api/pause`.
+  - Passed `uploadLimit: getUploadLimitBytes()` to self-heal `new WebTorrent(...)`, added null-`client` 503 guards in `/api/download`, and checked `(session && session.torrent) || (client ? client.get(infoHash) : null)` in `/api/status`.
+  - Added `.catch(() => {})` on `session.readyPromise`, `processHandlersRegistered` guard around global `process.on(...)`, `req.once('aborted'|'close')` + `res.once('close')` disconnect wakeups in bitfield waits, real `Content-Length` / `guessContentType(file.name)` on ready `HEAD` requests, and async `fs.promises` for `getFolderSize`, `deleteTorrentFiles`, and `wipeDirectory`.
+  - Updated [`src/screens/PlayerScreen.js`](file:///d:/streamer/adm/src/screens/PlayerScreen.js) `/api/status` polling to handle both `0–100` and `0–1` `progress` scaling clamped to `0–100`.
+- **Android Local Stream Proxy Fixes (`android/app/src/main/java/com/rohan/admclone/LocalStreamProxyModule.kt`)**:
+  - Rejected truncated Range chunks in `fetchChunkBytes` (`bytes.size < expectedLen` throws `IOException` for retry instead of returning short bytes).
+  - Reduced `OUTPUT_BUFFER_BYTES` to `64 * 1024`, introduced `BufferedFlushTracker` for immediate first-write + small-read (`< 16 KB`) / `>= 64 KB` flushes across all single-socket copy loops, and added `output.flush()` after every `streamParallelChunks` chunk write.
+  - Tuned parallel stream parameters: `SLOW_BYTES_PER_SECOND = 1_800_000L`, `MAX_CONNECTIONS = 4`, `FIRST_CHUNK_BYTES = 512 * 1024`, `MAX_CHUNK_BYTES = 2 * 1024 * 1024`.
+  - Cancelled superseded open-ended / large-Range (`>= 12 MB` or unbounded) streams per `streamId` without aborting small MOOV header/footer probes, propagated `parentCancelled` with 250ms `fut.get` polling, and bounded `workerExecutor` (`Executors.newFixedThreadPool(12)`).
+  - Bounded `urlStates` to `MAX_URL_STATES = 64` (LRU eviction + cleanup on `unregisterStream` when unused) and added `UNSUITABLE_EXPIRY_NANOS` (60s expiry) via `markUnsuitable` / `isUnsuitable`.
+- **Verification**:
+  - `tdz_check.js` on `src/screens/PlayerScreen.js`: `OK`.
+  - `npm run type-check` (`tsc --noEmit`): 0 errors.
+  - ESLint on modified gateway & Phase 3 test files: 0 errors.
+  - `android\gradlew.bat :app:compileDebugKotlin`: `BUILD SUCCESSFUL`.
+  - Full Jest suite (`npx jest --runInBand --forceExit --silent`): 97/97 suites passed, 950/950 tests passed (`__tests__/unit/streamingEnginePhase3Fixes.test.js` added; `__tests__/unit/playerStartAndEpisodeSwitchingRobustness.test.js` updated for the new `1_800_000L` / `4` proxy tuning).
+
+
+---
+
+### Discover & Provider Engine Audit (Phase 4)
+- **DiscoverScreen Hook Ordering, Recycling & Render Optimization ([`src/screens/DiscoverScreen.js`](file:///d:/streamer/adm/src/screens/DiscoverScreen.js), [`src/context/DownloadContext.js`](file:///d:/streamer/adm/src/context/DownloadContext.js))**:
+  - Exported scoped `useDownloadLikes` from [`DownloadContext.js`](file:///d:/streamer/adm/src/context/DownloadContext.js) and switched `DiscoverScreen` off `useDownloadApp()` so `settings`/`addons`/`providers`/`isPlayerActive` changes never re-render Discover.
+  - Declared `loadCarousels` and `loadCatalogPage` before `handleTabSwitch`, declared `handleSearch` before the debounced `query` effect, skipped empty initial-mount search (`hasSearchedRef`), and kept tab arrays in refs (`catalogDataRef`, `nowPlayingListRef`, `trendingCarouselListRef`, `comingSoonListRef`) for stable `handleTabSwitch` identity.
+  - Fixed FlashList cell-recycling image errors across `GridItem`, `HorizontalPoster`, and `CWCard` via `failedUri === activeUri` checks; removed redundant `posterSkeleton` overdraw and lowered `GridItem` `transition` to `0`.
+  - Removed Android `LayoutAnimation.configureNext` before FlashList updates; extracted `renderMyListItem`, memoized `renderFooter`/`listEmptyComponent`/`gridKeyExtractor`, deduplicated overlapping catalog pages on merge, removed duplicate initial `refreshContinueWatching()`, and staggered series `safeFetchTrending` prefetch after `4500ms` via `InteractionManager.runAfterInteractions`.
+- **ExtensionManager Lookup & Resilience ([`src/utils/ExtensionManager.js`](file:///d:/streamer/adm/src/utils/ExtensionManager.js))**:
+  - Extracted `_searchSingleProviderPost` so `getStreamForProvider(providerValue, null, ...)` queries only that single provider instead of scanning all 30+ installed providers.
+  - Moved TMDB `/external_ids` and `/find` enrichment (`_resolveExternalIdsForMeta`) out of the critical Phase-1 startup path so scraper providers launch immediately while embed providers await it in parallel.
+  - Stopped retrying query variants on transport/timeout/403/5xx errors (`isTransportOrHttpAbortError`) and added a 2-minute `deadProviderCache` circuit breaker on DNS/`ECONNREFUSED`/TLS errors.
+  - Filtered disabled/uninstalled providers in `prefetchProviderModules()`, normalized `providerValue` case-insensitively (`_normalizeProviderValue`), converted `ensureDomainRegistries()` to stale-while-revalidate, and parallelized movie `episodesLink` fetches with `episodesCache` + child `AbortController`.
+- **ProviderManager Timeouts, Factory Caching & Axios Semantics ([`src/utils/ProviderManager.js`](file:///d:/streamer/adm/src/utils/ProviderManager.js))**:
+  - Removed `|^Provider\s+.+\s+timed out$` from `isSandboxInfraError` so per-provider timeouts reject cleanly without re-running dead scrapers on the RN JS thread.
+  - Added bounded LRU factory cache (`_getCompiledFactory`, max 32) in `executeModuleInProcess`.
+  - Defaulted `customAxios` `validateStatus` to `200..299` (throwing `isAxiosError = true` on 4xx/5xx), sliced `arrayBuffer()` (`byteOffset..byteOffset + byteLength`), awaited `ensureJarHydrated(author)` before `withJarCookies`, and serialized `providerState` once per save/read.
+- **Android ProviderHttpModule OkHttp & DNS Hardening ([`android/app/src/main/java/com/rohan/admclone/ProviderHttpModule.kt`](file:///d:/streamer/adm/android/app/src/main/java/com/rohan/admclone/ProviderHttpModule.kt))**:
+  - Replaced shared `OkHttpClientProvider.getOkHttpClient()` with a dedicated `baseHttpClient` (`Dispatcher` max 64 / 12 per host, `ConnectionPool(16, 3, TimeUnit.MINUTES)`).
+  - Implemented `publicIpv4PreferredDns` with 60s validated DNS cache (`MAX_DNS_CACHE_ENTRIES = 256`), loopback/private/link-local/IPv6 ULA (`fc00::/7`) validation on every hop (closing redirect SSRF & removing double lookups), and IPv4-first sorting.
+  - Added early `task.cancelled` abort check, per-chunk streaming cancellation, `contentLength`-bounded `ByteArrayOutputStream` sizing, and daemon `AdmProviderHttp-*` threads.
+- **Verification**:
+  - `tdz_check.js`: `OK` on `DiscoverScreen.js`, `ExtensionManager.js`, `ProviderManager.js`, and `DownloadContext.js`.
+  - `npm run type-check` (`tsc --noEmit`): 0 errors; ESLint: 0 errors across modified files.
+  - `android\gradlew.bat :app:compileDebugKotlin`: `BUILD SUCCESSFUL`.
+  - Full Jest suite (`npx jest --runInBand --forceExit --silent`): **98/98 suites passed, 961/961 tests passed** (`__tests__/unit/discoverAndProviderPhase4Fixes.test.js` added; `__tests__/unit/playerSingleLineAndDiscoverTabSwitch.test.js`, `__tests__/unit/discoverContinueWatching.test.js`, `__tests__/unit/wifiLoopbackAndTimeoutResilience.test.js`, and `__tests__/unit/playerSeekStallLoopFix.test.js` updated for changed Phase 4 requirements).

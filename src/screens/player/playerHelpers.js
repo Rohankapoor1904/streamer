@@ -18,7 +18,7 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
 const BUFFERING_DEBOUNCE_MS = 1100;
-const SEEK_COALESCE_DEBOUNCE_MS = 350;
+const SEEK_COALESCE_DEBOUNCE_MS = 180;
 const SEEK_BUFFER_GRACE_MS = 450;
 const SEEK_SETTLE_TIMEOUT_MS = 5000;
 const POST_SEEK_STALL_COOLDOWN_MS = 11000;
@@ -98,8 +98,11 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
         return '';
     };
 
+    const isLocalProxy = Boolean(
+        extra && typeof extra === 'object' && extra.isLocalProxy
+    );
     const isLocalhost = Boolean(
-        extra && typeof extra === 'object' ? extra.isLocalhost : extra
+        extra && typeof extra === 'object' ? (extra.isLocalhost || isLocalProxy) : extra
     );
     const referer = pick('referer', 'referrer');
     const userAgent = pick('user-agent', 'useragent') || DEFAULT_VLC_USER_AGENT;
@@ -117,19 +120,29 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
             if (opt.startsWith('--file-caching=')) {
                 return Platform.isTV ? '--file-caching=1000' : '--file-caching=900';
             }
+            if (opt.startsWith('--prefetch-buffer-size=')) {
+                return '--prefetch-buffer-size=8192';
+            }
+            if (opt.startsWith('--prefetch-read-size=')) {
+                return '--prefetch-read-size=524288';
+            }
             return opt;
         })
         : base;
 
     if (isNetwork) {
         options.push('--http-reconnect');
-        if (referer) {
-            options.push('--http-referrer=' + referer);
-        }
-        options.push('--http-user-agent=' + userAgent);
-        if (cookie) {
-            options.push('--http-cookies=' + cookie);
-            options.push('--http-forward-cookies');
+        // Native LocalStreamProxyModule injects upstream headers directly; avoid
+        // sending external Referer/Cookie/User-Agent flags to loopback.
+        if (!isLocalProxy) {
+            if (referer) {
+                options.push('--http-referrer=' + referer);
+            }
+            options.push('--http-user-agent=' + userAgent);
+            if (cookie) {
+                options.push('--http-cookies=' + cookie);
+                options.push('--http-forward-cookies');
+            }
         }
     }
 
@@ -481,6 +494,13 @@ const isSameGatewayTorrentSession = (urlA, urlB) => {
 
 const isLocalGatewayStreamUrl = (rawUrl) => Boolean(getGatewaySessionFromUrl(rawUrl));
 
+const isLoopbackStreamUrl = (rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    if (GATEWAY_URL_PATTERN.test(rawUrl)) return true;
+    const parsed = safeParseUrl(rawUrl);
+    return Boolean(parsed && LOCAL_GATEWAY_HOST_PATTERN.test(parsed.hostname));
+};
+
 /**
  * Ensures the local torrent gateway is reachable, pre-warms the target torrent
  * session, waits until torrent metadata is ready (when `/api/status` exposes a
@@ -495,6 +515,7 @@ const prepareGatewayTorrentStream = async (
         episode = null,
         signal = null,
         timeoutMs = 12000,
+        zeroPeerTimeoutMs = 0,
         pollIntervalMs = 250,
     } = {}
 ) => {
@@ -574,7 +595,8 @@ const prepareGatewayTorrentStream = async (
     }
 
     // 3. Poll /api/status until torrent metadata is ready (when gateway reports boolean `ready`).
-    const deadline = Date.now() + timeoutMs;
+    const pollStartedAt = Date.now();
+    const deadline = pollStartedAt + timeoutMs;
     const statusUrl = `${session.origin}/api/status?infoHash=${encodeURIComponent(session.infoHash)}`;
     let notFoundCount = 0;
 
@@ -613,6 +635,13 @@ const prepareGatewayTorrentStream = async (
                             files: data.files || [],
                             numPeers: typeof data.numPeers === 'number' ? data.numPeers : 0,
                         };
+                    }
+                    if (
+                        zeroPeerTimeoutMs > 0 &&
+                        (Date.now() - pollStartedAt) >= zeroPeerTimeoutMs &&
+                        (Number(data.numPeers) || 0) === 0
+                    ) {
+                        return { ok: false, ready: false, url: rawUrl, reason: 'no-peers-timeout', infoHash: session.infoHash, fileIdx: session.fileIdx };
                     }
                     if (data.status === 'not-found') {
                         notFoundCount += 1;
@@ -1069,6 +1098,7 @@ export {
     destroyGatewaySession,
     isSameGatewayTorrentSession,
     isLocalGatewayStreamUrl,
+    isLoopbackStreamUrl,
     prepareGatewayTorrentStream,
     GATEWAY_HOST_KEY,
     EMBEDDED_GATEWAY_HOST,

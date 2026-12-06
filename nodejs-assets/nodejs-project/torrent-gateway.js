@@ -36,6 +36,7 @@ let serverHost = '127.0.0.1';
 let serverPort = 3045;
 let reaper = null;
 let onLog = null;
+let processHandlersRegistered = false;
 
 const sessions = new Map();
 const inflightCreates = new Map();
@@ -118,9 +119,7 @@ const isLoopbackOrigin = (origin) => {
   }
 };
 
-let currentRequestOrigin = '';
-
-const withCors = (headers = {}) => {
+const withCors = (headers = {}, reqOrigin = '') => {
   const cors = {
     'Access-Control-Allow-Headers': 'Range,Content-Type',
     'Access-Control-Allow-Methods': 'GET,OPTIONS',
@@ -128,8 +127,8 @@ const withCors = (headers = {}) => {
     Vary: 'Origin',
   };
   // Only reflect loopback origins; never a wildcard.
-  if (isLoopbackOrigin(currentRequestOrigin)) {
-    cors['Access-Control-Allow-Origin'] = currentRequestOrigin;
+  if (isLoopbackOrigin(reqOrigin)) {
+    cors['Access-Control-Allow-Origin'] = reqOrigin;
   }
   return { ...cors, ...headers };
 };
@@ -162,7 +161,7 @@ const resolveSafeDownloadDir = (requested) => {
   return null;
 };
 
-const sendJson = (res, status, payload) => {
+const sendJson = (res, status, payload, reqOrigin = '') => {
   const body = JSON.stringify(payload);
   res.writeHead(
     status,
@@ -170,7 +169,7 @@ const sendJson = (res, status, payload) => {
       'Content-Type': 'application/json',
       'Content-Length': Buffer.byteLength(body),
       'Cache-Control': 'no-store',
-    })
+    }, reqOrigin)
   );
   res.end(body);
 };
@@ -278,17 +277,16 @@ const waitForReady = (torrent, timeoutMs = READY_TIMEOUT_MS) =>
     torrent.once('error', onError);
   });
 
-const getFolderSize = (dirPath) => {
+const getFolderSize = async (dirPath) => {
   let size = 0;
   try {
-    if (!fs.existsSync(dirPath)) return 0;
-    const stats = fs.statSync(dirPath);
+    const stats = await fs.promises.stat(dirPath);
     if (stats.isFile()) {
       return stats.size || 0;
     }
-    const files = fs.readdirSync(dirPath);
+    const files = await fs.promises.readdir(dirPath);
     for (const file of files) {
-      size += getFolderSize(path.join(dirPath, file));
+      size += await getFolderSize(path.join(dirPath, file));
     }
   } catch (_) {}
   return size;
@@ -315,34 +313,30 @@ const deleteTorrentFiles = (torrent) => {
     }
   });
 
-  const attemptDeletion = () => {
-    filesToDelete.forEach((filePath) => {
+  const attemptDeletion = async () => {
+    for (const filePath of filesToDelete) {
       try {
-        if (fs.existsSync(filePath)) {
-          fs.unlinkSync(filePath);
-          log(`[Gateway] manually deleted file: ${filePath}`);
-        }
+        await fs.promises.unlink(filePath);
+        log(`[Gateway] manually deleted file: ${filePath}`);
       } catch (_) {}
-    });
+    }
 
     const sortedDirs = [...dirsToDelete].sort((a, b) => b.length - a.length);
-    sortedDirs.forEach((dirPath) => {
+    for (const dirPath of sortedDirs) {
       try {
-        if (fs.existsSync(dirPath)) {
-          const files = fs.readdirSync(dirPath);
-          if (files.length === 0) {
-            fs.rmdirSync(dirPath);
-            log(`[Gateway] manually deleted empty directory: ${dirPath}`);
-          }
+        const files = await fs.promises.readdir(dirPath);
+        if (files.length === 0) {
+          await fs.promises.rmdir(dirPath);
+          log(`[Gateway] manually deleted empty directory: ${dirPath}`);
         }
       } catch (_) {}
-    });
+    }
   };
 
-  attemptDeletion();
+  void attemptDeletion();
   // Retries to ensure locks are released
-  setTimeout(attemptDeletion, 1000);
-  setTimeout(attemptDeletion, 4000);
+  setTimeout(() => { void attemptDeletion(); }, 1000);
+  setTimeout(() => { void attemptDeletion(); }, 4000);
 };
 
 const removeSession = async (infoHash, reason = 'evict', force = false) => {
@@ -408,14 +402,15 @@ const getOrCreateSession = async (infoHash, trackers) => {
   // Self-heal/reinitialize client if it got destroyed or nullified
   if (!client) {
     log('[Gateway] Client was null during session creation, re-initializing client');
-      client = new WebTorrent({
-        // Scale connections for mobile vs TV while preventing OOM.
-        maxConns: IS_TV_DEVICE ? 60 : 120,
-        dht: true,
-        tracker: true,
-        utp: true,
-        lsd: false,
-      });
+    client = new WebTorrent({
+      // Scale connections for mobile vs TV while preventing OOM.
+      maxConns: IS_TV_DEVICE ? 60 : 120,
+      dht: true,
+      tracker: true,
+      utp: true,
+      lsd: false,
+      uploadLimit: getUploadLimitBytes(),
+    });
     client.on('error', (error) => {
       log(`[Gateway] client error: ${(error && error.message) || error}`);
     });
@@ -452,6 +447,8 @@ const getOrCreateSession = async (infoHash, trackers) => {
       readyPromise: waitForReady(torrent),
       lastError: '',
     };
+    // Prevent UnhandledPromiseRejection if an abandoned /api/prewarm times out after 180s
+    session.readyPromise.catch(() => {});
 
     sessions.set(infoHash, session);
     return session;
@@ -522,6 +519,27 @@ const clearReadAheadWindow = (session) => {
   } catch (_) { }
 };
 
+const clearHeadTailRanges = (session) => {
+  const ranges = session && session._headTailRanges;
+  if (!Array.isArray(ranges) || ranges.length === 0) return;
+  session._headTailRanges = [];
+  if (!session.torrent || session.torrent.destroyed) return;
+  for (const r of ranges) {
+    try { session.torrent.deselect(r.from, r.to, true); } catch (_) { }
+  }
+};
+
+const clearCriticalRange = (session) => {
+  const prev = session && session._criticalRange;
+  if (!prev) return;
+  session._criticalRange = null;
+  const torrent = session && session.torrent;
+  if (!torrent || torrent.destroyed || !Array.isArray(torrent._critical)) return;
+  for (let i = prev.from; i <= prev.to; i += 1) {
+    torrent._critical[i] = false;
+  }
+};
+
 // Select the stream file (whole file, background priority) plus its head/tail
 // pieces (MP4 moov / MKV cues) ONCE per file instead of on every Range request.
 // Re-running this per request pushed duplicate selections every seek.
@@ -529,6 +547,8 @@ const ensureStreamFileSelected = (session, file) => {
   if (!session || !file || session._selectedFile === file) return;
   if (session._selectedFile && session._selectedFile !== file) {
     clearReadAheadWindow(session);
+    clearHeadTailRanges(session);
+    clearCriticalRange(session);
   }
   // Deselect all OTHER files so WebTorrent focuses bandwidth on the target file only.
   // Then explicitly select the chosen file so its pieces are actively downloaded.
@@ -547,6 +567,7 @@ const ensureStreamFileSelected = (session, file) => {
 
   // Prioritize first and last pieces for fast MOOV atom access
   const pieceLength = session.torrent.pieceLength;
+  const headTailRanges = [];
   if (pieceLength && file.length > 0) {
     const startPiece = Math.floor(file.offset / pieceLength);
     const endPiece = Math.ceil((file.offset + file.length) / pieceLength) - 1;
@@ -557,13 +578,18 @@ const ensureStreamFileSelected = (session, file) => {
     const piecesToSelect = Math.min(twentyMBPieces, endPiece - startPiece + 1);
     try {
       if (startPiece <= endPiece) {
-        session.torrent.select(startPiece, Math.min(endPiece, startPiece + piecesToSelect - 1), true);
+        const headEnd = Math.min(endPiece, startPiece + piecesToSelect - 1);
+        session.torrent.select(startPiece, headEnd, true);
+        headTailRanges.push({ from: startPiece, to: headEnd });
       }
       if (endPiece >= startPiece + piecesToSelect) {
-        session.torrent.select(Math.max(startPiece, endPiece - piecesToSelect + 1), endPiece, true);
+        const tailStart = Math.max(startPiece, endPiece - piecesToSelect + 1);
+        session.torrent.select(tailStart, endPiece, true);
+        headTailRanges.push({ from: tailStart, to: endPiece });
       }
     } catch (_) { }
   }
+  session._headTailRanges = headTailRanges;
   session._selectedFile = file;
 };
 
@@ -577,11 +603,11 @@ const firstMissingPiece = (torrent, fromPiece, toPiece) => {
   return p;
 };
 
-const streamFile = async (req, res, session, fileIdx) => {
+const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
   log(`[Gateway] streamFile requested for ${session.infoHash} fileIdx=${fileIdx}`);
   const file = chooseStreamFile(session.torrent, fileIdx);
   if (!file) {
-    sendJson(res, 404, { error: 'NO_VIDEO_FILE' });
+    sendJson(res, 404, { error: 'NO_VIDEO_FILE' }, reqOrigin);
     return;
   }
 
@@ -609,7 +635,7 @@ const streamFile = async (req, res, session, fileIdx) => {
     'X-Accel-Buffering': 'no',
     'Connection': 'keep-alive',
     'Keep-Alive': 'timeout=600',
-  });
+  }, reqOrigin);
 
   const total = Number(file.length || 0);
   const range = req.headers.range;
@@ -628,7 +654,7 @@ const streamFile = async (req, res, session, fileIdx) => {
     if (isNaN(end) || end >= total) end = total - 1;
 
     if (start > end || start >= total) {
-      res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }));
+      res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }, reqOrigin));
       res.end();
       cleanupStreamSession(session);
       return;
@@ -636,7 +662,7 @@ const streamFile = async (req, res, session, fileIdx) => {
   }
 
   // Mark the first needed piece as critical so the engine fetches it ASAP.
-  // Also select the full range being served so WebTorrent prioritizes those pieces.
+  // Clear prior critical pieces first so rapid seeks don't accumulate stale blocks.
   const globalStart = file.offset + start;
   const firstPiece = pieceLength ? Math.floor(globalStart / pieceLength) : 0;
   const fileEndPiece = pieceLength && file.length > 0
@@ -645,7 +671,12 @@ const streamFile = async (req, res, session, fileIdx) => {
   // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
   // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
   const numCritical = pieceLength ? Math.min(IS_TV_DEVICE ? 6 : 8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
-  try { session.torrent.critical(firstPiece, Math.min(fileEndPiece, firstPiece + numCritical)); } catch (_) { }
+  const critEnd = Math.min(fileEndPiece, firstPiece + numCritical);
+  clearCriticalRange(session);
+  try {
+    session.torrent.critical(firstPiece, critEnd);
+    session._criticalRange = { from: firstPiece, to: critEnd };
+  } catch (_) { }
   if (pieceLength) {
     const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
     // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
@@ -666,41 +697,53 @@ const streamFile = async (req, res, session, fileIdx) => {
       ...commonHeaders,
       'Content-Range': `bytes ${start}-${end}/${total}`,
       'Content-Length': chunkSize,
-    }));
+    }, reqOrigin));
   } else {
     log('[Gateway] serving full file');
     res.writeHead(200, withCors({
       ...commonHeaders,
       'Content-Length': total,
-    }));
+    }, reqOrigin));
   }
 
   // Wait up to 12 s for the first piece to be verified AND present on disk.
-  // IMPORTANT: we check session.torrent.bitfield — only set AFTER piece hash
-  // verification — so we never stream zero-filled pre-allocated disk bytes.
-  // Headers were already sent above so the player connection stays alive.
-  // We reduce the timeout from 50s to 12s so that if peer connections are slow,
-  // we still fall back to starting the read stream instead of letting VLC
-  // time out and close the TCP connection due to prolonged silence.
+  // Resolves immediately if the client aborts/closes the Range request.
   await new Promise((resolve) => {
     const WAIT_MS = 12000;
     const deadline = Date.now() + WAIT_MS;
-    // Fix [TV-8]: For large files (> 2 GB), poll at 500 ms instead of 300 ms.
-    // This halves CPU time during the warm-up phase on TV SoCs where spinning
-    // the piece-check loop at 300 ms is enough to delay DHT peer discovery.
     const isLargeFile = file.length > 2 * 1024 * 1024 * 1024;
     const POLL_INTERVAL = (IS_TV_DEVICE || isLargeFile) ? 300 : 120;
+    let timer = null;
+    let settled = false;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      req.removeListener('aborted', finish);
+      req.removeListener('close', finish);
+      res.removeListener('close', finish);
+      resolve();
+    };
+
+    req.once('aborted', finish);
+    req.once('close', finish);
+    res.once('close', finish);
+
     const check = () => {
-      if (req.destroyed || res.destroyed) { resolve(); return; } // client disconnected
+      if (settled || req.destroyed || res.destroyed || req.aborted) { finish(); return; }
       try {
         const bf = session.torrent && session.torrent.bitfield;
         if (bf && typeof bf.get === 'function' && bf.get(firstPiece)) {
-          resolve();
+          finish();
           return;
         }
       } catch (_) { /* bitfield not ready yet */ }
-      if (Date.now() >= deadline) { resolve(); return; }
-      setTimeout(check, POLL_INTERVAL);
+      if (Date.now() >= deadline) { finish(); return; }
+      timer = setTimeout(check, POLL_INTERVAL);
     };
     check();
   });
@@ -744,15 +787,15 @@ const streamFile = async (req, res, session, fileIdx) => {
   });
 };
 
-const handleStreamRequest = async (req, res, urlObj, pathInfoHash = '') => {
+const handleStreamRequest = async (req, res, urlObj, pathInfoHash = '', reqOrigin = '') => {
   const rawInfoHash = pathInfoHash || urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash');
   if (!rawInfoHash) {
-    sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+    sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin);
     return;
   }
   const infoHash = normalizeInfoHash(rawInfoHash);
   if (!infoHash) {
-    sendJson(res, 400, { error: 'INVALID_INFO_HASH' });
+    sendJson(res, 400, { error: 'INVALID_INFO_HASH' }, reqOrigin);
     return;
   }
 
@@ -775,14 +818,14 @@ const handleStreamRequest = async (req, res, urlObj, pathInfoHash = '') => {
         if (err && err.message === 'TORRENT_READY_TIMEOUT') {
           log(`[Gateway] Metadata timeout for ${infoHash}`);
           await removeSession(infoHash, 'ready-timeout', true);
-          sendJson(res, 504, { error: 'TORRENT_READY_TIMEOUT' });
+          sendJson(res, 504, { error: 'TORRENT_READY_TIMEOUT' }, reqOrigin);
           return;
         }
         throw err;
       }
     }
 
-    await streamFile(req, res, session, fileIdx);
+    await streamFile(req, res, session, fileIdx, reqOrigin);
   } catch (error) {
     const message = (error && error.message) || String(error);
     if (session) session.lastError = message;
@@ -794,30 +837,35 @@ const handleStreamRequest = async (req, res, urlObj, pathInfoHash = '') => {
     }
     if (message === 'TORRENT_READY_TIMEOUT') {
       await removeSession(infoHash, 'ready-timeout', true);
-      sendJson(res, 504, { error: 'TORRENT_READY_TIMEOUT' });
+      sendJson(res, 504, { error: 'TORRENT_READY_TIMEOUT' }, reqOrigin);
       return;
     }
-    sendJson(res, 500, { error: message || 'STREAM_PREPARE_FAILED' });
+    sendJson(res, 500, { error: message || 'STREAM_PREPARE_FAILED' }, reqOrigin);
   }
 };
 
-const handleDownloadRequest = async (req, res, urlObj) => {
+const handleDownloadRequest = async (req, res, urlObj, reqOrigin = '') => {
   const rawInfoHash = urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash');
   if (!rawInfoHash) {
-    sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+    sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin);
     return;
   }
 
   const infoHash = normalizeInfoHash(rawInfoHash);
   if (!infoHash) {
-    sendJson(res, 400, { error: 'INVALID_INFO_HASH' });
+    sendJson(res, 400, { error: 'INVALID_INFO_HASH' }, reqOrigin);
+    return;
+  }
+
+  if (!client) {
+    sendJson(res, 503, { error: 'CLIENT_NOT_READY' }, reqOrigin);
     return;
   }
 
   const trackers = parseTrackers(urlObj);
   const downloadDir = resolveSafeDownloadDir(urlObj.searchParams.get('downloadDir'));
   if (!downloadDir) {
-    sendJson(res, 400, { error: 'INVALID_DOWNLOAD_DIR' });
+    sendJson(res, 400, { error: 'INVALID_DOWNLOAD_DIR' }, reqOrigin);
     return;
   }
   const fileIdx = urlObj.searchParams.get('fileIdx');
@@ -876,26 +924,27 @@ const handleDownloadRequest = async (req, res, urlObj) => {
       name: torrent.name || '',
       downloadDir,
       ready: Boolean(torrent.ready),
-    });
+    }, reqOrigin);
   } catch (error) {
-    sendJson(res, 500, { error: (error && error.message) || 'DOWNLOAD_ADD_FAILED' });
+    sendJson(res, 500, { error: (error && error.message) || 'DOWNLOAD_ADD_FAILED' }, reqOrigin);
   }
 };
 
-const handleDownloadStatus = async (req, res, urlObj) => {
+const handleDownloadStatus = async (req, res, urlObj, reqOrigin = '') => {
   const rawInfoHash = urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash');
   if (!rawInfoHash) {
-    sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+    sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin);
     return;
   }
   const infoHash = normalizeInfoHash(rawInfoHash);
   if (!infoHash) {
-    sendJson(res, 400, { error: 'INVALID_INFO_HASH' });
+    sendJson(res, 400, { error: 'INVALID_INFO_HASH' }, reqOrigin);
     return;
   }
-  const torrent = client.get(infoHash);
+  const session = sessions.get(infoHash);
+  const torrent = (session && session.torrent) || (client ? client.get(infoHash) : null);
   if (!torrent) {
-    sendJson(res, 404, { error: 'NOT_FOUND' });
+    sendJson(res, 404, { error: 'NOT_FOUND' }, reqOrigin);
     return;
   }
 
@@ -928,51 +977,66 @@ const handleDownloadStatus = async (req, res, urlObj) => {
     numPeers: typeof torrent.numPeers === 'number' ? torrent.numPeers : (torrent._numPeers || 0),
     ready: Boolean(torrent.ready),
     files: (torrent.files || []).map((f) => ({ name: f.name, length: f.length })),
-  });
+  }, reqOrigin);
 };
 
-const handleDownloadsList = (req, res) => {
+const handleDownloadsList = async (req, res, reqOrigin = '') => {
   // list folders under DOWNLOADS_DIR
   try {
-    const entries = fs.readdirSync(DOWNLOADS_DIR, { withFileTypes: true });
+    const entries = await fs.promises.readdir(DOWNLOADS_DIR, { withFileTypes: true });
     const items = entries.map((e) => ({ name: e.name, isDirectory: e.isDirectory() }));
-    sendJson(res, 200, { ok: true, path: DOWNLOADS_DIR, items });
+    sendJson(res, 200, { ok: true, path: DOWNLOADS_DIR, items }, reqOrigin);
   } catch (error) {
-    sendJson(res, 500, { error: (error && error.message) || 'LIST_FAILED' });
+    sendJson(res, 500, { error: (error && error.message) || 'LIST_FAILED' }, reqOrigin);
   }
 };
 
 const requestHandler = async (req, res) => {
   const rejection = getRequestRejection(req);
   if (rejection) {
-    currentRequestOrigin = '';
     log(`[Gateway] rejected ${req.method} ${String(req.url || '').split('?')[0]} (${rejection})`);
-    sendJson(res, 403, { error: rejection });
+    sendJson(res, 403, { error: rejection }, '');
     return;
   }
-  const reqOrigin = req.headers && req.headers.origin;
-  currentRequestOrigin = isLoopbackOrigin(reqOrigin) ? reqOrigin : '';
+  const rawOrigin = req.headers && req.headers.origin;
+  const reqOrigin = isLoopbackOrigin(rawOrigin) ? rawOrigin : '';
 
   // ExoPlayer sends HEAD /api/stream?infoHash=... to probe Accept-Ranges before
-  // opening the actual stream.  We MUST respond immediately — if we block waiting
-  // for torrent metadata ExoPlayer will time-out and then report a misleading
-  // "None of the available extractors could read the stream" error on the follow-up
-  // GET.  Return a synthetic 206 HEAD response without touching WebTorrent at all.
+  // opening the actual stream. Return real metadata if the session is already
+  // ready in memory; otherwise respond immediately with synthetic 200 headers.
   if (req.method === 'HEAD') {
     const urlObjH = new URL(req.url || '/', 'http://127.0.0.1');
     if (urlObjH.pathname === '/api/stream' || urlObjH.pathname.startsWith('/api/stream/')) {
+      const rawIh = urlObjH.pathname.startsWith('/api/stream/')
+        ? urlObjH.pathname.replace('/api/stream/', '').trim()
+        : (urlObjH.searchParams.get('infoHash') || urlObjH.searchParams.get('hash'));
+      const ih = normalizeInfoHash(rawIh);
+      const readySession = ih ? sessions.get(ih) : null;
+      if (readySession && readySession.torrent && readySession.torrent.ready) {
+        const file = chooseStreamFile(readySession.torrent, urlObjH.searchParams.get('fileIdx'));
+        if (file) {
+          res.writeHead(200, withCors({
+            'Accept-Ranges': 'bytes',
+            'Content-Type': guessContentType(file.name),
+            'Content-Length': Number(file.length || 0),
+            'Cache-Control': 'no-cache, no-store',
+          }, reqOrigin));
+          res.end();
+          return;
+        }
+      }
       res.writeHead(200, withCors({
         'Accept-Ranges': 'bytes',
         'Content-Type': 'video/mp4',
         'Cache-Control': 'no-cache, no-store',
-      }));
+      }, reqOrigin));
       res.end();
       return;
     }
   }
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, withCors());
+    res.writeHead(204, withCors({}, reqOrigin));
     res.end();
     return;
   }
@@ -990,7 +1054,7 @@ const requestHandler = async (req, res) => {
       uptimeSec: Math.floor(process.uptime()),
       torrents: sessions.size,
       activeStreams,
-    });
+    }, reqOrigin);
     return;
   }
 
@@ -999,7 +1063,7 @@ const requestHandler = async (req, res) => {
       ok: true,
       streamBase: '/api/stream',
       docs: 'Use /api/stream?infoHash=<hash> or /api/stream/<hash>',
-    });
+    }, reqOrigin);
     return;
   }
 
@@ -1008,52 +1072,53 @@ const requestHandler = async (req, res) => {
   // Mirrors Stremio's stremio-server behaviour: the streaming server starts
   // loading the torrent as soon as the user sees the stream list, so by the
   // time the player calls /api/stream the DHT + peer connections are already
+  // time the player calls /api/stream the DHT + peer connections are already
   // warm and the first piece often arrives within seconds instead of minutes.
   if (pathname === '/api/prewarm') {
     const rawInfoHash = urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash');
-    if (!rawInfoHash) { sendJson(res, 400, { error: 'MISSING_INFO_HASH' }); return; }
+    if (!rawInfoHash) { sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin); return; }
     const infoHash = normalizeInfoHash(rawInfoHash);
-    if (!infoHash) { sendJson(res, 400, { error: 'INVALID_INFO_HASH' }); return; }
+    if (!infoHash) { sendJson(res, 400, { error: 'INVALID_INFO_HASH' }, reqOrigin); return; }
     const trackers = parseTrackers(urlObj);
     // Fire-and-forget — we don't await the promise; the session registers in
     // the `sessions` Map and WebTorrent starts DHT/tracker peer discovery.
     getOrCreateSession(infoHash, trackers).catch(() => { });
-    sendJson(res, 202, { ok: true, infoHash, warming: true });
+    sendJson(res, 202, { ok: true, infoHash, warming: true }, reqOrigin);
     return;
   }
 
   if (pathname === '/api/stream') {
-    await handleStreamRequest(req, res, urlObj);
+    await handleStreamRequest(req, res, urlObj, '', reqOrigin);
     return;
   }
 
   if (pathname.startsWith('/api/stream/')) {
     const infoHash = pathname.replace('/api/stream/', '').trim();
-    await handleStreamRequest(req, res, urlObj, infoHash);
+    await handleStreamRequest(req, res, urlObj, infoHash, reqOrigin);
     return;
   }
 
   if (pathname === '/api/download') {
-    await handleDownloadRequest(req, res, urlObj);
+    await handleDownloadRequest(req, res, urlObj, reqOrigin);
     return;
   }
 
   if (pathname === '/api/download/status' || pathname === '/api/status' || pathname.startsWith('/api/status/')) {
-    await handleDownloadStatus(req, res, urlObj);
+    await handleDownloadStatus(req, res, urlObj, reqOrigin);
     return;
   }
 
   if (pathname === '/api/downloads') {
-    handleDownloadsList(req, res);
+    await handleDownloadsList(req, res, reqOrigin);
     return;
   }
 
   if (pathname === '/api/cache-size') {
     try {
-      const size = getFolderSize(DOWNLOADS_DIR);
-      sendJson(res, 200, { ok: true, size });
+      const size = await getFolderSize(DOWNLOADS_DIR);
+      sendJson(res, 200, { ok: true, size }, reqOrigin);
     } catch (e) {
-      sendJson(res, 500, { error: e.message || 'SIZE_FAILED' });
+      sendJson(res, 500, { error: e.message || 'SIZE_FAILED' }, reqOrigin);
     }
     return;
   }
@@ -1070,31 +1135,26 @@ const requestHandler = async (req, res) => {
         } catch (_) { }
       }
 
-      // Attempt to immediately delete Node.js cache directory so Android unlinks it
-      try {
-        if (fs.existsSync(DOWNLOADS_DIR)) {
-          const wipeDirectory = (dir) => {
-            if (!fs.existsSync(dir)) return;
-            try {
-              const entries = fs.readdirSync(dir, { withFileTypes: true });
-              entries.forEach(entry => {
-                const fullPath = path.join(dir, entry.name);
-                if (entry.isDirectory()) {
-                  wipeDirectory(fullPath);
-                  try { fs.rmdirSync(fullPath); } catch (_) {}
-                } else {
-                  try { fs.unlinkSync(fullPath); } catch (_) {}
-                }
-              });
-            } catch (_) {}
-          };
-          wipeDirectory(DOWNLOADS_DIR);
-        }
-      } catch (_) { }
+      // Attempt to asynchronously delete Node.js cache directory contents without blocking the event loop
+      const wipeDirectory = async (dir) => {
+        try {
+          const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+          for (const entry of entries) {
+            const fullPath = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              await wipeDirectory(fullPath);
+              await fs.promises.rmdir(fullPath).catch(() => {});
+            } else {
+              await fs.promises.unlink(fullPath).catch(() => {});
+            }
+          }
+        } catch (_) {}
+      };
+      await wipeDirectory(DOWNLOADS_DIR);
 
-      sendJson(res, 200, { ok: true, cleared: true });
+      sendJson(res, 200, { ok: true, cleared: true }, reqOrigin);
     } catch (e) {
-      sendJson(res, 500, { error: e.message || 'CLEAR_FAILED' });
+      sendJson(res, 500, { error: e.message || 'CLEAR_FAILED' }, reqOrigin);
     }
     return;
   }
@@ -1116,14 +1176,16 @@ const requestHandler = async (req, res) => {
             session.torrent.deselect(0, session.torrent.pieces.length - 1, false);
           }
           clearReadAheadWindow(session);
+          clearHeadTailRanges(session);
+          clearCriticalRange(session);
           // file.deselect() above removed the whole-file selection; re-arm on resume.
           session._selectedFile = null;
         } catch (_) {}
         log(`[Gateway] paused stream piece downloading for ${infoHash} (zero background data/storage usage)`);
       }
-      sendJson(res, 200, { ok: true, paused: true });
+      sendJson(res, 200, { ok: true, paused: true }, reqOrigin);
     } else {
-      sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+      sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin);
     }
     return;
   }
@@ -1170,17 +1232,17 @@ const requestHandler = async (req, res) => {
           }
         } catch (_) {}
         log(`[Gateway] resumed session for ${infoHash} (pieces re-selected)`);
-        sendJson(res, 200, { ok: true, resumed: true, sessionActive: true });
+        sendJson(res, 200, { ok: true, resumed: true, sessionActive: true }, reqOrigin);
       } else {
         // Session was not in memory (e.g. past 20m inactivity). If trackers are provided, re-warm in background.
         const trackers = parseTrackers(urlObj);
         if (trackers && trackers.length > 0) {
           getOrCreateSession(infoHash, trackers).catch(() => {});
         }
-        sendJson(res, 200, { ok: true, resumed: true, sessionActive: false });
+        sendJson(res, 200, { ok: true, resumed: true, sessionActive: false }, reqOrigin);
       }
     } else {
-      sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+      sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin);
     }
     return;
   }
@@ -1189,14 +1251,14 @@ const requestHandler = async (req, res) => {
     const infoHash = normalizeInfoHash(urlObj.searchParams.get('infoHash') || urlObj.searchParams.get('hash'));
     if (infoHash) {
       await removeSession(infoHash, 'client-request', true);
-      sendJson(res, 200, { ok: true, destroyed: true });
+      sendJson(res, 200, { ok: true, destroyed: true }, reqOrigin);
     } else {
-      sendJson(res, 400, { error: 'MISSING_INFO_HASH' });
+      sendJson(res, 400, { error: 'MISSING_INFO_HASH' }, reqOrigin);
     }
     return;
   }
 
-  sendJson(res, 404, { error: 'NOT_FOUND' });
+  sendJson(res, 404, { error: 'NOT_FOUND' }, reqOrigin);
 };
 
 const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =>
@@ -1216,7 +1278,8 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
       server = null;
     }
 
-    if (!client) {
+    if (!processHandlersRegistered) {
+      processHandlersRegistered = true;
       // Catch fatal errors so they don't crash the React Native Host Process
       process.on('uncaughtException', (err) => {
         log(`[Gateway] Uncaught Exception: ${(err && err.message) || err}`);
@@ -1224,6 +1287,9 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
       process.on('unhandledRejection', (reason) => {
         log(`[Gateway] Unhandled Rejection: ${(reason && reason.message) || reason}`);
       });
+    }
+
+    if (!client) {
 
       client = new WebTorrent({
         // Scale connections for mobile vs TV while preventing OOM.

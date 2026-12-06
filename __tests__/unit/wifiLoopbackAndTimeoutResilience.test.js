@@ -59,20 +59,25 @@ describe('Wi-Fi loopback preservation & network timeout resilience', () => {
     }
   });
 
-  test('ProviderManager falls back to in-process when sandbox itself times out', async () => {
+  test('ProviderManager does NOT fall back to in-process on per-provider timeouts, only on sandbox infra failures', async () => {
     const manager = new ProviderManager();
     const prevReady = sandboxBridge.ready;
     sandboxBridge.ready = true;
 
     jest.spyOn(sandboxBridge, 'invoke').mockRejectedValueOnce(new Error('Provider drive timed out'));
-    const inProcessSpy = jest
-      .spyOn(manager, 'executeModuleInProcess')
-      .mockResolvedValueOnce([{ server: 'OK', link: 'https://example.com/v.mp4' }]);
+    const inProcessSpy = jest.spyOn(manager, 'executeModuleInProcess');
 
     try {
-      const result = await manager.executeModule('module.exports = {};', 'drive', 'getStream', {}, null, 'vega-org');
+      await expect(
+        manager.executeModule('module.exports = {};', 'drive', 'getStream', {}, null, 'vega-org'),
+      ).rejects.toThrow(/timed out/i);
+      expect(inProcessSpy).not.toHaveBeenCalled();
+
+      jest.spyOn(sandboxBridge, 'invoke').mockRejectedValueOnce(new Error('Provider sandbox is unavailable'));
+      inProcessSpy.mockResolvedValueOnce([{ server: 'OK', link: 'https://example.com/v.mp4' }]);
+      const fallbackResult = await manager.executeModule('module.exports = {};', 'drive', 'getStream', {}, null, 'vega-org');
       expect(inProcessSpy).toHaveBeenCalledTimes(1);
-      expect(result).toHaveLength(1);
+      expect(fallbackResult).toHaveLength(1);
     } finally {
       sandboxBridge.ready = prevReady;
     }

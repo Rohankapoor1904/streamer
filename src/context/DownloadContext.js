@@ -9,18 +9,22 @@ import { getFilenameFromUrl } from '../utils/formatters';
 import { LEGACY_DEFAULT_ADDONS, fetchAddonManifest, getInbuiltAddons } from '../utils/addons';
 import { validateStreamUrl } from '../utils/urlValidator';
 import { logError, logWarning } from '../utils/logger';
-import { cleanupStaleStorageKeys } from '../utils/storageMaintenance';
-import { extensionManager } from '../utils/ExtensionManager';
-import { updateProvidersService } from '../utils/UpdateProviders';
 import { isWithinDownloadWindow, formatScheduleWindow } from '../utils/downloadScheduler';
 
-// Split into two contexts so a download progress tick (several per second)
-// only re-renders screens that display live progress. The app context carries
-// settings/addons/actions and stays stable across ticks.
+const getExtensionManager = () => require('../utils/ExtensionManager').extensionManager;
+const getUpdateProvidersService = () => require('../utils/UpdateProviders').updateProvidersService;
+const getCleanupStaleStorageKeys = () => require('../utils/storageMaintenance').cleanupStaleStorageKeys;
+
+// Split contexts so bootstrap readiness, live download ticks, and app state/actions
+// each notify only their own consumers without triggering root-tree re-renders.
+const DownloadBootstrapContext = createContext({ isContextReady: false, initialOnboardingCompleted: null });
 const DownloadDataContext = createContext({ downloads: [] });
+const DownloadLikesContext = createContext({ likedItems: [] });
 const DownloadAppContext = createContext(null);
 
+export const useDownloadReady = () => useContext(DownloadBootstrapContext);
 export const useDownloadData = () => useContext(DownloadDataContext);
+export const useDownloadLikes = () => useContext(DownloadLikesContext);
 export const useDownloadApp = () => useContext(DownloadAppContext);
 
 // Merged hook kept for components/tests that need both halves. Prefer the two
@@ -42,6 +46,8 @@ const STORAGE_KEY = '@adm_downloads_v1';
 const SETTINGS_KEY = '@adm_settings_v1';
 const DISCOVERED_STREMIO_HOST_KEY = '@adm_stremio_host_v1';
 const ADDONS_KEY = '@adm_addons_v1';
+const LIKES_KEY = '@adm_likes_v1';
+const ONBOARDING_COMPLETED_KEY = '@adm_onboarding_completed';
 // One-time migration: every previously-preset Stremio addon (the old 11 and
 // the short-lived v1.2.42 curated four) is stripped so addons become fully
 // manual — users re-add what they want from the Addons screen.
@@ -51,6 +57,8 @@ const HTTP_URL_PATTERN = /^https?:\/\//i;
 const MAGNET_URL_PATTERN = /^magnet:\?/i;
 const INFO_HASH_PATTERN = /^[a-zA-Z0-9]{32,40}$/;
 const SCAN_PROBE_TIMEOUT_MS = 2500;
+const MAX_SUBNET_SCAN_HOSTS = 20;
+const MAX_SUBNET_PROBE_BUDGET_MS = 8000;
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const DEFAULT_GATEWAY_PORT = '3045';
 const TORRENT_START_TIMEOUT_MS = 12000;
@@ -330,7 +338,7 @@ const fetchWithTimeout = async (input, init = {}, timeoutMs = 10000) => {
   }
 };
 
-const buildSubnetHostScanOrder = (deviceIp) => {
+const buildSubnetHostScanOrder = (deviceIp, maxHosts = MAX_SUBNET_SCAN_HOSTS) => {
   if (!isIpv4Address(deviceIp)) return [];
   const octets = deviceIp.split('.').map((value) => Number(value));
   if (octets.length !== 4 || octets.some((item) => !Number.isInteger(item) || item < 0 || item > 255)) return [];
@@ -341,6 +349,7 @@ const buildSubnetHostScanOrder = (deviceIp) => {
   const seen = new Set();
 
   const addHost = (lastOctet) => {
+    if (hosts.length >= maxHosts) return;
     if (lastOctet < 1 || lastOctet > 254) return;
     if (lastOctet === current) return;
     if (seen.has(lastOctet)) return;
@@ -348,7 +357,7 @@ const buildSubnetHostScanOrder = (deviceIp) => {
     hosts.push(`${prefix}.${lastOctet}`);
   };
 
-  for (let step = 1; step <= 254; step += 1) {
+  for (let step = 1; step <= 254 && hosts.length < maxHosts; step += 1) {
     addHost(current - step);
     addHost(current + step);
   }
@@ -422,12 +431,16 @@ export const DownloadProvider = ({ children }) => {
   const [downloads, setDownloads] = useState([]);
   const [settings, setSettings] = useState(defaultSettings);
   const [isContextReady, setIsContextReady] = useState(false);
+  const [initialOnboardingCompleted, setInitialOnboardingCompleted] = useState(null);
   const [addons, setAddons] = useState([]);
   const [providers, setProviders] = useState([]);
   const downloadResumables = useRef({});
   const addDownloadRef = useRef(null);
   const inboundUrlHistory = useRef(new Set());
   const discoveredHostRef = useRef('');
+  const providersUnsubRef = useRef(null);
+  const providerInitTimerRef = useRef(null);
+  const updateProvidersRef = useRef(null);
 
   const [isPlayerActive, setIsPlayerActive] = useState(false);
   const isPlayerActiveRef = useRef(false);
@@ -444,11 +457,13 @@ export const DownloadProvider = ({ children }) => {
   // scheduled in an older render can never write a stale snapshot.
   const lastSaveAtRef = useRef(0);
   const saveTimerRef = useRef(null);
-  // Never write before the initial AsyncStorage read completes, otherwise the
-  // first render's empty array would overwrite persisted downloads.
+  // Never write before the initial AsyncStorage read completes, and skip the
+  // hydration commit so cold launch never serializes & writes unchanged data back to disk.
   const downloadsHydratedRef = useRef(false);
+  const skipNextDownloadsPersistRef = useRef(false);
+  const downloadsDirtyRef = useRef(false);
   const persistDownloadsNow = () => {
-    if (!downloadsHydratedRef.current) return;
+    if (!downloadsHydratedRef.current || !downloadsDirtyRef.current) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -471,24 +486,30 @@ export const DownloadProvider = ({ children }) => {
 
   useEffect(() => {
     loadData();
-    const unsub = extensionManager.onProvidersUpdated((updated) => {
-      setProviders([...updated]);
-    });
     // Defer storage housekeeping + the provider manifest update check so launch
     // and the first screen render are not competing with them. Cleanup still
     // runs a couple of seconds in, long before it is needed.
     const deferredStartupTimer = setTimeout(() => {
       // Free pages held by dead pre-migration keys so AsyncStorage writes
       // cannot fail with SQLITE_FULL (logging/downloads persistence depend on it).
-      cleanupStaleStorageKeys().catch(() => {});
+      getCleanupStaleStorageKeys()().catch(() => {});
       // Vega parity (App.tsx): check the provider repo for updated modules
       // periodically while the app is alive.
-      updateProvidersService.startAutomaticUpdateCheck();
+      const ups = getUpdateProvidersService();
+      updateProvidersRef.current = ups;
+      ups.startAutomaticUpdateCheck();
     }, 4500);
     return () => {
       clearTimeout(deferredStartupTimer);
-      if (typeof unsub === 'function') unsub();
-      updateProvidersService.stopAutomaticUpdateCheck();
+      if (providerInitTimerRef.current) {
+        clearTimeout(providerInitTimerRef.current);
+        providerInitTimerRef.current = null;
+      }
+      if (typeof providersUnsubRef.current === 'function') {
+        providersUnsubRef.current();
+        providersUnsubRef.current = null;
+      }
+      updateProvidersRef.current?.stopAutomaticUpdateCheck?.();
     };
   }, []);
 
@@ -497,11 +518,14 @@ export const DownloadProvider = ({ children }) => {
   }, [downloads, settings.maxConcurrent]);
 
   // Throttled save: at most one write per 1.5 s while downloads update, plus a
-  // guaranteed trailing write. The previous debounce reset its timer on every
-  // progress tick (ticks arrive faster than the delay), so it never fired during
-  // active downloads and progress was lost if the app was killed/backgrounded.
+  // guaranteed trailing write. Skips the initial AsyncStorage hydration commit.
   useEffect(() => {
     if (!downloadsHydratedRef.current) return;
+    if (skipNextDownloadsPersistRef.current) {
+      skipNextDownloadsPersistRef.current = false;
+      return;
+    }
+    downloadsDirtyRef.current = true;
     const SAVE_THROTTLE_MS = 1500;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -522,11 +546,11 @@ export const DownloadProvider = ({ children }) => {
         saveTimerRef.current = null;
       }
     };
-  }, [downloads, addons]);
+  }, [downloads]);
 
   // Best-effort flush on unmount so the last in-flight progress writes to disk.
   useEffect(() => () => {
-    if (!downloadsHydratedRef.current) return;
+    if (!downloadsHydratedRef.current || !downloadsDirtyRef.current) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -606,10 +630,10 @@ export const DownloadProvider = ({ children }) => {
             const destroyUrl = `${entry.gatewayBase}/api/destroy?infoHash=${encodeURIComponent(entry.infoHash)}`;
             fetch(destroyUrl).catch(() => { });
           }
-        } else if (entry?.downloadResumable) {
+        } else if (entry?.resumable) {
           // Cancel HTTP downloads
           try {
-            entry.downloadResumable.pauseAsync().catch(() => { });
+            entry.resumable.pauseAsync().catch(() => { });
           } catch (_) { }
         }
       });
@@ -639,13 +663,34 @@ export const DownloadProvider = ({ children }) => {
     let errorMessage = '';
 
     try {
-      const [savedSettings, savedDownloads, savedDiscoveredHost, savedAddons, alreadyMigrated] = await AsyncStorage.multiGet([
+      const [
+        savedSettings,
+        savedDownloads,
+        savedDiscoveredHost,
+        savedAddons,
+        alreadyMigrated,
+        savedLikes,
+        savedOnboarding,
+      ] = await AsyncStorage.multiGet([
         SETTINGS_KEY,
         STORAGE_KEY,
         DISCOVERED_STREMIO_HOST_KEY,
         ADDONS_KEY,
         ADDON_PRESETS_MIGRATION_KEY,
+        LIKES_KEY,
+        ONBOARDING_COMPLETED_KEY,
       ]).then((pairs) => pairs.map(([, value]) => value));
+
+      setInitialOnboardingCompleted(savedOnboarding === 'true');
+
+      if (savedLikes) {
+        try {
+          const parsedLikes = JSON.parse(savedLikes);
+          setLikedItems(Array.isArray(parsedLikes) ? parsedLikes : []);
+        } catch (_) {
+          setLikedItems([]);
+        }
+      }
 
       if (savedSettings) {
         try {
@@ -660,10 +705,6 @@ export const DownloadProvider = ({ children }) => {
         setSettings(defaultSettings);
       }
 
-      if (extensionManager.installedProviders?.length) {
-        setProviders(extensionManager.installedProviders);
-      }
-
       if (savedDownloads) {
         try {
           const parsed = JSON.parse(savedDownloads);
@@ -674,12 +715,15 @@ export const DownloadProvider = ({ children }) => {
             status: d.status === 'Downloading' ? 'Paused' : d.status,
             type: 'http',
           }));
+          skipNextDownloadsPersistRef.current = true;
           setDownloads(sanitized);
         } catch (e) {
           await logError('Failed to parse downloads', { error: e?.message, stack: e?.stack });
+          skipNextDownloadsPersistRef.current = true;
           setDownloads([]);
         }
       } else {
+        skipNextDownloadsPersistRef.current = true;
         setDownloads([]);
       }
 
@@ -773,6 +817,7 @@ export const DownloadProvider = ({ children }) => {
       errorMessage = e?.message || 'Unknown error occurred while loading app data';
 
       // Set fallback state to ensure app can continue
+      skipNextDownloadsPersistRef.current = true;
       setDownloads([]);
       setSettings(defaultSettings);
       setAddons([]);
@@ -791,10 +836,18 @@ export const DownloadProvider = ({ children }) => {
       setIsContextReady(true);
       // Hydrate extension registry well after Discover paints & reveals so JSON/SQLite
       // init never competes with cold launch.
-      setTimeout(() => {
-        extensionManager.initialize()
+      if (providerInitTimerRef.current) clearTimeout(providerInitTimerRef.current);
+      providerInitTimerRef.current = setTimeout(() => {
+        providerInitTimerRef.current = null;
+        const em = getExtensionManager();
+        if (!providersUnsubRef.current && typeof em.onProvidersUpdated === 'function') {
+          providersUnsubRef.current = em.onProvidersUpdated((updated) => {
+            setProviders([...updated]);
+          });
+        }
+        em.initialize()
           .then(() => {
-            setProviders([...(extensionManager.installedProviders || [])]);
+            setProviders([...(em.installedProviders || [])]);
           })
           .catch((err) => {
             console.warn('[DownloadContext] Provider registry init failed:', err?.message);
@@ -1130,8 +1183,11 @@ export const DownloadProvider = ({ children }) => {
     }
 
     const BATCH_SIZE = 5;
-    for (let i = 0; i < remainingUrls.length; i += BATCH_SIZE) {
-      const batch = remainingUrls.slice(i, i + BATCH_SIZE);
+    const cappedRemaining = remainingUrls.slice(0, MAX_SUBNET_SCAN_HOSTS);
+    const probeDeadline = Date.now() + MAX_SUBNET_PROBE_BUDGET_MS;
+    for (let i = 0; i < cappedRemaining.length; i += BATCH_SIZE) {
+      if (Date.now() >= probeDeadline) break;
+      const batch = cappedRemaining.slice(i, i + BATCH_SIZE);
       const results = await Promise.all(batch.map((item) => probeDownloadEndpoint(item, SCAN_PROBE_TIMEOUT_MS)));
 
       const hit = results.find((entry) => entry?.ok);
@@ -1178,8 +1234,8 @@ export const DownloadProvider = ({ children }) => {
     const isStremioSource = normalizedSource === 'stremio-discover';
 
     if (isGatewayUrl || isStremioSource) {
-      // Check duplicate first
-      if (downloads.some((d) => d.url === normalizedUrl && d.status !== 'Completed')) {
+      // Check duplicate against live ref (avoids stale closure after await)
+      if (downloadsRef.current.some((d) => d.url === normalizedUrl && d.status !== 'Completed')) {
         if (!options.silentDuplicate) Alert.alert('Exists', 'This URL is already in the queue.');
         return false;
       }
@@ -1329,7 +1385,7 @@ export const DownloadProvider = ({ children }) => {
       }
     }
 
-    if (downloads.some((d) => d.url === resolvedUrl && d.status !== 'Completed')) {
+    if (downloadsRef.current.some((d) => d.url === resolvedUrl && d.status !== 'Completed')) {
       if (!options.silentDuplicate) {
         Alert.alert('Exists', 'This URL is already in the queue.');
       }
@@ -2005,7 +2061,7 @@ export const DownloadProvider = ({ children }) => {
     }
     delete downloadResumables.current[id];
 
-    const item = downloads.find((d) => d.id === id);
+    const item = downloadsRef.current.find((d) => d.id === id);
     if (item) {
       if (Platform.OS === 'android' && NativeModules?.AppStorage?.deleteDownload) {
         try {
@@ -2060,17 +2116,6 @@ export const DownloadProvider = ({ children }) => {
 
   const [likedItems, setLikedItems] = useState([]);
 
-  useEffect(() => {
-    AsyncStorage.getItem('@adm_likes_v1')
-      .then((val) => {
-        if (val) {
-          const parsed = JSON.parse(val);
-          setLikedItems(Array.isArray(parsed) ? parsed : []);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   const toggleLikeItem = (item) => {
     if (!item) return;
     const itemId = item.id || item.imdb_id || item.imdbId;
@@ -2099,18 +2144,21 @@ export const DownloadProvider = ({ children }) => {
   };
 
   const installProvider = async (provider) => {
-    await extensionManager.installProvider(provider);
-    setProviders([...extensionManager.installedProviders]);
+    const em = getExtensionManager();
+    await em.installProvider(provider);
+    setProviders([...em.installedProviders]);
   };
 
   const uninstallProvider = async (providerValue) => {
-    await extensionManager.uninstallProvider(providerValue);
-    setProviders([...extensionManager.installedProviders]);
+    const em = getExtensionManager();
+    await em.uninstallProvider(providerValue);
+    setProviders([...em.installedProviders]);
   };
 
   const toggleProvider = async (providerValue, isEnabled) => {
-    const promise = extensionManager.toggleProvider(providerValue, isEnabled);
-    setProviders([...extensionManager.installedProviders]);
+    const em = getExtensionManager();
+    const promise = em.toggleProvider(providerValue, isEnabled);
+    setProviders([...em.installedProviders]);
     await promise;
   };
 
@@ -2129,13 +2177,15 @@ export const DownloadProvider = ({ children }) => {
   };
 
   const enableAllProviders = async () => {
-    await extensionManager.enableAllProviders();
-    setProviders([...extensionManager.installedProviders]);
+    const em = getExtensionManager();
+    await em.enableAllProviders();
+    setProviders([...em.installedProviders]);
   };
 
   const syncProviders = async (force = false) => {
-    await extensionManager.syncManifestProviders(force);
-    setProviders([...extensionManager.installedProviders]);
+    const em = getExtensionManager();
+    await em.syncManifestProviders(force);
+    setProviders([...em.installedProviders]);
   };
 
   const addClipDownload = async (clipData) => {
@@ -2231,7 +2281,13 @@ export const DownloadProvider = ({ children }) => {
     return api;
   }, []);
 
+  const bootstrapValue = useMemo(
+    () => ({ isContextReady, initialOnboardingCompleted }),
+    [isContextReady, initialOnboardingCompleted]
+  );
+
   const dataValue = useMemo(() => ({ downloads }), [downloads]);
+  const likesValue = useMemo(() => ({ likedItems }), [likedItems]);
 
   const appValue = useMemo(() => ({
     ...stableActions,
@@ -2245,10 +2301,14 @@ export const DownloadProvider = ({ children }) => {
   }), [stableActions, settings, addons, likedItems, isPlayerActive, providers, isContextReady]);
 
   return (
-    <DownloadDataContext.Provider value={dataValue}>
-      <DownloadAppContext.Provider value={appValue}>
-        {children}
-      </DownloadAppContext.Provider>
-    </DownloadDataContext.Provider>
+    <DownloadBootstrapContext.Provider value={bootstrapValue}>
+      <DownloadDataContext.Provider value={dataValue}>
+        <DownloadLikesContext.Provider value={likesValue}>
+          <DownloadAppContext.Provider value={appValue}>
+            {children}
+          </DownloadAppContext.Provider>
+        </DownloadLikesContext.Provider>
+      </DownloadDataContext.Provider>
+    </DownloadBootstrapContext.Provider>
   );
 };

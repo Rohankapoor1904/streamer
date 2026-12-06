@@ -494,10 +494,12 @@ describe('Preservation: Permission Request on Startup', () => {
       const appNavigatorPath = join(__dirname, '../../src/navigation/AppNavigator.js');
       const appNavigatorCode = readFileSync(appNavigatorPath, 'utf8');
       
-      // Property: Should import theme
-      expect(appNavigatorCode).toContain('theme') ||
-      expect(appNavigatorCode).toContain('lightTheme') ||
-      expect(appNavigatorCode).toContain('darkTheme');
+      // Property: Should use theme
+      expect(
+        appNavigatorCode.includes('theme={theme}') ||
+        appNavigatorCode.includes('lightTheme') ||
+        appNavigatorCode.includes('darkTheme')
+      ).toBe(true);
       
       // Property: Should pass theme to OnboardingScreen
       expect(appNavigatorCode).toContain('OnboardingScreen');

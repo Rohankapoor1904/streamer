@@ -40,7 +40,7 @@ describe('Player Quality Selection, Audio Sync, and Continue Watching Resume Fix
         });
 
         test('handleSwitchStream accurately carries over playback position without mutating route.params and updates selectedQuality', () => {
-            expect(playerScreenSrc).toContain('const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);');
+            expect(playerScreenSrc).toContain('const carryPos = Math.max(0, seekPositionRef.current || lastProgressTimeRef.current || currentTimeRef.current || 0);');
             expect(playerScreenSrc).toContain('explicitStartTimeRef.current = carryPos;');
             expect(playerScreenSrc).not.toContain('route.params.startTime =');
             expect(playerScreenSrc).toContain('setSelectedQuality(newStream.quality);');

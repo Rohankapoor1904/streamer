@@ -105,6 +105,18 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
   const onExitCompleteRef = useRef(onExitComplete);
   onExitCompleteRef.current = onExitComplete;
   const exitTriggeredRef = useRef(false);
+  const exitCompletedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const entranceAnimRef = useRef(null);
+  const traceLoopRef = useRef(null);
+  const breathLoopRef = useRef(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const entranceAnim = Animated.timing(entranceScale, {
@@ -132,6 +144,10 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       })
     );
 
+    entranceAnimRef.current = entranceAnim;
+    traceLoopRef.current = traceLoop;
+    breathLoopRef.current = breathLoop;
+
     entranceAnim.start();
     traceLoop.start();
     breathLoop.start();
@@ -140,12 +156,27 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       entranceAnim.stop();
       traceLoop.stop();
       breathLoop.stop();
+      entranceAnimRef.current = null;
+      traceLoopRef.current = null;
+      breathLoopRef.current = null;
     };
   }, [entranceScale, traceDriver, breathDriver]);
 
   useEffect(() => {
     if (!isReady || exitTriggeredRef.current) return undefined;
     exitTriggeredRef.current = true;
+
+    // Free 100% of GPU compositing immediately for the 340ms exit handoff
+    entranceAnimRef.current?.stop?.();
+    traceLoopRef.current?.stop?.();
+    breathLoopRef.current?.stop?.();
+
+    const completeExitOnce = () => {
+      if (exitCompletedRef.current || !isMountedRef.current) return;
+      exitCompletedRef.current = true;
+      onExitCompleteRef.current?.();
+    };
+
     const exitCurve = Easing.bezier(0.22, 1, 0.36, 1);
 
     const exitAnim = Animated.parallel([
@@ -169,10 +200,8 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       }),
     ]);
 
-    exitAnim.start(({ finished }) => {
-      if (finished) {
-        onExitCompleteRef.current?.();
-      }
+    exitAnim.start(() => {
+      completeExitOnce();
     });
 
     return () => {
@@ -238,9 +267,14 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
     [primary, secondary, isDark]
   );
 
-  const strokeGradientColors = useMemo(
-    () => [primary, '#FFFFFF', secondary],
-    [primary, secondary]
+  const traceCoreColor = useMemo(
+    () => mixHex(primary, '#FFFFFF', isDark ? 0.52 : 0.3),
+    [primary, isDark]
+  );
+
+  const starAuraColor = useMemo(
+    () => hexToRgba(primary, isDark ? 0.12 : 0.08),
+    [primary, isDark]
   );
 
   const starFillColor = useMemo(
@@ -263,17 +297,8 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       style={[styles.container, { backgroundColor: bg, opacity: stageOpacity }]}
       accessibilityLabel="Loading"
     >
-      {/* Layer 1: Single lightweight centered ambient backlight */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.ambientWrap,
-          {
-            opacity: breathInterpolations.ambientOpacity,
-            transform: [{ scale: breathInterpolations.ambientScale }],
-          },
-        ]}
-      >
+      {/* Layer 1: Static non-scaling fullscreen ambient backlight (avoids per-frame shader re-rasterization) */}
+      <View pointerEvents="none" style={styles.ambientWrap}>
         <LinearGradient
           colors={backlightColors}
           locations={[0.14, 0.34, 0.5, 0.66, 0.86]}
@@ -281,7 +306,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
           end={{ x: 0.5, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
-      </Animated.View>
+      </View>
 
       {/* Layer 2 & 3: Sculpted Star Emblem + Luminous Boundary Trace + Zoom-Through Exit */}
       <Animated.View
@@ -292,6 +317,18 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
           },
         ]}
       >
+        {/* Lightweight local breathing aura disc behind the star */}
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.starAuraDisc,
+            {
+              backgroundColor: starAuraColor,
+              opacity: breathInterpolations.ambientOpacity,
+              transform: [{ scale: breathInterpolations.ambientScale }],
+            },
+          ]}
+        />
         {/* Layer 2A: Sculpted opaque glass/metallic Star silhouette */}
         <View style={styles.starBodyWrap} pointerEvents="none">
           <View style={[styles.starCoreDisc, { backgroundColor: starFillColor }]} />
@@ -373,11 +410,14 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
                   },
                 ]}
               />
-              <LinearGradient
-                colors={strokeGradientColors}
-                start={{ x: 0, y: 0.5 }}
-                end={{ x: 1, y: 0.5 }}
-                style={[styles.traceCoreStroke, { width: edge.length + 2.4 }]}
+              <View
+                style={[
+                  styles.traceCoreStroke,
+                  {
+                    width: edge.length + 2.4,
+                    backgroundColor: traceCoreColor,
+                  },
+                ]}
               />
             </Animated.View>
           ))}
@@ -430,6 +470,12 @@ const styles = StyleSheet.create({
     height: 120,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  starAuraDisc: {
+    position: 'absolute',
+    width: 112,
+    height: 112,
+    borderRadius: 56,
   },
   starBodyWrap: {
     ...StyleSheet.absoluteFillObject,

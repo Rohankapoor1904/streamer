@@ -332,7 +332,12 @@ export function normalizeEpisodeTransitionInput({
   const episode = Number.isFinite(episodeNum) && episodeNum >= 0 ? episodeNum : 1;
   const title = episodeObj?.title || episodeObj?.name || targetTitle || `Episode ${episode}`;
 
-  const rawAddonId = episodeObj?.addonId || routeParams?.targetAddonId || routeParams?.addonId || activeStream?.addonId || null;
+  const epAddonId = episodeObj?.addonId ? String(episodeObj.addonId) : '';
+  const activeAddonId = activeStream?.addonId ? String(activeStream.addonId) : '';
+  const rawAddonId =
+    (epAddonId && !epAddonId.startsWith('provider.') ? epAddonId : null) ||
+    (activeAddonId && !activeAddonId.startsWith('provider.') ? activeAddonId : null) ||
+    (activeAddonId.startsWith('provider.') ? null : (routeParams?.targetAddonId || routeParams?.addonId || null));
   const cleanAddonId = rawAddonId && !String(rawAddonId).startsWith('provider.') ? String(rawAddonId) : null;
 
   const rawProvider =

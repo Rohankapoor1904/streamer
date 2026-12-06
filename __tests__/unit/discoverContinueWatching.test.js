@@ -3,6 +3,7 @@ jest.mock('../../src/context/DownloadContext', () => ({
     settings: { darkMode: true },
   }),
   useDownloadData: () => ({ downloads: [] }),
+  useDownloadLikes: () => ({ likedItems: [] }),
   useDownloads: () => ({
     settings: { darkMode: true },
   }),

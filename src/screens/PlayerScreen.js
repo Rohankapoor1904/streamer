@@ -104,6 +104,7 @@ import {
     getGatewaySessionFromUrl,
     cleanTitle,
     isLocalGatewayStreamUrl,
+    isLoopbackStreamUrl,
     pauseGatewaySession,
     destroyGatewaySessionAsync,
     destroyGatewaySession,
@@ -422,10 +423,12 @@ export default function PlayerScreen() {
     const [episodesLoadError, setEpisodesLoadError] = useState(false);
 
     // Fetch full series episode list if not passed in navigation params or only 1 episode seeded
+    const episodesFetchAttemptedRef = useRef(new Set());
     const loadSeriesEpisodes = useCallback(async () => {
         const rawSeriesId = meta?.imdb_id || meta?.imdbId || (id && String(id).startsWith('tt') ? id : null) || id || meta?.id;
         if (!rawSeriesId) return;
         const seriesId = extractBaseMediaId(rawSeriesId);
+        episodesFetchAttemptedRef.current.add(seriesId);
         setEpisodesLoading(true);
         setEpisodesLoadError(false);
         try {
@@ -444,8 +447,11 @@ export default function PlayerScreen() {
     }, [id, meta?.id, meta?.imdb_id, meta?.imdbId]);
 
     useEffect(() => {
+        const rawSeriesId = meta?.imdb_id || meta?.imdbId || (id && String(id).startsWith('tt') ? id : null) || id || meta?.id;
+        const seriesKey = rawSeriesId ? extractBaseMediaId(rawSeriesId) : '';
         const hasValidEpisodes = Array.isArray(episodesList) && episodesList.length > 1;
-        if (isSeries && !hasValidEpisodes && (id || meta?.id || meta?.imdb_id || meta?.imdbId)) {
+        if (isSeries && !hasValidEpisodes && seriesKey && !episodesFetchAttemptedRef.current.has(seriesKey)) {
+            episodesFetchAttemptedRef.current.add(seriesKey);
             void loadSeriesEpisodes();
         }
     }, [isSeries, id, meta?.id, meta?.imdb_id, meta?.imdbId, episodesList, loadSeriesEpisodes]);
@@ -1441,6 +1447,12 @@ export default function PlayerScreen() {
     const pausedSeekBufferTimeoutRef = useRef(null);
     const [isDraggingTimeline, setIsDraggingTimeline] = useState(false);
     const [dragPreviewTime, setDragPreviewTime] = useState(0);
+    const lastCommittedLoadProgressRef = useRef(-1);
+    const lastLoadProgressEmitMsRef = useRef(0);
+    const skipNextSafeUrlResetRef = useRef(false);
+    const skipNextProgressLoadRef = useRef(false);
+    const prefetchedAddonStreamsRef = useRef(new Map());
+    const timelineSeekRafRef = useRef(null);
 
 
     const resetInitialLoadState = useCallback(() => {
@@ -1489,6 +1501,8 @@ export default function PlayerScreen() {
         overlayOpacity.setValue(1);
         progressAnim.stopAnimation();
         progressAnim.setValue(0);
+        lastCommittedLoadProgressRef.current = 0;
+        lastLoadProgressEmitMsRef.current = 0;
         setLoadProgress(0);
         setTorrentStats(null);
         lastBufferRateRef.current = 100;
@@ -1579,6 +1593,10 @@ export default function PlayerScreen() {
     useEffect(() => () => {
         if (boostTimerRef.current) clearTimeout(boostTimerRef.current);
         if (unlockHideTimerRef.current) clearTimeout(unlockHideTimerRef.current);
+        if (timelineSeekRafRef.current !== null) {
+            cancelAnimationFrame(timelineSeekRafRef.current);
+            timelineSeekRafRef.current = null;
+        }
         boostTimerRef.current = null;
         unlockHideTimerRef.current = null;
     }, []);
@@ -1791,6 +1809,10 @@ export default function PlayerScreen() {
         let isCancelled = false;
         const loadSavedProgress = async () => {
             try {
+                if (skipNextProgressLoadRef.current) {
+                    skipNextProgressLoadRef.current = false;
+                    return;
+                }
                 const epKey = `${Number(currentSeason)}:${Number(currentEpisode)}`;
                 if (forceStartFromZeroKeyRef.current && forceStartFromZeroKeyRef.current === epKey) {
                     forceStartFromZeroKeyRef.current = null;
@@ -2363,6 +2385,13 @@ export default function PlayerScreen() {
     // Automatically focus the timeline progress bar when player controls are shown on TV
     useEffect(() => {
         if (Platform.isTV && isControlsVisible && progressBarRef.current) {
+            const handle = findNodeHandle(progressBarRef.current);
+            if (handle && typeof progressBarRef.current.setNativeProps === 'function') {
+                progressBarRef.current.setNativeProps({
+                    nextFocusLeft: handle,
+                    nextFocusRight: handle,
+                });
+            }
             const timer = setTimeout(() => {
                 progressBarRef.current?.focus();
             }, 150);
@@ -2379,16 +2408,20 @@ export default function PlayerScreen() {
         setClockMode((m) => (m === 'full' ? 'clock' : m === 'clock' ? 'ends' : 'full'));
     }, []);
 
-    // Estimated completion time ("Ends 2:45 PM") based on remaining duration & current speed
+    // Estimated completion time ("Ends 2:45 PM") based on remaining duration & current speed.
+    // Skips computation when controls are hidden and quantizes to 30s buckets to avoid 4x/sec work.
+    const endsAtBucket = isControlsVisible ? Math.floor((currentTime || 0) / 30) : -1;
     const endsAtText = useMemo(() => {
-        if (!duration || duration <= 0 || currentTime >= duration) return '';
+        if (!isControlsVisible || !duration || duration <= 0 || endsAtBucket < 0) return '';
+        const liveTime = currentTimeRef.current || 0;
+        if (liveTime >= duration) return '';
         const currentSpeed = SPEED_OPTIONS[speedIndex] || 1;
-        const remainingSeconds = Math.max(0, (duration - currentTime) / currentSpeed);
+        const remainingSeconds = Math.max(0, (duration - liveTime) / currentSpeed);
         if (remainingSeconds <= 0) return '';
         const targetDate = new Date(Date.now() + remainingSeconds * 1000);
         const timeStr = targetDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         return `Ends ${timeStr}`;
-    }, [duration, currentTime, speedIndex]);
+    }, [isControlsVisible, duration, endsAtBucket, speedIndex]);
 
     // Floating Quick Toast (Aspect ratio, snapshot, sleep timer, repeat mode)
     const [quickToastMsg, setQuickToastMsg] = useState('');
@@ -2746,7 +2779,9 @@ export default function PlayerScreen() {
                         downloadSpeed: data.downloadSpeed || 0,
                         numPeers: data.numPeers || 0,
                     });
-                    setLoadProgress(Math.round((data.progress || 0) * 100));
+                    const rawProgress = Number(data.progress || 0);
+                    const pct = rawProgress > 1 ? rawProgress : rawProgress * 100;
+                    setLoadProgress(clamp(Math.round(pct), 0, 100));
                 }
             } catch (_) {}
             
@@ -3351,13 +3386,24 @@ export default function PlayerScreen() {
             : lastBufferRateRef.current;
         const buffering = normalizedBufferRate < 100;
         lastBufferRateRef.current = normalizedBufferRate;
-        setLoadProgress(normalizedBufferRate);
 
         // Only cancel error watchdog / auto-retry when buffer is actually full;
         // cancelling while bufferRate < 100 on initial load kills retries on dead streams.
         if (!buffering) {
             cancelErrorDebounce();
             cancelAutoRetry();
+        }
+
+        const roundedBufferRate = Math.round(normalizedBufferRate);
+        const nowBufMs = Date.now();
+        const shouldCommitLoadProgress =
+            roundedBufferRate !== lastCommittedLoadProgressRef.current &&
+            (!overlayDismissedRef.current || isControlsVisibleRef.current) &&
+            (roundedBufferRate === 0 || roundedBufferRate === 100 || (nowBufMs - lastLoadProgressEmitMsRef.current) >= 150);
+        if (shouldCommitLoadProgress) {
+            lastCommittedLoadProgressRef.current = roundedBufferRate;
+            lastLoadProgressEmitMsRef.current = nowBufMs;
+            setLoadProgress(roundedBufferRate);
         }
 
         if (!buffering && pausedSeekBufferTimeoutRef.current) {
@@ -3486,7 +3532,7 @@ export default function PlayerScreen() {
                     : (isSeries ? currentEpisode : undefined);
                 const resolvedResumePos = targetOpts.resumePosition !== undefined
                     ? targetOpts.resumePosition
-                    : Math.max(0, seekPositionRef.current || currentTime || startTime || 0);
+                    : Math.max(0, seekPositionRef.current || lastProgressTimeRef.current || currentTimeRef.current || startTime || 0);
                 navigation.navigate('MainTabs', {
                     screen: 'Discover',
                     params: {
@@ -3509,7 +3555,7 @@ export default function PlayerScreen() {
                 });
             }, 80);
         });
-    }, [cancelErrorDebounce, cancelAutoRetry, safeUrl, exitOpacity, navigation, meta, route.params, isSeries, currentSeason, currentEpisode, id, currentTime, startTime]);
+    }, [cancelErrorDebounce, cancelAutoRetry, safeUrl, exitOpacity, navigation, meta, route.params, isSeries, currentSeason, currentEpisode, id, startTime]);
 
     const refreshCurrentStream = useCallback(async (force = false) => {
         if (isRefreshingStreamRef.current) return false;
@@ -3926,6 +3972,13 @@ export default function PlayerScreen() {
     }, [cancelErrorDebounce, cancelAutoRetry, route.params, addons, refreshCurrentStream, safeUrl, resetInitialLoadState]);
 
     useEffect(() => {
+        if (!safeUrl && isResolvingNextEpRef.current) {
+            return;
+        }
+        if (skipNextSafeUrlResetRef.current) {
+            skipNextSafeUrlResetRef.current = false;
+            return;
+        }
         // Reset initial-frame loading gate when source URL changes.
         resetInitialLoadState();
         const preservedStartPos = (
@@ -4075,6 +4128,26 @@ export default function PlayerScreen() {
                 }
                 handleResumeStall(true);
             }, gatewayWaitMs);
+            return;
+        }
+
+        const isProxyStream = isLocalProxyUrl(safeUrl) || isLocalProxyUrl(activeProxyUrlRef.current);
+        const nowStallMs = Date.now();
+        const isRecentlySeeked = lastSeekIssuedMsRef.current > 0 && (nowStallMs - lastSeekIssuedMsRef.current) < 12000;
+        const isActivelyDownloading = lastBufferRateRef.current < 100 && (nowStallMs - lastProgressRealTimeMsRef.current) < 12000;
+        if (!forceFullRemount && (isProxyStream || isRecentlySeeked || isActivelyDownloading)) {
+            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
+            const refillWaitMs = Platform.isTV ? 14000 : 11000;
+            resumeStallWatchdogRef.current = setTimeout(() => {
+                resumeStallWatchdogRef.current = null;
+                if (!isMountedRef.current) return;
+                const sinceProgressMs = Date.now() - lastProgressRealTimeMsRef.current;
+                if (sinceProgressMs < refillWaitMs - 1000) {
+                    if (sinceProgressMs < 2500) clearBufferingUi();
+                    return;
+                }
+                handleResumeStall(true);
+            }, refillWaitMs);
             return;
         }
 
@@ -4908,8 +4981,8 @@ export default function PlayerScreen() {
             volumeSyncTimerRef.current = null;
         }
 
-        const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : currentTime;
-        const exitDuration = vlcDurationRef.current > 0 ? vlcDurationRef.current : duration;
+        const exitPosition = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || currentTimeRef.current || 0);
+        const exitDuration = vlcDurationRef.current > 0 ? vlcDurationRef.current : durationRef.current;
 
         setIsPlaying(false);
         setQualityMenuOpen(false);
@@ -4973,7 +5046,7 @@ export default function PlayerScreen() {
                 }
             } catch (_) { }
         })();
-    }, [safeUrl, routeId, title, poster, currentTime, duration, cancelErrorDebounce, cancelAutoRetry, navigation, exitOpacity, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries]);
+    }, [safeUrl, routeId, title, poster, cancelErrorDebounce, cancelAutoRetry, navigation, exitOpacity, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries]);
     // Keep ref current so BackHandler always calls the latest version.
     handleCloseRef.current = handleClose;
 
@@ -5279,6 +5352,10 @@ export default function PlayerScreen() {
 
     const didPauseForDragRef = useRef(false);
     const onTimelineResponderGrant = useCallback((evt) => {
+        if (timelineSeekRafRef.current !== null) {
+            cancelAnimationFrame(timelineSeekRafRef.current);
+            timelineSeekRafRef.current = null;
+        }
         setIsControlsVisible(true);
         const pageX = evt.nativeEvent.pageX;
         const locX = evt.nativeEvent.locationX;
@@ -5364,20 +5441,45 @@ export default function PlayerScreen() {
         didPauseForDragRef.current = false;
         wasPlayingBeforeDragRef.current = false;
 
+        if (timelineSeekRafRef.current !== null) {
+            cancelAnimationFrame(timelineSeekRafRef.current);
+            timelineSeekRafRef.current = null;
+        }
+
         if ((!isTerminate || hasValidCoord) && dur > 0 && w > 0) {
             const targetSec = dur * (x / w);
             const startPos = seekStartPosRef.current || 0;
             if (Math.abs(targetSec - startPos) > 0.5) {
                 seekPositionRef.current = targetSec;
                 dragPreviewPositionRef.current = targetSec;
+                seekTargetRef.current = targetSec;
+                isSeekingRef.current = true;
+                lastSeekIssuedMsRef.current = Date.now();
                 setCurrentTime(targetSec);
                 setDragPreviewTime(targetSec);
-                seekTo(targetSec);
+                if (shouldRestorePlay) {
+                    // Resume playback BEFORE applying seek so libVLC Android does not
+                    // seek while paused and drift audio/video clocks.
+                    isPlayingRef.current = true;
+                    setIsPlaying(true);
+                    timelineSeekRafRef.current = requestAnimationFrame(() => {
+                        timelineSeekRafRef.current = null;
+                        if (isMountedRef.current && !isClosingRef.current) {
+                            seekTo(targetSec);
+                        }
+                    });
+                } else {
+                    seekTo(targetSec);
+                }
             } else {
                 seekPositionRef.current = startPos;
                 dragPreviewPositionRef.current = startPos;
                 setCurrentTime(startPos);
                 isSeekingRef.current = false;
+                if (shouldRestorePlay) {
+                    isPlayingRef.current = true;
+                    setIsPlaying(true);
+                }
             }
         } else {
             // Duration not yet known or gesture terminated without coordinates:
@@ -5387,11 +5489,12 @@ export default function PlayerScreen() {
             dragPreviewPositionRef.current = startPos;
             setCurrentTime(startPos);
             isSeekingRef.current = false;
+            if (shouldRestorePlay) {
+                isPlayingRef.current = true;
+                setIsPlaying(true);
+            }
         }
 
-        if (shouldRestorePlay) {
-            setIsPlaying(true);
-        }
         setIsControlsVisible(true);
     }, [seekTo, getEffectiveDuration]);
 
@@ -5582,7 +5685,7 @@ export default function PlayerScreen() {
 
     const handleSkipIntro = useCallback(() => {
         const introTarget = isAnime ? 90 : 85;
-        const currentPos = seekPositionRef.current || lastProgressTimeRef.current || currentTime || 0;
+        const currentPos = seekPositionRef.current || lastProgressTimeRef.current || currentTimeRef.current || 0;
 
         if (canSkipMoreIntro) {
             seekBy(30);
@@ -5603,7 +5706,7 @@ export default function PlayerScreen() {
         skipMoreTimerRef.current = setTimeout(() => {
             setCanSkipMoreIntro(false);
         }, 6000);
-    }, [seekBy, canSkipMoreIntro, isAnime, currentTime]);
+    }, [seekBy, canSkipMoreIntro, isAnime]);
 
     const handlePlayFromBeginning = useCallback(() => {
         pendingResumeTargetRef.current = 0;
@@ -5671,7 +5774,7 @@ export default function PlayerScreen() {
         // Store carryPos in explicitStartTimeRef (without mutating route.params)
         // and forward it via navigation.setParams so loadSavedProgress skips
         // stale Continue Watching reads and onVlcLoad seeks straight to carryPos.
-        const carryPos = Math.max(0, seekPositionRef.current || currentTime || 0);
+        const carryPos = Math.max(0, seekPositionRef.current || lastProgressTimeRef.current || currentTimeRef.current || 0);
         const exactCarryPos = Math.max(carryPos, lastProgressTimeRef.current || 0, currentTimeRef.current || 0);
         if (Number.isFinite(carryPos) && carryPos > 0) {
             explicitStartTimeRef.current = carryPos;
@@ -5697,6 +5800,8 @@ export default function PlayerScreen() {
         setActiveHeaders(newStream.headers || null);
         setQualityMenuOpen(false);
         setStreamsModalOpen(false);
+        const switchedAddonId = newStream.addonId ? String(newStream.addonId) : '';
+        const switchedIsProvider = switchedAddonId.startsWith('provider.');
         navigation.setParams({
             url: streamUrl,
             ...(Number.isFinite(exactCarryPos) && exactCarryPos > 0 ? { startTime: exactCarryPos } : {}),
@@ -5704,6 +5809,11 @@ export default function PlayerScreen() {
             selectedStream: newStream,
             quality: newStream.quality || route.params?.quality || null,
             server: newStream.server || newStream.name || route.params?.server || null,
+            ...(switchedAddonId
+                ? (switchedIsProvider
+                    ? { targetProvider: switchedAddonId.replace(/^provider\./, ''), targetAddonId: null, targetAddonName: null }
+                    : { targetProvider: null, targetAddonId: switchedAddonId, targetAddonName: newStream.addonName || null })
+                : {}),
         });
         resetInitialLoadState();
         if (Number.isFinite(exactCarryPos) && exactCarryPos > 2) {
@@ -5720,7 +5830,7 @@ export default function PlayerScreen() {
         setIsPlaying(true);
         setIsBuffering(true);
         setRetryKey(k => k + 1);
-    }, [resetInitialLoadState, resetTracksForStreamSwitch, safeUrl, activeHeaders, selectedStreamIndex, selectedQuality, streamsList, currentTime, navigation, route.params?.quality, route.params?.server, route.params?.selectedStream]);
+    }, [resetInitialLoadState, resetTracksForStreamSwitch, safeUrl, activeHeaders, selectedStreamIndex, selectedQuality, streamsList, navigation, route.params?.quality, route.params?.server, route.params?.selectedStream]);
 
     const revertToPreviousStream = useCallback(() => {
         const snap = prevStreamSnapshotRef.current;
@@ -5880,9 +5990,9 @@ export default function PlayerScreen() {
             headers: baseSnap ? baseSnap.headers : prevHeaders,
             season: baseSnap ? baseSnap.season : currentSeason,
             episode: baseSnap ? baseSnap.episode : currentEpisode,
-            duration: baseSnap ? baseSnap.duration : (vlcDurationRef.current || duration || 0),
+            duration: baseSnap ? baseSnap.duration : (vlcDurationRef.current || durationRef.current || 0),
             vlcDuration: baseSnap ? baseSnap.vlcDuration : (vlcDurationRef.current || 0),
-            currentTime: baseSnap ? baseSnap.currentTime : (seekPositionRef.current > 0 ? seekPositionRef.current : (currentTime || 0)),
+            currentTime: baseSnap ? baseSnap.currentTime : (seekPositionRef.current > 0 ? seekPositionRef.current : (currentTimeRef.current || 0)),
             savedPosition: baseSnap ? baseSnap.savedPosition : (savedPositionRef.current || savedPosition || 0),
             savedDuration: baseSnap ? baseSnap.savedDuration : (savedDurationRef.current || 0),
             lastProgressTime: baseSnap ? baseSnap.lastProgressTime : (lastProgressTimeRef.current || 0),
@@ -5897,6 +6007,13 @@ export default function PlayerScreen() {
         if (!preSwitchStreamSnapshotRef.current && prevUrl) {
             preSwitchStreamSnapshotRef.current = prevSnapshot;
         }
+
+        // Check season-pack fileIdx BEFORE pausing gateway so same-hash switches never
+        // race /api/pause against /api/prewarm.
+        const isPrevGatewayUrl = Boolean(prevUrl && (isLocalGatewayStreamUrl(prevUrl) || GATEWAY_URL_PATTERN.test(prevUrl)));
+        const matchedSeasonPackIdx = (isPrevGatewayUrl && activeTorrentFiles && activeTorrentFiles.length > 1)
+            ? findTorrentFileForEpisode(activeTorrentFiles, targetS, targetE)
+            : -1;
 
         // Phase 1 & 2 (Vega Pattern): Unified teardown + loading state for both Next Episode and Episode List.
         // Immediately unmount <VlcPlayer>, clear stale stream URL/tracks/subtitles/errors, and enter buffering.
@@ -5929,6 +6046,12 @@ export default function PlayerScreen() {
             seekTimeoutRef.current = null;
         }
 
+        if (activeProxyUrlRef.current) {
+            unregisterProxiedStream(activeProxyUrlRef.current);
+            activeProxyUrlRef.current = '';
+        }
+        setProxiedStreamState({ rawKey: '', proxyUrl: '' });
+
         setIsReadyToPlay(false);
         isPlayingRef.current = false;
         setIsPlaying(false);
@@ -5946,7 +6069,7 @@ export default function PlayerScreen() {
         resetInitialLoadState();
         setIsBuffering(true);
 
-        if (prevUrl && (isLocalGatewayStreamUrl(prevUrl) || GATEWAY_URL_PATTERN.test(prevUrl))) {
+        if (isPrevGatewayUrl && matchedSeasonPackIdx === -1) {
             pauseGatewaySession(prevUrl);
         }
 
@@ -6008,12 +6131,12 @@ export default function PlayerScreen() {
             } catch (_) {}
         };
 
+        let prevTorrentDestroyed = false;
         try {
             // 1. Check if current torrent contains this episode (multi-file season-pack torrent)
-            if (activeTorrentFiles && activeTorrentFiles.length > 1 && (isLocalGatewayStreamUrl(prevUrl) || GATEWAY_URL_PATTERN.test(prevUrl))) {
-                const matchedIdx = findTorrentFileForEpisode(activeTorrentFiles, targetS, targetE);
-                if (matchedIdx !== -1) {
-                    await persistPreviousEpisodeState();
+            if (matchedSeasonPackIdx !== -1) {
+                const matchedIdx = matchedSeasonPackIdx;
+                await persistPreviousEpisodeState();
                     if (isStaleEpisodeSwitch()) return;
                     let newUrl = setFileIdxInUrl(prevUrl, matchedIdx);
                     const prep = await prepareGatewayTorrentStream(newUrl, {
@@ -6070,7 +6193,6 @@ export default function PlayerScreen() {
                         }
                         return;
                     }
-                }
             }
 
             // 3. Resolve streams from Provider or Addons with per-provider independent timeouts
@@ -6087,7 +6209,9 @@ export default function PlayerScreen() {
             const rawTargetProvider = normalizedInput.provider || route.params?.targetProvider;
             const currentTargetAddonId = normalizedInput.addonId;
             const currentTargetAddonName = normalizedInput.addonName || route.params?.targetAddonName || route.params?.addonName;
-            const currentTargetPostLink = normalizedInput.postLink || route.params?.targetPostLink;
+            const isCrossSeason = Number.isFinite(Number(prevSeason)) && Number(targetS) !== Number(prevSeason);
+            const rawFallbackPostLink = normalizedInput.postLink || route.params?.targetPostLink || null;
+            const currentTargetPostLink = episodeContext?.postLink || (isCrossSeason ? null : rawFallbackPostLink);
             const currentTargetPostTitle = normalizedInput.postTitle || route.params?.targetPostTitle;
 
             // Assemble effective addons with active in-app resolvers
@@ -6138,9 +6262,11 @@ export default function PlayerScreen() {
             };
             const preferredQualityLabel = preferredStream?.quality || normalizedInput.quality || undefined;
             const preferredServerLabel = preferredStream?.server || normalizedInput.server || undefined;
+            const activeStreamIsNonProviderAddon = Boolean(
+                activeStreamObj?.addonId && !String(activeStreamObj.addonId).startsWith('provider.')
+            );
             const isAddonStream = Boolean(
-                (activeStreamObj?.addonId && !String(activeStreamObj.addonId).startsWith('provider.')) ||
-                currentTargetAddonId ||
+                activeStreamIsNonProviderAddon ||
                 !isRealProvider
             );
 
@@ -6195,7 +6321,6 @@ export default function PlayerScreen() {
                 ]);
             };
 
-            let prevTorrentDestroyed = false;
             const ensurePreviousTorrentReleasedBefore = async (nextUrl) => {
                 if (prevTorrentDestroyed || !prevUrl) return;
                 if (nextUrl === prevUrl || isSameGatewayTorrentSession(prevUrl, nextUrl)) return;
@@ -6217,7 +6342,12 @@ export default function PlayerScreen() {
                 const candidateStreams = rankEpisodeCandidates(foundStreams, preferredStream, topStream);
                 let storedGatewayHost = null;
 
+                let candIdx = -1;
                 for (const candidate of candidateStreams) {
+                    candIdx += 1;
+                    const hasMoreCandidates = candIdx < candidateStreams.length - 1;
+                    const candidateTimeoutMs = candIdx === 0 ? (hasMoreCandidates ? 10000 : 15000) : 8000;
+                    const candidateZeroPeerMs = hasMoreCandidates ? 5000 : 0;
                     if (isStaleEpisodeSwitch()) return null;
                     let playableNextUrl = null;
                     try {
@@ -6236,7 +6366,8 @@ export default function PlayerScreen() {
                                     season: targetS,
                                     episode: targetE,
                                     signal: nextEpAbortCtrl?.signal,
-                                    timeoutMs: 20000,
+                                    timeoutMs: candidateTimeoutMs,
+                                    zeroPeerTimeoutMs: candidateZeroPeerMs,
                                 });
                                 if (isStaleEpisodeSwitch()) return null;
                                 if (!prep.ready) {
@@ -6266,7 +6397,8 @@ export default function PlayerScreen() {
                                         season: targetS,
                                         episode: targetE,
                                         signal: nextEpAbortCtrl?.signal,
-                                        timeoutMs: 20000,
+                                        timeoutMs: candidateTimeoutMs,
+                                        zeroPeerTimeoutMs: candidateZeroPeerMs,
                                     });
                                     if (isStaleEpisodeSwitch()) return null;
                                     if (!prep.ready) {
@@ -6323,10 +6455,20 @@ export default function PlayerScreen() {
                     }
 
                     if (matchAddon && !nextEpAbortCtrl?.signal?.aborted) {
-                        const aStreams = await raceProviderStep(
-                            fetchStreamsFromAddon(matchAddon, 'series', effectiveStreamId, targetS, targetE, nextEpAbortCtrl?.signal),
-                            18000
+                        const addonCacheKey = `${effectiveStreamId}:${targetS}:${targetE}`;
+                        const cachedAddonEntry = prefetchedAddonStreamsRef.current.get(addonCacheKey);
+                        const hasFreshAddonCache = Boolean(
+                            cachedAddonEntry &&
+                            Array.isArray(cachedAddonEntry.streams) &&
+                            cachedAddonEntry.streams.length > 0 &&
+                            (Date.now() - cachedAddonEntry.ts) < 5 * 60 * 1000
                         );
+                        const aStreams = hasFreshAddonCache
+                            ? cachedAddonEntry.streams
+                            : await raceProviderStep(
+                                fetchStreamsFromAddon(matchAddon, 'series', effectiveStreamId, targetS, targetE, nextEpAbortCtrl?.signal),
+                                18000
+                            );
                         if (Array.isArray(aStreams) && aStreams.length > 0) {
                             foundStreams = aStreams;
                             resolvedMatch = await resolveCandidateStreams(foundStreams);
@@ -6486,6 +6628,8 @@ export default function PlayerScreen() {
                 setActiveHeaders(chosenStream.headers || null);
                 setSelectedAudioIndex(0);
                 setSelectedStreamIndex(chosenIndex);
+                const chosenAddonId = chosenStream.addonId ? String(chosenStream.addonId) : '';
+                const chosenIsNonProviderAddon = Boolean(chosenAddonId && !chosenAddonId.startsWith('provider.'));
                 navigation.setParams({
                     url: playableNextUrl,
                     season: targetS,
@@ -6499,9 +6643,9 @@ export default function PlayerScreen() {
                     selectedStream: chosenStream,
                     quality: chosenStream.quality || chosenStream.name || null,
                     server: chosenStream.server || chosenStream.name || null,
-                    targetProvider: currentTargetProvider || null,
-                    targetAddonId: chosenStream.addonId && !String(chosenStream.addonId).startsWith('provider.') ? chosenStream.addonId : null,
-                    targetAddonName: chosenStream.addonName || null,
+                    targetProvider: chosenIsNonProviderAddon ? null : (currentTargetProvider || null),
+                    targetAddonId: chosenIsNonProviderAddon ? chosenStream.addonId : null,
+                    targetAddonName: chosenIsNonProviderAddon ? (chosenStream.addonName || null) : null,
                     targetPostLink: currentTargetPostLink || null,
                     targetPostTitle: currentTargetPostTitle || null,
                     isLocalFile: false,
@@ -6527,6 +6671,10 @@ export default function PlayerScreen() {
             // future resume for this episode after a failed switch.
             forceStartFromZeroKeyRef.current = null;
             preSwitchStreamSnapshotRef.current = null;
+            if (prevSnapshot.url) {
+                skipNextSafeUrlResetRef.current = true;
+                skipNextProgressLoadRef.current = true;
+            }
             prevRouteUrlRef.current = prevSnapshot.url || '';
             setActiveStreamUrl(prevSnapshot.url || '');
             setActiveHeaders(prevSnapshot.headers || null);
@@ -6550,6 +6698,15 @@ export default function PlayerScreen() {
             setIsBuffering(false);
             setShowInitialLoad(false);
             setInitialLoadComplete(true);
+            if (prevSnapshot.url && (isLocalGatewayStreamUrl(prevSnapshot.url) || GATEWAY_URL_PATTERN.test(prevSnapshot.url))) {
+                if (prevTorrentDestroyed) {
+                    void prepareGatewayTorrentStream(prevSnapshot.url, { timeoutMs: 8000 })
+                        .then(() => resumeGatewaySession(prevSnapshot.url))
+                        .catch(() => {});
+                } else if (matchedSeasonPackIdx === -1) {
+                    void resumeGatewaySession(prevSnapshot.url).catch(() => {});
+                }
+            }
             if (prevSnapshot.url) {
                 if (readyToPlayTimerRef.current) clearTimeout(readyToPlayTimerRef.current);
                 readyToPlayTimerRef.current = setTimeout(() => setIsReadyToPlay(true), 60);
@@ -6605,8 +6762,6 @@ export default function PlayerScreen() {
         }
     }, [
         isClosingRef,
-        currentTime,
-        duration,
         savedPosition,
         routeId,
         isSeries,
@@ -6688,7 +6843,8 @@ export default function PlayerScreen() {
         const targetS = nextEpisodeObj.season ?? currentSeason ?? 1;
         const targetE = nextEpisodeObj.episodeNumber ?? nextEpisodeObj.episode ?? (currentEpisode + 1);
         const currentTargetProvider = route.params?.targetProvider;
-        const currentTargetPostLink = route.params?.targetPostLink;
+        const isCrossSeasonPrefetch = Number(targetS) !== Number(currentSeason);
+        const currentTargetPostLink = nextEpisodeObj?.postLink || (isCrossSeasonPrefetch ? null : route.params?.targetPostLink);
 
         if (currentTargetProvider) {
             extensionManager.prefetchEpisodeStreams({
@@ -6722,13 +6878,23 @@ export default function PlayerScreen() {
             }
             if (matchAddon) {
                 const targetImdbId = meta?.imdb_id || meta?.imdbId || (String(id).startsWith('tt') ? id : '');
+                const prefetchStreamId = extractBaseMediaId(targetImdbId || id);
+                const addonCacheKey = `${prefetchStreamId}:${targetS}:${targetE}`;
                 fetchStreamsFromAddon(
                     matchAddon,
                     'series',
-                    extractBaseMediaId(targetImdbId || id),
+                    prefetchStreamId,
                     targetS,
                     targetE
-                ).catch(() => {});
+                ).then((streams) => {
+                    if (Array.isArray(streams) && streams.length > 0) {
+                        prefetchedAddonStreamsRef.current.set(addonCacheKey, {
+                            streams,
+                            addonId: matchAddon.id || null,
+                            ts: Date.now(),
+                        });
+                    }
+                }).catch(() => {});
             }
         }
     }, [isSeries, isLocalFile, nextEpisodeObj, currentSeason, currentEpisode, route.params, meta, id, addons, getEffectiveDuration]);
@@ -6904,7 +7070,7 @@ export default function PlayerScreen() {
         if (isSeries && nextEpisodeObj) {
             beginAutoNext();
         }
-    }, [isRepeat, sleepTimerMinutes, setSleepTimerMinutes, setSleepRemainingSec, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast, getEffectiveDuration, currentTime, startErrorDebounce, safeUrl, mediaTitle, title, poster, finalBackground, meta]);
+    }, [isRepeat, sleepTimerMinutes, setSleepTimerMinutes, setSleepRemainingSec, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast, getEffectiveDuration, startErrorDebounce, safeUrl, mediaTitle, title, poster, finalBackground, meta]);
 
     const isVlcMounted = Boolean(VlcPlayer) && Boolean(safeUrl) && isReadyToPlay && Boolean(effectiveVlcUrl) && !isResolvingNextEp;
 
@@ -6969,9 +7135,11 @@ export default function PlayerScreen() {
     // Compose libVLC options for the active stream, injecting its Referer/User-Agent.
     const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
     const isLocalUri = Boolean(audioUrl && (audioUrl.startsWith('file://') || audioUrl.startsWith('content://')));
+    const isLocalProxy = isLocalProxyUrl(effectiveVlcUrl);
     const isLocalGateway = isLocalGatewayStreamUrl(effectiveVlcUrl);
-    const vlcInitOptions = isLocalGateway
-        ? buildVlcInitOptions(activeHeaders, isNetworkStream, { isLocalhost: true })
+    const isLoopbackStream = isLocalGateway || isLocalProxy || isLoopbackStreamUrl(effectiveVlcUrl);
+    const vlcInitOptions = isLoopbackStream
+        ? buildVlcInitOptions(activeHeaders, isNetworkStream, { isLocalhost: true, isLocalProxy })
         : buildVlcInitOptions(activeHeaders, isNetworkStream);
     const vlcSourceKey = `${effectiveVlcUrl || ''}|${isNetworkStream || isLocalUri ? 1 : 0}|${vlcInitOptions.join('\u0001')}`;
     if (!vlcSourceCacheRef.current || vlcSourceCacheRef.current.key !== vlcSourceKey) {
@@ -7535,18 +7703,7 @@ export default function PlayerScreen() {
                                     {/* Large touch area — handles both tap-to-seek and drag-to-scrub */}
                                     <View
                                         focusable={Platform.isTV}
-                                        ref={(r) => {
-                                             progressBarRef.current = r;
-                                             if (r) {
-                                                 const handle = findNodeHandle(r);
-                                                 if (handle) {
-                                                     r.setNativeProps({
-                                                         nextFocusLeft: handle,
-                                                         nextFocusRight: handle,
-                                                     });
-                                                 }
-                                             }
-                                        }}
+                                        ref={progressBarRef}
                                         hasTVPreferredFocus={Platform.isTV && isControlsVisible}
                                         onFocus={() => setIsProgressBarFocused(true)}
                                         onBlur={() => setIsProgressBarFocused(false)}

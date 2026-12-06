@@ -144,9 +144,8 @@ describe('Next episode, zoom & provider speed fixes', () => {
     expect(em).not.toContain('PHASE1_FALLBACK_TIMEOUT_MS');
     // getStream keeps its full 40 s budget
     expect(em).toMatch(/providerManager\.getStream\([\s\S]*?\),\s*40000,/);
-    // only a dead host (DNS / refused) skips extra query variants - never a timeout
-    expect(em).toContain('if (isHostUnreachableError(e)) break;');
-    expect(em).not.toContain('if (isNetworkOfflineError(e)) break;');
+    // Transport/timeout/403/5xx errors skip remaining query variants instead of burning 3x retries
+    expect(em).toContain('if (isTransportOrHttpAbortError(e)) break;');
   });
 
   test('streams are emitted progressively per server and episode lists load in parallel', () => {
@@ -251,9 +250,10 @@ describe('Remembered provider + resolution & fast next episode', () => {
 describe('Navigation smoothness', () => {
   const nav = fs.readFileSync(path.join(__dirname, '../../src/navigation/AppNavigator.js'), 'utf8');
   const settings = fs.readFileSync(path.join(__dirname, '../../src/screens/SettingsScreen.js'), 'utf8');
-  test('heavy tabs are pre-mounted, frozen when hidden, and animate in', () => {
-    expect(nav).toContain('const SettingsTab = makeTabScreen(SettingsScreen, 3600);');
-    expect(nav).toContain('const AddonsTab = makeTabScreen(AddonsScreen, 2600);');
+  test('secondary tabs are lazy-mounted on demand, frozen when hidden, and animate in', () => {
+    expect(nav).toContain("const SettingsTab = makeTabScreen(() => require('../screens/SettingsScreen').default);");
+    expect(nav).toContain("const AddonsTab = makeTabScreen(() => require('../screens/AddonsScreen').default);");
+    expect(nav).toContain('lazy: true,');
     expect(nav).toContain('freezeOnBlur: true,');
     expect(nav).toContain("animation: 'none'");
   });

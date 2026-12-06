@@ -1,31 +1,18 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { NavigationContainer, DarkTheme as NavDarkTheme, DefaultTheme as NavDefaultTheme, getFocusedRouteNameFromRoute, useIsFocused } from '@react-navigation/native';
+import { NavigationContainer, DarkTheme as NavDarkTheme, DefaultTheme as NavDefaultTheme, getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { DownloadProvider, useDownloadApp, useDownloadData } from '../context/DownloadContext';
+import { DownloadProvider, useDownloadReady, useDownloadData } from '../context/DownloadContext';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import HomeScreen from '../screens/HomeScreen';
-import LibraryScreen from '../screens/LibraryScreen';
-import SettingsScreen from '../screens/SettingsScreen';
 import DiscoverScreen from '../screens/DiscoverScreen';
-import MovieDetailsScreen from '../screens/MovieDetailsScreen';
-import StreamListScreen from '../screens/StreamListScreen';
-import SeeAllScreen from '../screens/SeeAllScreen';
-import AddonsScreen from '../screens/AddonsScreen';
-import PlayerScreen from '../screens/PlayerScreen';
-import DevTorrentScreen from '../screens/DevTorrentScreen';
-import OnboardingScreen from '../screens/OnboardingScreen';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { lightTheme, darkTheme } from '../styles/theme';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { DeviceEventEmitter, View, StyleSheet, Animated, Easing, InteractionManager } from 'react-native';
+import { DeviceEventEmitter, View, StyleSheet, Animated, Easing } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import ErrorBoundary from '../components/ErrorBoundary';
 import BrandedSplash from '../components/BrandedSplash';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { navigationRef } from './navigationRef';
-import AppUpdateModal from '../components/AppUpdateModal';
-import { checkForAppUpdates } from '../utils/AppUpdateService';
 import { useTranslation } from '../utils/i18n';
 import { getCachedOnboardingSync } from '../utils/cinemeta';
 
@@ -55,9 +42,9 @@ const DiscoverStack = React.memo(function DiscoverStack({ navigation }) {
                 }}
             >
                 <Stack.Screen name="DiscoverHome" component={DiscoverScreen} options={{ headerShown: false }} />
-                <Stack.Screen name="MovieDetails" component={MovieDetailsScreen} options={{ title: 'Details' }} />
-                <Stack.Screen name="StreamList" component={StreamListScreen} options={{ title: 'Streams' }} />
-                <Stack.Screen name="SeeAll" component={SeeAllScreen} options={({ route }) => ({ title: route.params?.title || 'Continue Watching' })} />
+                <Stack.Screen name="MovieDetails" getComponent={() => require('../screens/MovieDetailsScreen').default} options={{ title: 'Details' }} />
+                <Stack.Screen name="StreamList" getComponent={() => require('../screens/StreamListScreen').default} options={{ title: 'Streams' }} />
+                <Stack.Screen name="SeeAll" getComponent={() => require('../screens/SeeAllScreen').default} options={({ route }) => ({ title: route.params?.title || 'Continue Watching' })} />
             </Stack.Navigator>
         </TabScene>
     );
@@ -153,21 +140,11 @@ const AnimatedTabIcon = React.memo(({ routeName, focused, color, activeBg, activ
 const HIDE_TAB_ROUTES = new Set(['MovieDetails', 'StreamList', 'SeeAll']);
 
 // ── Smooth tab switching ─────────────────────────────────────────────────────
-// Root cause of the ~1 s "stuck" feel on Addons / Settings / Library: tabs are
-// lazy, so the FIRST tap mounted a very large screen synchronously on the JS
-// thread while the tab bar waited. Download felt smooth because its screen is
-// light. Fix:
-//  1. Heavy tabs are pre-mounted in the background shortly after startup
-//     (cheap placeholder first, real screen after interactions), so a tap
-//     only has to show an already-built screen.
-//  2. If the user taps before that, the real screen mounts right AFTER the
-//     tap's interactions instead of blocking them.
-//  3. Every tab gets the same light, native-driver entrance (fade + 8px
-//     rise). No cross-fade between scenes (that caused the old flicker), so the
-//     navigator animation stays 'none'.
-//  4. freezeOnBlur stops hidden tabs re-rendering on download progress ticks.
+// Secondary tabs use true on-demand lazy mounting (`lazy: true`) paired with
+// lazy `require()` factories so non-initial screens neither parse at boot nor
+// collide with startup/scrolling, while mounting immediately on first tap.
+// `freezeOnBlur: true` keeps visited tabs frozen when hidden.
 const TabScene = React.memo(function TabScene({ children, tabNavigation }) {
-    const isFocused = useIsFocused();
     const enter = useRef(new Animated.Value(1)).current;
     const isInitialMountRef = useRef(true);
     const playEnter = useCallback(() => {
@@ -175,10 +152,10 @@ const TabScene = React.memo(function TabScene({ children, tabNavigation }) {
             isInitialMountRef.current = false;
             return;
         }
-        enter.setValue(0.92);
+        enter.setValue(0);
         Animated.timing(enter, {
             toValue: 1,
-            duration: 75,
+            duration: 140,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
         }).start();
@@ -187,67 +164,49 @@ const TabScene = React.memo(function TabScene({ children, tabNavigation }) {
         if (tabNavigation && typeof tabNavigation.addListener === 'function') {
             return tabNavigation.addListener('focus', playEnter);
         }
-        if (isFocused) playEnter();
         return undefined;
-    }, [tabNavigation, isFocused, playEnter]);
+    }, [tabNavigation, playEnter]);
+    const animatedStyle = useMemo(() => ({
+        flex: 1,
+        opacity: enter.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }),
+        transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) }],
+    }), [enter]);
     return (
-        <Animated.View
-            style={{
-                flex: 1,
-                opacity: enter.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }),
-                transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [4, 0] }) }],
-            }}
-        >
+        <Animated.View style={animatedStyle}>
             {children}
         </Animated.View>
     );
 });
 
-const TabPlaceholder = React.memo(function TabPlaceholder() {
-    const { theme } = useTheme();
-    return <View style={{ flex: 1, backgroundColor: theme.colors.background }} />;
+const TabBarBackground = React.memo(function TabBarBackground({ colors }) {
+    return (
+        <LinearGradient
+            colors={colors}
+            locations={[0, 0.52, 1]}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+        />
+    );
 });
 
-const makeTabScreen = (Component, preMountDelayMs = 0) => {
+const makeTabScreen = (loadComponent) => {
     const TabScreen = (props) => {
-        const isFocused = useIsFocused();
-        const [ready, setReady] = useState(preMountDelayMs === 0);
-        useEffect(() => {
-            if (ready) return undefined;
-            // Mount immediately when the user actively selects the tab — waiting
-            // on InteractionManager here stalled Addons & Settings behind a blank screen.
-            if (isFocused) {
-                setReady(true);
-                return undefined;
-            }
-            let cancelled = false;
-            let handle = null;
-            const timer = setTimeout(() => {
-                handle = InteractionManager.runAfterInteractions(() => {
-                    if (!cancelled) setReady(true);
-                });
-            }, preMountDelayMs);
-            return () => {
-                cancelled = true;
-                clearTimeout(timer);
-                handle?.cancel?.();
-            };
-        }, [isFocused, ready]);
+        const ScreenComponent = useMemo(() => loadComponent(), []);
         return (
             <TabScene tabNavigation={props.navigation}>
-                {ready ? <Component {...props} /> : <TabPlaceholder />}
+                <ScreenComponent {...props} />
             </TabScene>
         );
     };
-    TabScreen.displayName = `TabScreen(${Component.displayName || Component.name || 'Screen'})`;
+    TabScreen.displayName = 'LazyTabScreen';
     return React.memo(TabScreen);
 };
 
 // Module-level so the component identity is stable across renders.
-const DownloadTab = makeTabScreen(HomeScreen, 1800);
-const LibraryTab = makeTabScreen(LibraryScreen, 2200);
-const AddonsTab = makeTabScreen(AddonsScreen, 2600);
-const SettingsTab = makeTabScreen(SettingsScreen, 3600);
+const DownloadTab = makeTabScreen(() => require('../screens/HomeScreen').default);
+const LibraryTab = makeTabScreen(() => require('../screens/LibraryScreen').default);
+const AddonsTab = makeTabScreen(() => require('../screens/AddonsScreen').default);
+const SettingsTab = makeTabScreen(() => require('../screens/SettingsScreen').default);
 
 const MainTabs = React.memo(function MainTabs() {
     const [activeCount, setActiveCount] = useState(0);
@@ -270,110 +229,127 @@ const MainTabs = React.memo(function MainTabs() {
         right: 0,
     }), [insets.bottom]);
 
+    const tabBarGradientColors = useMemo(() => (
+        isDark
+            ? [
+                'transparent',
+                theme.mode === 'pureBlack' ? 'rgba(0, 0, 0, 0.80)' : 'rgba(7, 9, 14, 0.82)',
+                theme.colors.background,
+            ]
+            : [
+                'rgba(245, 247, 251, 0.0)',
+                'rgba(245, 247, 251, 0.86)',
+                theme.colors.background,
+            ]
+    ), [isDark, theme.mode, theme.colors.background]);
+
+    const renderTabBarBackground = useCallback(
+        () => <TabBarBackground colors={tabBarGradientColors} />,
+        [tabBarGradientColors]
+    );
+
+    const activeBg = theme.colors.badgeBg || theme.colors.primaryLight;
+    const activeBorder = theme.colors.badgeBorder || theme.colors.cardBorderActive;
+    const inactiveTint = isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(15, 23, 42, 0.48)';
+
+    const tabScreenOptions = useCallback(({ route }) => ({
+        animation: 'none',
+        lazy: true,
+        freezeOnBlur: true,
+        tabBarIcon: ({ focused, color }) => (
+            <AnimatedTabIcon
+                routeName={route.name}
+                focused={focused}
+                color={color}
+                activeBg={activeBg}
+                activeBorder={activeBorder}
+            />
+        ),
+        tabBarActiveTintColor: theme.colors.primary,
+        tabBarInactiveTintColor: inactiveTint,
+        tabBarBackground: renderTabBarBackground,
+        tabBarStyle: baseTabBarStyle,
+        tabBarItemStyle: {
+            paddingVertical: 2,
+        },
+        tabBarHideOnKeyboard: false,
+        tabBarLabelStyle: {
+            fontSize: 10.5,
+            fontWeight: '600',
+            letterSpacing: 0.2,
+            marginTop: 1,
+        },
+        headerShown: false,
+    }), [activeBg, activeBorder, theme.colors.primary, inactiveTint, renderTabBarBackground, baseTabBarStyle]);
+
+    const discoverTabOptions = useCallback(({ route }) => {
+        const focusedRoute = getFocusedRouteNameFromRoute(route) ?? 'DiscoverHome';
+        return {
+            title: t('tabDiscover'),
+            tabBarStyle: HIDE_TAB_ROUTES.has(focusedRoute) ? { display: 'none' } : baseTabBarStyle,
+        };
+    }, [t, baseTabBarStyle]);
+
+    const discoverTabListeners = useCallback(({ navigation }) => ({
+        tabPress: (e) => {
+            if (!navigation.isFocused()) return;
+            e.preventDefault();
+            DeviceEventEmitter.emit('ResetDiscoverSearch');
+            navigation.navigate('Discover', { screen: 'DiscoverHome' });
+        },
+    }), []);
+
+    const downloadTabOptions = useMemo(() => ({
+        title: t('tabDownloads'),
+        lazy: true,
+        tabBarBadge: activeCount > 0 ? activeCount : undefined,
+        tabBarBadgeStyle: {
+            backgroundColor: theme.colors.primary,
+            color: theme.colors.onPrimary || '#FFFFFF',
+            fontSize: 11,
+            fontWeight: '700',
+            minWidth: 18,
+            height: 18,
+            lineHeight: 18,
+            borderRadius: 9,
+            borderWidth: 1.5,
+            borderColor: theme.colors.background,
+        },
+    }), [t, activeCount, theme.colors.primary, theme.colors.onPrimary, theme.colors.background]);
+
+    const libraryTabOptions = useMemo(() => ({ title: t('tabLibrary'), lazy: true }), [t]);
+    const addonsTabOptions = useMemo(() => ({ title: t('tabAddons'), lazy: true }), [t]);
+    const settingsTabOptions = useMemo(() => ({ title: t('tabSettings'), lazy: true }), [t]);
+
     return (
         <>
             <ActiveDownloadsSync onChange={setActiveCount} />
             <Tab.Navigator
                 sceneContainerStyle={{ backgroundColor: theme.colors.background }}
-                screenOptions={({ route }) => ({
-                    animation: 'none',
-                    freezeOnBlur: true,
-                    tabBarIcon: ({ focused, color }) => (
-                        <AnimatedTabIcon
-                            routeName={route.name}
-                            focused={focused}
-                            color={color}
-                            activeBg={theme.colors.badgeBg || theme.colors.primaryLight}
-                            activeBorder={theme.colors.badgeBorder || theme.colors.cardBorderActive}
-                        />
-                    ),
-                    tabBarActiveTintColor: theme.colors.primary,
-                    tabBarInactiveTintColor: isDark ? 'rgba(255, 255, 255, 0.48)' : 'rgba(15, 23, 42, 0.48)',
-                    tabBarBackground: () => (
-                        <LinearGradient
-                            colors={isDark
-                                ? [
-                                    'transparent',
-                                    theme.mode === 'pureBlack' ? 'rgba(0, 0, 0, 0.80)' : 'rgba(7, 9, 14, 0.82)',
-                                    theme.colors.background,
-                                ]
-                                : [
-                                    'rgba(245, 247, 251, 0.0)',
-                                    'rgba(245, 247, 251, 0.86)',
-                                    theme.colors.background,
-                                ]}
-                            locations={[0, 0.52, 1]}
-                            style={StyleSheet.absoluteFill}
-                            pointerEvents="none"
-                        />
-                    ),
-                    tabBarStyle: baseTabBarStyle,
-                    tabBarItemStyle: {
-                        paddingVertical: 2,
-                    },
-                    tabBarHideOnKeyboard: false,
-                    tabBarLabelStyle: {
-                        fontSize: 10.5,
-                        fontWeight: '600',
-                        letterSpacing: 0.2,
-                        marginTop: 1,
-                    },
-                    headerShown: false,
-                })}
+                screenOptions={tabScreenOptions}
             >
                 <Tab.Screen
                     name="Discover"
                     component={DiscoverStack}
-                    options={({ route }) => {
-                        const focusedRoute = getFocusedRouteNameFromRoute(route) ?? 'DiscoverHome';
-                        return {
-                            title: t('tabDiscover'),
-                            tabBarStyle: HIDE_TAB_ROUTES.has(focusedRoute) ? { display: 'none' } : baseTabBarStyle,
-                        };
-                    }}
-                    listeners={({ navigation }) => ({
-                        tabPress: (e) => {
-                            e.preventDefault();
-                            DeviceEventEmitter.emit('ResetDiscoverSearch');
-                            navigation.navigate('Discover', { screen: 'DiscoverHome' });
-                        },
-                    })}
+                    options={discoverTabOptions}
+                    listeners={discoverTabListeners}
                 />
-                <Tab.Screen
-                    name="Download"
-                    component={DownloadTab}
-                    options={{
-                        title: t('tabDownloads'),
-                        tabBarBadge: activeCount > 0 ? activeCount : undefined,
-                        tabBarBadgeStyle: {
-                            backgroundColor: theme.colors.primary,
-                            color: theme.colors.onPrimary || '#FFFFFF',
-                            fontSize: 11,
-                            fontWeight: '700',
-                            minWidth: 18,
-                            height: 18,
-                            lineHeight: 18,
-                            borderRadius: 9,
-                            borderWidth: 1.5,
-                            borderColor: theme.colors.background,
-                        },
-                    }}
-                />
-                {/* lazy: false = mounted in the background (placeholder first, real screen after startup). */}
-                <Tab.Screen name="Library" component={LibraryTab} options={{ title: t('tabLibrary'), lazy: false }} />
-                <Tab.Screen name="Addons" component={AddonsTab} options={{ title: t('tabAddons'), lazy: false }} />
-                <Tab.Screen name="Settings" component={SettingsTab} options={{ title: t('tabSettings'), lazy: false }} />
+                <Tab.Screen name="Download" component={DownloadTab} options={downloadTabOptions} />
+                <Tab.Screen name="Library" component={LibraryTab} options={libraryTabOptions} />
+                <Tab.Screen name="Addons" component={AddonsTab} options={addonsTabOptions} />
+                <Tab.Screen name="Settings" component={SettingsTab} options={settingsTabOptions} />
             </Tab.Navigator>
         </>
     );
 });
 
 function AppContent({ fontsReady = true }) {
-    const { isContextReady } = useDownloadApp();
-    const { theme, isDark, isThemeReady = true } = useTheme();
+    const { isContextReady, initialOnboardingCompleted } = useDownloadReady();
+    const { theme, isThemeReady = true } = useTheme();
     const [showOnboarding, setShowOnboarding] = useState(() => {
         const cached = typeof getCachedOnboardingSync === 'function' ? getCachedOnboardingSync() : null;
-        return cached === null ? null : !cached;
+        if (cached !== null) return !cached;
+        return initialOnboardingCompleted === null ? null : !initialOnboardingCompleted;
     });
     // Branded loading splash replaces bare ActivityIndicator during font, theme + context hydration
     const isSplashLoading = !fontsReady || !isContextReady || !isThemeReady || showOnboarding === null;
@@ -388,7 +364,7 @@ function AppContent({ fontsReady = true }) {
 
     useEffect(() => {
         checkOnboardingStatus();
-    }, []);
+    }, [initialOnboardingCompleted]);
 
     useEffect(() => {
         if (!appReady) return undefined;
@@ -453,6 +429,10 @@ function AppContent({ fontsReady = true }) {
                 setShowOnboarding(!cached);
                 return;
             }
+            if (initialOnboardingCompleted !== null) {
+                setShowOnboarding(!initialOnboardingCompleted);
+                return;
+            }
             // Timeout guard: if AsyncStorage hangs, fall back to onboarding
             // instead of leaving the spinner on screen indefinitely.
             const completed = await Promise.race([
@@ -476,6 +456,8 @@ function AppContent({ fontsReady = true }) {
         }
     };
 
+    const OnboardingScreen = showOnboarding ? require('../screens/OnboardingScreen').default : null;
+
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
             {appReady && (
@@ -483,14 +465,14 @@ function AppContent({ fontsReady = true }) {
                     {showOnboarding ? (
                         <OnboardingScreen
                             onComplete={handleOnboardingComplete}
-                            theme={isDark ? darkTheme : lightTheme}
+                            theme={theme}
                         />
                     ) : (
                         <RootStack.Navigator screenOptions={{ headerShown: false, presentation: 'card', animationDuration: 260, contentStyle: { backgroundColor: theme.colors.background } }}>
                             <RootStack.Screen name="MainTabs" component={MainTabs} />
                             <RootStack.Screen
                                 name="Player"
-                                component={PlayerScreen}
+                                getComponent={() => require('../screens/PlayerScreen').default}
                                 options={{
                                     gestureEnabled: false,
                                     animation: 'fade',
@@ -498,7 +480,7 @@ function AppContent({ fontsReady = true }) {
                                     contentStyle: { backgroundColor: '#000' },
                                 }}
                             />
-                            <RootStack.Screen name="DevTorrent" component={DevTorrentScreen} options={{ animation: 'slide_from_right', animationDuration: 240, contentStyle: { backgroundColor: theme.colors.background } }} />
+                            <RootStack.Screen name="DevTorrent" getComponent={() => require('../screens/DevTorrentScreen').default} options={{ animation: 'slide_from_right', animationDuration: 240, contentStyle: { backgroundColor: theme.colors.background } }} />
                         </RootStack.Navigator>
                     )}
                 </View>
@@ -542,17 +524,22 @@ const ThemedAppContainer = React.memo(function ThemedAppContainer({ fontsReady =
     const [showUpdateModal, setShowUpdateModal] = useState(false);
 
     useEffect(() => {
-        // Delayed background check 4s after app startup to avoid any cold-start contention
+        let cancelled = false;
+        // Delayed background check after startup settles to avoid any cold-start contention
         const timer = setTimeout(async () => {
             try {
+                const { checkForAppUpdates } = require('../utils/AppUpdateService');
                 const info = await checkForAppUpdates({ force: false });
-                if (info && info.hasUpdate) {
+                if (!cancelled && info && info.hasUpdate) {
                     setPendingUpdate(info);
                     setShowUpdateModal(true);
                 }
             } catch (_) { }
-        }, 4000);
-        return () => clearTimeout(timer);
+        }, 5500);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
     }, []);
 
     const baseTheme = isDark ? NavDarkTheme : NavDefaultTheme;
@@ -576,16 +563,20 @@ const ThemedAppContainer = React.memo(function ThemedAppContainer({ fontsReady =
         },
     }), [baseTheme, isDark, theme]);
 
+    const AppUpdateModal = showUpdateModal ? require('../components/AppUpdateModal').default : null;
+
     return (
         <>
             <NavigationContainer ref={navigationRef} linking={linking} theme={navTheme}>
                 <AppContent fontsReady={fontsReady} />
             </NavigationContainer>
-            <AppUpdateModal
-                visible={showUpdateModal}
-                updateInfo={pendingUpdate}
-                onClose={() => setShowUpdateModal(false)}
-            />
+            {AppUpdateModal && (
+                <AppUpdateModal
+                    visible={showUpdateModal}
+                    updateInfo={pendingUpdate}
+                    onClose={() => setShowUpdateModal(false)}
+                />
+            )}
         </>
     );
 });

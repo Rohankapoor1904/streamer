@@ -17,14 +17,9 @@ import {
     Platform,
     Modal,
     useWindowDimensions,
-    LayoutAnimation,
-    UIManager,
+    InteractionManager,
 } from 'react-native';
 import SegmentedControl from '../components/SegmentedControl';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-    UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -32,7 +27,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Network from 'expo-network';
 import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, fetchComingSoon, searchMetas, getOptimizedImageUrl, getCachedListSync } from '../utils/cinemeta';
 import { useTheme } from '../context/ThemeContext';
-import { useDownloadApp } from '../context/DownloadContext';
+import { useDownloadLikes } from '../context/DownloadContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
 import ContinueWatching, { CONTINUE_WATCHING_CHANGED_EVENT } from '../utils/continueWatching';
 import { isMediaUnreleased, getReleaseStatusInfo } from '../utils/releaseStatus';
@@ -79,10 +74,11 @@ const SERIES_GENRES = ALL_GENRES;
 // Horizontal search/result card poster — no external placeholder dependency,
 // falls back to an icon tile if the image URL is missing or fails to load.
 const HorizontalPoster = memo(({ item, theme }) => {
-    const [imgError, setImgError] = useState(false);
+    const [failedUri, setFailedUri] = useState(null);
     const rawUri = item?.poster || item?.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
     const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'thumb') : null;
+    const imgError = Boolean(optimizedUri && failedUri === optimizedUri);
     const unreleased = isMediaUnreleased(item);
 
     const content = (!optimizedUri || imgError) ? (
@@ -98,7 +94,7 @@ const HorizontalPoster = memo(({ item, theme }) => {
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={60}
-            onError={() => setImgError(true)}
+            onError={() => setFailedUri(optimizedUri)}
         />
     );
 
@@ -117,10 +113,11 @@ const HorizontalPoster = memo(({ item, theme }) => {
 });
 
 const GridItem = memo(({ item, theme }) => {
-    const [imgError, setImgError] = useState(false);
+    const [failedUri, setFailedUri] = useState(null);
     const rawUri = item?.poster || item?.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
     const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'poster') : null;
+    const imgError = Boolean(optimizedUri && failedUri === optimizedUri);
 
     return (
         <View
@@ -135,7 +132,6 @@ const GridItem = memo(({ item, theme }) => {
         >
             {/* Wrapper view owns the aspect-ratio */}
             <View style={[styles.poster, { backgroundColor: theme.colors.skeletonBase }]}>
-                <View style={[StyleSheet.absoluteFill, styles.posterSkeleton, { backgroundColor: theme.colors.skeletonBase }]} />
                 {optimizedUri && !imgError ? (
                     <Image
                         source={{ uri: optimizedUri }}
@@ -143,8 +139,8 @@ const GridItem = memo(({ item, theme }) => {
                         style={StyleSheet.absoluteFill}
                         contentFit="cover"
                         cachePolicy="memory-disk"
-                        transition={250}
-                        onError={() => setImgError(true)}
+                        transition={0}
+                        onError={() => setFailedUri(optimizedUri)}
                     />
                 ) : (
                     <View style={[StyleSheet.absoluteFill, styles.posterFallback, { backgroundColor: theme.colors.cardBackground }]}>
@@ -342,7 +338,7 @@ export const getCwSubtitle = (item) => {
 };
 
 const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
-    const [imgError, setImgError] = useState(false);
+    const [failedUri, setFailedUri] = useState(null);
     const [isResuming, setIsResuming] = useState(false);
     
     const rawPoster = React.useMemo(() => {
@@ -358,6 +354,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
         const secure = /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : rawPoster;
         return getOptimizedImageUrl(secure, 'thumb');
     }, [rawPoster]);
+    const imgError = Boolean(securePoster && failedUri === securePoster);
     const hasPoster = !!securePoster && !imgError;
     const subtitleText = React.useMemo(() => getCwSubtitle(item), [item]);
 
@@ -429,7 +426,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                             contentFit="cover"
                             cachePolicy="memory-disk"
                             transition={200}
-                            onError={() => setImgError(true)}
+                            onError={() => setFailedUri(securePoster)}
                         />
                     ) : (
                         <View style={[styles.cwPoster, styles.cwPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
@@ -499,7 +496,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
 
 const DiscoverScreen = ({ navigation }) => {
     const { theme: contextTheme, isDark } = useTheme();
-    const { likedItems = [] } = useDownloadApp() || {};
+    const { likedItems = [] } = useDownloadLikes() || {};
     const theme = contextTheme || (isDark ? darkTheme : lightTheme) || darkTheme;
     const [query, setQuery] = useState('');
     const [searchMovies, setSearchMovies] = useState([]);
@@ -605,19 +602,27 @@ const DiscoverScreen = ({ navigation }) => {
     );
 
     useEffect(() => {
-        void refreshContinueWatching();
         const sub = DeviceEventEmitter.addListener(CONTINUE_WATCHING_CHANGED_EVENT, () => {
             void refreshContinueWatching();
         });
         return () => sub.remove();
     }, [refreshContinueWatching]);
 
-    // Refs keep the latest flag values accessible inside callbacks without stale closures.
+    // Refs keep the latest state accessible inside callbacks without stale closures or TDZ issues.
     const isFetchingRef = useRef(false);
     const hasMoreRef = useRef(true);
     const skipRef = useRef(0);
     const activeTabRef = useRef(activeTab);
     const activeGenreRef = useRef('All');
+    const hasSearchedRef = useRef(false);
+    const catalogDataRef = useRef(catalogData);
+    catalogDataRef.current = catalogData;
+    const nowPlayingListRef = useRef(nowPlayingList);
+    nowPlayingListRef.current = nowPlayingList;
+    const trendingCarouselListRef = useRef(trendingCarouselList);
+    trendingCarouselListRef.current = trendingCarouselList;
+    const comingSoonListRef = useRef(comingSoonList);
+    comingSoonListRef.current = comingSoonList;
 
     // In-memory tab feeds cache (movies vs series) for instantaneous, buttery smooth tab switching
     // matching the Download screen's instant SegmentedControl feel without layout destruction.
@@ -630,112 +635,6 @@ const DiscoverScreen = ({ navigation }) => {
     const genresList = useMemo(() => {
         return activeTab === 'movie' ? MOVIE_GENRES : SERIES_GENRES;
     }, [activeTab]);
-
-    const handleTabSwitch = useCallback((tabKey) => {
-        if (activeTab === tabKey) return;
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-
-        // Save current tab state in cache before switching
-        const prevTab = activeTabRef.current;
-        if (tabCacheRef.current[prevTab]) {
-            tabCacheRef.current[prevTab].catalog = catalogData;
-            tabCacheRef.current[prevTab].nowPlaying = nowPlayingList;
-            tabCacheRef.current[prevTab].trending = trendingCarouselList;
-            tabCacheRef.current[prevTab].comingSoon = comingSoonList;
-            tabCacheRef.current[prevTab].skip = skipRef.current;
-            tabCacheRef.current[prevTab].hasMore = hasMoreRef.current;
-        }
-
-        activeTabRef.current = tabKey;
-        activeGenreRef.current = 'All';
-        setActiveTab(tabKey);
-        setActiveGenre('All');
-
-        const cached = tabCacheRef.current[tabKey];
-        if (cached && cached.catalog && cached.catalog.length > 0) {
-            // Instant zero-latency switch - keep UI 60fps buttery smooth like Downloads page
-            setCatalogData(cached.catalog);
-            setNowPlayingList(cached.nowPlaying || []);
-            setTrendingCarouselList(cached.trending || []);
-            setComingSoonList(cached.comingSoon || []);
-            skipRef.current = cached.skip || 0;
-            setSkip(cached.skip || 0);
-            hasMoreRef.current = cached.hasMore !== undefined ? cached.hasMore : true;
-            setHasMore(cached.hasMore !== undefined ? cached.hasMore : true);
-            if (!cached.comingSoon || cached.comingSoon.length === 0) {
-                safeFetchComingSoon(tabKey, false)
-                    .then((items) => {
-                        const valid = Array.isArray(items) ? items.slice(0, 15) : [];
-                        if (tabCacheRef.current[tabKey]) tabCacheRef.current[tabKey].comingSoon = valid;
-                        if (activeTabRef.current === tabKey) setComingSoonList(valid);
-                    })
-                    .catch(() => {});
-            }
-        } else {
-            setCatalogData([]);
-            setComingSoonList([]);
-            skipRef.current = 0;
-            setSkip(0);
-            hasMoreRef.current = true;
-            setHasMore(true);
-            isFetchingRef.current = false;
-            loadCarousels(tabKey, false);
-            loadCatalogPage(0, true, tabKey, 'All', activeCategoryRef.current, false);
-        }
-    }, [activeTab, catalogData, nowPlayingList, trendingCarouselList, comingSoonList, loadCarousels, loadCatalogPage, safeFetchComingSoon]);
-
-    // Prefetch alternative tab in background so tab switching is 100% instant like Downloads page
-    const prefetchAlternativeTab = useCallback(async (tabToPrefetch) => {
-        if (!tabToPrefetch) return;
-        const existing = tabCacheRef.current[tabToPrefetch];
-        if (existing && existing.catalog && existing.catalog.length > 0) return;
-        try {
-            const [nowPlaying, trending, comingSoon, popular] = await Promise.all([
-                safeFetchNowPlaying(tabToPrefetch, false).catch(() => []),
-                safeFetchTrending(tabToPrefetch, 0, false).catch(() => []),
-                safeFetchComingSoon(tabToPrefetch, false).catch(() => []),
-                fetchPopular(tabToPrefetch, 0, false).catch(() => []),
-            ]);
-            const validNowPlaying = Array.isArray(nowPlaying) ? nowPlaying.slice(0, 15) : [];
-            const validTrending = Array.isArray(trending) ? trending.slice(0, 15) : [];
-            const validComingSoon = Array.isArray(comingSoon) ? comingSoon.slice(0, 15) : [];
-            const validPopular = Array.isArray(popular) ? popular : [];
-            if (tabCacheRef.current[tabToPrefetch]) {
-                tabCacheRef.current[tabToPrefetch].nowPlaying = validNowPlaying;
-                tabCacheRef.current[tabToPrefetch].trending = validTrending;
-                tabCacheRef.current[tabToPrefetch].comingSoon = validComingSoon;
-                tabCacheRef.current[tabToPrefetch].catalog = validPopular;
-                tabCacheRef.current[tabToPrefetch].skip = validPopular.length;
-                tabCacheRef.current[tabToPrefetch].hasMore = validPopular.length >= ITEMS_PER_PAGE;
-            }
-        } catch (_) {}
-    }, [safeFetchNowPlaying, safeFetchTrending, safeFetchComingSoon]);
-
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            prefetchAlternativeTab('series');
-        }, 2600);
-        return () => clearTimeout(timer);
-    }, [prefetchAlternativeTab]);
-
-    useEffect(() => {
-        const subscription = DeviceEventEmitter.addListener('ResetDiscoverSearch', () => {
-            setQuery('');
-            activeTabRef.current = 'movie';
-            activeGenreRef.current = 'All';
-            setActiveTab('movie');
-            setActiveGenre('All');
-            setSortBy('Default');
-        });
-        return () => subscription.remove();
-    }, []);
-
-    useEffect(() => {
-        const delayDebounce = setTimeout(() => {
-            handleSearch();
-        }, 600);
-        return () => clearTimeout(delayDebounce);
-    }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const loadCarousels = useCallback(async (tab, forceRefresh = false) => {
         try {
@@ -786,7 +685,27 @@ const DiscoverScreen = ({ navigation }) => {
             if (newItems && newItems.length > 0) {
                 const nextSkip = currentSkip + ITEMS_PER_PAGE;
                 setCatalogData(prev => {
-                    const merged = isReset ? newItems : [...prev, ...newItems];
+                    let merged;
+                    if (isReset) {
+                        const seenReset = new Set();
+                        merged = newItems.filter((item) => {
+                            const key = item?.id || item?.imdb_id || item?.name;
+                            if (!key) return true;
+                            if (seenReset.has(key)) return false;
+                            seenReset.add(key);
+                            return true;
+                        });
+                    } else {
+                        const seen = new Set(prev.map((item) => item?.id || item?.imdb_id || item?.name).filter(Boolean));
+                        const uniqueNew = newItems.filter((item) => {
+                            const key = item?.id || item?.imdb_id || item?.name;
+                            if (!key) return true;
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        });
+                        merged = [...prev, ...uniqueNew];
+                    }
                     if (tabCacheRef.current[tab]) {
                         tabCacheRef.current[tab].catalog = merged;
                         tabCacheRef.current[tab].skip = nextSkip;
@@ -811,69 +730,110 @@ const DiscoverScreen = ({ navigation }) => {
         }
     }, [safeFetchTrending, safeFetchNewReleases]);
 
-    const handleCategoryChange = useCallback((category) => {
-        if (activeCategoryRef.current === category) return;
-        setActiveCategory(category);
-        activeCategoryRef.current = category;
-        setCatalogData([]);
-        skipRef.current = 0;
-        setSkip(0);
-        hasMoreRef.current = true;
-        setHasMore(true);
-        isFetchingRef.current = false;
-        loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current, category, false);
-    }, [loadCatalogPage]);
+    const handleTabSwitch = useCallback((tabKey) => {
+        if (activeTabRef.current === tabKey) return;
 
-    // Reset and load fresh data when tab or genre changes.
-    // On initial mount, wait for splash/navigation interactions to settle so
-    // carousel/catalog fetches and 50-card grid mounts don't stutter the handoff.
-    const isInitialCatalogLoadRef = useRef(true);
-    useEffect(() => {
-        activeTabRef.current = activeTab;
-        activeGenreRef.current = activeGenre;
-        if (!query.trim()) {
-            const cached = tabCacheRef.current[activeTab];
-            if (activeGenre === 'All' && cached && cached.catalog && cached.catalog.length > 0) {
-                // Cached tab data exists: skip network reset to prevent flicker
-                return undefined;
+        // Save current tab state in cache before switching (reads from refs for stable callback identity)
+        const prevTab = activeTabRef.current;
+        if (tabCacheRef.current[prevTab]) {
+            tabCacheRef.current[prevTab].catalog = catalogDataRef.current;
+            tabCacheRef.current[prevTab].nowPlaying = nowPlayingListRef.current;
+            tabCacheRef.current[prevTab].trending = trendingCarouselListRef.current;
+            tabCacheRef.current[prevTab].comingSoon = comingSoonListRef.current;
+            tabCacheRef.current[prevTab].skip = skipRef.current;
+            tabCacheRef.current[prevTab].hasMore = hasMoreRef.current;
+        }
+
+        activeTabRef.current = tabKey;
+        activeGenreRef.current = 'All';
+        setActiveTab(tabKey);
+        setActiveGenre('All');
+
+        const cached = tabCacheRef.current[tabKey];
+        if (cached && cached.catalog && cached.catalog.length > 0) {
+            // Instant zero-latency switch - keep UI 60fps buttery smooth without Android LayoutAnimation jank
+            setCatalogData(cached.catalog);
+            setNowPlayingList(cached.nowPlaying || []);
+            setTrendingCarouselList(cached.trending || []);
+            setComingSoonList(cached.comingSoon || []);
+            skipRef.current = cached.skip || 0;
+            setSkip(cached.skip || 0);
+            hasMoreRef.current = cached.hasMore !== undefined ? cached.hasMore : true;
+            setHasMore(cached.hasMore !== undefined ? cached.hasMore : true);
+            if (!cached.comingSoon || cached.comingSoon.length === 0) {
+                safeFetchComingSoon(tabKey, false)
+                    .then((items) => {
+                        const valid = Array.isArray(items) ? items.slice(0, 15) : [];
+                        if (tabCacheRef.current[tabKey]) tabCacheRef.current[tabKey].comingSoon = valid;
+                        if (activeTabRef.current === tabKey) setComingSoonList(valid);
+                    })
+                    .catch(() => {});
             }
-            const hadSeededInitialData = isInitialCatalogLoadRef.current && catalogData.length > 0;
-            if (isInitialCatalogLoadRef.current) {
-                isInitialCatalogLoadRef.current = false;
-            }
-            if (!hadSeededInitialData) {
-                setCatalogData([]);
-            }
+        } else {
+            setCatalogData([]);
+            setComingSoonList([]);
             skipRef.current = 0;
             setSkip(0);
             hasMoreRef.current = true;
             setHasMore(true);
             isFetchingRef.current = false;
-            if (hadSeededInitialData && nowPlayingList.length > 0 && trendingCarouselList.length > 0) {
-                // Seeded catalog/carousels already painted from warm cache: defer network
-                // revalidation past splash reveal so OkHttp CookieManager/Chromium init
-                // never stalls the Hero Zoom Reveal on Android's UI thread.
-                const revalidateTimer = setTimeout(() => {
-                    loadCarousels(activeTab, false);
-                    loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
-                }, 1300);
-                return () => clearTimeout(revalidateTimer);
+            loadCarousels(tabKey, false);
+            loadCatalogPage(0, true, tabKey, 'All', activeCategoryRef.current, false);
+        }
+    }, [loadCarousels, loadCatalogPage, safeFetchComingSoon]);
+
+    // Prefetch alternative tab after initial interactions and ExtensionManager startup settle
+    const prefetchAlternativeTab = useCallback(async (tabToPrefetch) => {
+        if (!tabToPrefetch) return;
+        const existing = tabCacheRef.current[tabToPrefetch];
+        if (existing && existing.catalog && existing.catalog.length > 0) return;
+        try {
+            const [nowPlaying, trending, comingSoon] = await Promise.all([
+                safeFetchNowPlaying(tabToPrefetch, false).catch(() => []),
+                safeFetchTrending(tabToPrefetch, 0, false).catch(() => []),
+                safeFetchComingSoon(tabToPrefetch, false).catch(() => []),
+            ]);
+            const validNowPlaying = Array.isArray(nowPlaying) ? nowPlaying.slice(0, 15) : [];
+            const validTrending = Array.isArray(trending) ? trending : [];
+            const validComingSoon = Array.isArray(comingSoon) ? comingSoon.slice(0, 15) : [];
+            if (tabCacheRef.current[tabToPrefetch]) {
+                tabCacheRef.current[tabToPrefetch].nowPlaying = validNowPlaying;
+                tabCacheRef.current[tabToPrefetch].trending = validTrending.slice(0, 15);
+                tabCacheRef.current[tabToPrefetch].comingSoon = validComingSoon;
+                tabCacheRef.current[tabToPrefetch].catalog = validTrending;
+                tabCacheRef.current[tabToPrefetch].skip = validTrending.length;
+                tabCacheRef.current[tabToPrefetch].hasMore = validTrending.length >= ITEMS_PER_PAGE;
             }
-            // Empty cache (first install or category reset): fetch immediately
-            loadCarousels(activeTab, false);
-            loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
-        }
-        return undefined;
-    }, [activeTab, activeGenre, loadCarousels, loadCatalogPage]); // eslint-disable-line react-hooks/exhaustive-deps
+        } catch (_) {}
+    }, [safeFetchNowPlaying, safeFetchTrending, safeFetchComingSoon]);
 
-    const handleLoadMore = useCallback(() => {
-        if (!isFetchingRef.current && hasMoreRef.current && !query.trim()) {
-            loadCatalogPage(skipRef.current, false, activeTabRef.current, activeGenreRef.current, activeCategoryRef.current, false);
-        }
-    }, [loadCatalogPage, query]);
+    useEffect(() => {
+        let timer = null;
+        const interactionTask = InteractionManager.runAfterInteractions(() => {
+            timer = setTimeout(() => {
+                prefetchAlternativeTab('series');
+            }, 4500);
+        });
+        return () => {
+            interactionTask?.cancel?.();
+            if (timer) clearTimeout(timer);
+        };
+    }, [prefetchAlternativeTab]);
 
-    const handleSearch = async () => {
-        const trimmed = query.trim();
+    useEffect(() => {
+        const subscription = DeviceEventEmitter.addListener('ResetDiscoverSearch', () => {
+            setQuery('');
+            activeTabRef.current = 'movie';
+            activeGenreRef.current = 'All';
+            setActiveTab('movie');
+            setActiveGenre('All');
+            setSortBy('Default');
+        });
+        return () => subscription.remove();
+    }, []);
+
+    const handleSearch = useCallback(async (rawQuery) => {
+        const trimmed = (rawQuery ?? '').trim();
         if (!trimmed) {
             setSearchMovies([]);
             setSearchSeries([]);
@@ -947,7 +907,84 @@ const DiscoverScreen = ({ navigation }) => {
         } finally {
             setIsFetching(false);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        const trimmed = query.trim();
+        if (!trimmed) {
+            if (!hasSearchedRef.current) return undefined;
+            searchSeqRef.current += 1;
+            setSearchMovies([]);
+            setSearchSeries([]);
+            return undefined;
+        }
+        hasSearchedRef.current = true;
+        const delayDebounce = setTimeout(() => {
+            handleSearch(query);
+        }, 600);
+        return () => clearTimeout(delayDebounce);
+    }, [query, handleSearch]);
+
+    const handleCategoryChange = useCallback((category) => {
+        if (activeCategoryRef.current === category) return;
+        setActiveCategory(category);
+        activeCategoryRef.current = category;
+        setCatalogData([]);
+        skipRef.current = 0;
+        setSkip(0);
+        hasMoreRef.current = true;
+        setHasMore(true);
+        isFetchingRef.current = false;
+        loadCatalogPage(0, true, activeTabRef.current, activeGenreRef.current, category, false);
+    }, [loadCatalogPage]);
+
+    // Reset and load fresh data when tab or genre changes.
+    // On initial mount, wait for splash/navigation interactions to settle so
+    // carousel/catalog fetches and 50-card grid mounts don't stutter the handoff.
+    const isInitialCatalogLoadRef = useRef(true);
+    useEffect(() => {
+        activeTabRef.current = activeTab;
+        activeGenreRef.current = activeGenre;
+        if (!query.trim()) {
+            const cached = tabCacheRef.current[activeTab];
+            if (activeGenre === 'All' && cached && cached.catalog && cached.catalog.length > 0) {
+                // Cached tab data exists: skip network reset to prevent flicker
+                return undefined;
+            }
+            const hadSeededInitialData = isInitialCatalogLoadRef.current && catalogData.length > 0;
+            if (isInitialCatalogLoadRef.current) {
+                isInitialCatalogLoadRef.current = false;
+            }
+            if (!hadSeededInitialData) {
+                setCatalogData([]);
+            }
+            skipRef.current = 0;
+            setSkip(0);
+            hasMoreRef.current = true;
+            setHasMore(true);
+            isFetchingRef.current = false;
+            if (hadSeededInitialData && nowPlayingList.length > 0 && trendingCarouselList.length > 0) {
+                // Seeded catalog/carousels already painted from warm cache: defer network
+                // revalidation past splash reveal so OkHttp CookieManager/Chromium init
+                // never stalls the Hero Zoom Reveal on Android's UI thread.
+                const revalidateTimer = setTimeout(() => {
+                    loadCarousels(activeTab, false);
+                    loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
+                }, 1300);
+                return () => clearTimeout(revalidateTimer);
+            }
+            // Empty cache (first install or category reset): fetch immediately
+            loadCarousels(activeTab, false);
+            loadCatalogPage(0, true, activeTab, activeGenre, activeCategoryRef.current, false);
+        }
+        return undefined;
+    }, [activeTab, activeGenre, loadCarousels, loadCatalogPage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const handleLoadMore = useCallback(() => {
+        if (!isFetchingRef.current && hasMoreRef.current && !query.trim()) {
+            loadCatalogPage(skipRef.current, false, activeTabRef.current, activeGenreRef.current, activeCategoryRef.current, false);
+        }
+    }, [loadCatalogPage, query]);
 
     const handleRefresh = useCallback(async () => {
         setRefreshing(true);
@@ -1347,14 +1384,60 @@ const DiscoverScreen = ({ navigation }) => {
     const isSearching = query.trim().length > 0;
     const hasSearchResults = searchMovies.length > 0 || searchSeries.length > 0;
 
-    const renderFooter = () => {
+    const renderFooter = useCallback(() => {
         if (!isFetching) return <View style={{ height: 40 }} />;
         return (
             <View style={{ paddingVertical: 24, alignItems: 'center' }}>
                 <ActivityIndicator size="small" color={theme.colors.primary} />
             </View>
         );
-    };
+    }, [isFetching, theme.colors.primary]);
+
+    const gridKeyExtractor = useCallback(
+        (item, index) => item.id || item.imdb_id || `${item.name || 'item'}-${index}`,
+        []
+    );
+
+    const listEmptyComponent = useMemo(() => {
+        if (!belowFoldReady || isFetching) return null;
+        return (
+            <EmptyState
+                icon="film-outline"
+                title="No Titles Found"
+                subtitle="Check your internet connection or try switching categories or refreshing."
+                action={{
+                    label: "Reload Catalog",
+                    onPress: handleRefresh,
+                }}
+                colors={theme.colors}
+            />
+        );
+    }, [belowFoldReady, isFetching, handleRefresh, theme.colors]);
+
+    const renderMyListItem = useCallback(({ item }) => (
+        <AnimatedCard
+            style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
+            onPress={() => handleItemPress(item, item.type || 'movie')}
+        >
+            <View style={[styles.horizontalPosterWrap, { borderColor: theme.colors.cardBorder || theme.colors.glassBorder }]}>
+                <HorizontalPoster item={item} theme={theme} />
+                {item.imdbRating ? (
+                    <View style={[styles.ratingBadge, styles.ratingBadgeSmall, { backgroundColor: theme.colors.glassBackgroundStrong, borderColor: theme.colors.goldBorder || theme.colors.glassBorder }]}>
+                        <Ionicons name="star" size={8} color={theme.colors.gold} />
+                        <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
+                    </View>
+                ) : null}
+            </View>
+            <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                {item.name || item.title}
+            </Text>
+            {item.year || item.type ? (
+                <Text style={{ fontSize: 11, color: theme.colors.textTertiary, marginTop: 2 }}>
+                    {item.year ? `${item.year} • ` : ''}{item.type === 'series' ? 'Series' : 'Movie'}
+                </Text>
+            ) : null}
+        </AnimatedCard>
+    ), [theme, handleItemPress]);
 
     const visibleNowPlaying = useMemo(
         () => (belowFoldReady ? nowPlayingList : nowPlayingList.slice(0, 5)),
@@ -1403,7 +1486,7 @@ const DiscoverScreen = ({ navigation }) => {
                 )}
 
                 {/* My List / Saved Bookmarks Section (Phase 1) */}
-                {belowFoldReady && likedItems && likedItems.length > 0 && !query.trim() && (
+                {belowFoldReady && likedItems && likedItems.length > 0 && (
                     <View style={styles.cwSectionWrap}>
                         <View style={styles.cwHeaderRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1432,30 +1515,7 @@ const DiscoverScreen = ({ navigation }) => {
                             maxToRenderPerBatch={4}
                             windowSize={4}
                             removeClippedSubviews={false}
-                            renderItem={({ item }) => (
-                                <AnimatedCard
-                                    style={[styles.horizontalCard, { shadowColor: theme.colors.cardShadow }]}
-                                    onPress={() => handleItemPress(item, item.type || 'movie')}
-                                >
-                                    <View style={[styles.horizontalPosterWrap, { borderColor: theme.colors.cardBorder || theme.colors.glassBorder }]}>
-                                        <HorizontalPoster item={item} theme={theme} />
-                                        {item.imdbRating ? (
-                                            <View style={[styles.ratingBadge, styles.ratingBadgeSmall, { backgroundColor: theme.colors.glassBackgroundStrong, borderColor: theme.colors.goldBorder || theme.colors.glassBorder }]}>
-                                                <Ionicons name="star" size={8} color={theme.colors.gold} />
-                                                <Text style={[styles.ratingText, { color: theme.colors.gold, fontSize: 9.5 }]}>{item.imdbRating}</Text>
-                                            </View>
-                                        ) : null}
-                                    </View>
-                                    <Text style={[styles.horizontalTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                                        {item.name || item.title}
-                                    </Text>
-                                    {item.year || item.type ? (
-                                        <Text style={{ fontSize: 11, color: theme.colors.textTertiary, marginTop: 2 }}>
-                                            {item.year ? `${item.year} • ` : ''}{item.type === 'series' ? 'Series' : 'Movie'}
-                                        </Text>
-                                    ) : null}
-                                </AnimatedCard>
-                            )}
+                            renderItem={renderMyListItem}
                         />
                     </View>
                 )}
@@ -1643,8 +1703,8 @@ const DiscoverScreen = ({ navigation }) => {
             </>
         );
     }, [
-        featuredItem, heroUri, heroImgError, heroLogoError, heroLogoLoaded, query, activeGenre, activeTab, theme,
-        continueList, likedItems, renderCwItem, navigation,
+        featuredItem, heroUri, heroImgError, heroLogoError, heroLogoLoaded, activeGenre, activeTab, theme,
+        continueList, likedItems, renderCwItem, renderMyListItem, navigation,
         visibleNowPlaying, renderCarouselItem,
         visibleTrendingCarousel, nowPlayingList.length, trendingCarouselList.length,
         comingSoonList, activeProfile, belowFoldReady,
@@ -1784,7 +1844,6 @@ const DiscoverScreen = ({ navigation }) => {
                                         activeOpacity={0.75}
                                         onPress={() => {
                                             if (activeGenre === genre) return;
-                                            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                                             activeGenreRef.current = genre;
                                             setActiveGenre(genre);
                                         }}
@@ -1868,7 +1927,7 @@ const DiscoverScreen = ({ navigation }) => {
                         <FlashList
                             key={`discover-grid-${numColumns}`}
                             data={belowFoldReady ? sortedCatalogData : EMPTY_INITIAL_GRID}
-                            keyExtractor={(item) => item.id || item.imdb_id || item.name}
+                            keyExtractor={gridKeyExtractor}
                             renderItem={renderGridItem}
                             numColumns={numColumns}
                             estimatedItemSize={210}
@@ -1881,20 +1940,7 @@ const DiscoverScreen = ({ navigation }) => {
                             keyboardShouldPersistTaps="handled"
                             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={theme.colors.primary} />}
                             ListHeaderComponent={listHeaderComponent}
-                            ListEmptyComponent={
-                                belowFoldReady && !isFetching ? (
-                                    <EmptyState
-                                        icon="film-outline"
-                                        title="No Titles Found"
-                                        subtitle="Check your internet connection or try switching categories or refreshing."
-                                        action={{
-                                            label: "Reload Catalog",
-                                            onPress: handleRefresh,
-                                        }}
-                                        colors={theme.colors}
-                                    />
-                                ) : null
-                            }
+                            ListEmptyComponent={listEmptyComponent}
                         />
                     )
                 )}

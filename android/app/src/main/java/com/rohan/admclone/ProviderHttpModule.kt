@@ -10,22 +10,30 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.ReactPackage
 import com.facebook.react.uimanager.ViewManager
-import com.facebook.react.modules.network.OkHttpClientProvider
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.io.ByteArrayOutputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
 
 /**
@@ -46,22 +54,77 @@ import java.util.concurrent.TimeUnit
  */
 class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
-    private fun assertPublicHost(url: HttpUrl) {
-        val host = url.host
-        val addresses = InetAddress.getAllByName(host)
-        if (addresses.isEmpty()) throw IOException("Provider host could not be resolved")
-        for (address in addresses) {
-            if (
-                address.isAnyLocalAddress ||
-                address.isLoopbackAddress ||
-                address.isLinkLocalAddress ||
-                address.isSiteLocalAddress ||
-                address.isMulticastAddress ||
-                address.hostAddress == "169.254.169.254"
-            ) {
-                throw IOException("Provider request target is not allowed")
+    companion object {
+        private const val DNS_CACHE_TTL_NANOS = 60_000_000_000L
+        private const val MAX_DNS_CACHE_ENTRIES = 256
+    }
+
+    private data class DnsCacheEntry(
+        val addresses: List<InetAddress>,
+        val resolvedAtNs: Long
+    )
+
+    private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
+
+    private fun isPublicAddress(address: InetAddress): Boolean {
+        if (
+            address.isAnyLocalAddress ||
+            address.isLoopbackAddress ||
+            address.isLinkLocalAddress ||
+            address.isSiteLocalAddress ||
+            address.isMulticastAddress ||
+            address.hostAddress == "169.254.169.254"
+        ) {
+            return false
+        }
+        // Block IPv6 Unique Local Addresses (fc00::/7)
+        if (address is Inet6Address) {
+            val raw = address.address
+            if (raw.size == 16 && (raw[0].toInt() and 0xFE) == 0xFC) {
+                return false
             }
         }
+        return true
+    }
+
+    private val publicIpv4PreferredDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val key = hostname.lowercase(Locale.US)
+            val now = System.nanoTime()
+            val cached = dnsCache[key]
+            if (cached != null && (now - cached.resolvedAtNs) < DNS_CACHE_TTL_NANOS) {
+                return cached.addresses
+            }
+
+            val raw = Dns.SYSTEM.lookup(hostname)
+            if (raw.isEmpty()) {
+                throw UnknownHostException("Provider host could not be resolved")
+            }
+            for (addr in raw) {
+                if (!isPublicAddress(addr)) {
+                    throw UnknownHostException("Provider request target is not allowed")
+                }
+            }
+            val v4 = raw.filterIsInstance<Inet4Address>()
+            val v6 = raw.filter { it !is Inet4Address }
+            val sorted = v4 + v6
+            if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+                dnsCache.clear()
+            }
+            dnsCache[key] = DnsCacheEntry(sorted, now)
+            return sorted
+        }
+    }
+
+    private val baseHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 12
+            })
+            .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
+            .dns(publicIpv4PreferredDns)
+            .build()
     }
 
     private class FetchTask {
@@ -73,7 +136,10 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
     private val requests = ConcurrentHashMap<String, FetchTask>()
-    private val executor = Executors.newFixedThreadPool(20)
+    private val threadCounter = AtomicInteger(1)
+    private val executor = Executors.newFixedThreadPool(20) { r ->
+        Thread(r, "AdmProviderHttp-${threadCounter.getAndIncrement()}").apply { isDaemon = true }
+    }
 
     @ReactMethod
     fun cancel(requestId: String) {
@@ -83,6 +149,12 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
     override fun invalidate() {
         requests.values.forEach { it.cancel() }
         executor.shutdownNow()
+        dnsCache.clear()
+        try {
+            baseHttpClient.dispatcher.executorService.shutdown()
+            baseHttpClient.connectionPool.evictAll()
+        } catch (_: Throwable) {
+        }
         super.invalidate()
     }
 
@@ -95,6 +167,8 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         if (requestId != null) requests[requestId] = task
         executor.execute {
             try {
+                if (task.cancelled.get()) throw IOException("Provider request aborted")
+
                 val method = if (options.hasKey("method")) options.getString("method")?.uppercase() ?: "GET" else "GET"
                 val followRedirects = if (options.hasKey("redirect")) options.getString("redirect") != "manual" else true
                 val timeoutMs = if (options.hasKey("timeoutMs")) options.getInt("timeoutMs").toLong() else 30_000L
@@ -113,7 +187,7 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
                 }
 
                 val connectTimeoutMs = minOf(timeoutMs, 10_000L)
-                val client = OkHttpClientProvider.getOkHttpClient().newBuilder()
+                val client = baseHttpClient.newBuilder()
                     .cookieJar(recordingJar)
                     .followRedirects(followRedirects)
                     .followSslRedirects(followRedirects)
@@ -124,7 +198,6 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
 
                 val parsedUrl = url.toHttpUrlOrNull()
                     ?: throw IOException("Provider URL is not valid")
-                assertPublicHost(parsedUrl)
                 val requestBuilder = Request.Builder().url(parsedUrl)
 
                 // Headers
@@ -198,10 +271,16 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
                                 response.close()
                                 throw IOException("Provider response is too large")
                             }
-                            val bytes = ByteArrayOutputStream()
+                            val initialCapacity = if (contentLength in 1..maxBytes) {
+                                minOf(contentLength.toInt(), 512 * 1024)
+                            } else {
+                                8192
+                            }
+                            val bytes = ByteArrayOutputStream(initialCapacity)
                             responseBody.byteStream().use { stream ->
                                 val buffer = ByteArray(8192)
                                 while (true) {
+                                    if (task.cancelled.get()) throw IOException("Provider request aborted")
                                     val count = stream.read(buffer)
                                     if (count < 0) break
                                     if (bytes.size() + count > maxBytes) throw IOException("Provider response is too large")

@@ -17,9 +17,9 @@ describe('Discover Tab Switching Animation & Player Single-Line Layout Verificat
             expect(discoverScreenSrc).toContain("key: 'series', label: 'TV Series', icon: 'tv'");
         });
 
-        test('DiscoverScreen configures LayoutAnimation matching HomeScreen switchSegment', () => {
-            expect(discoverScreenSrc).toContain('LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);');
-            expect(discoverScreenSrc).toContain('UIManager.setLayoutAnimationEnabledExperimental');
+        test('DiscoverScreen omits Android LayoutAnimation before FlashList tab and genre updates to avoid cell misalignment', () => {
+            expect(discoverScreenSrc).not.toContain('LayoutAnimation.configureNext');
+            expect(discoverScreenSrc).not.toContain('UIManager.setLayoutAnimationEnabledExperimental');
         });
 
         test('DiscoverScreen filter modal also uses SegmentedControl for content type tabs', () => {

@@ -996,6 +996,4 @@ nodejs-project/node_modules/ws/package.json
 nodejs-project/node_modules/ws/README.md
 nodejs-project/package-lock.json
 nodejs-project/package.json
-nodejs-project/sample-main.js
-nodejs-project/sample-package.json
 nodejs-project/torrent-gateway.js

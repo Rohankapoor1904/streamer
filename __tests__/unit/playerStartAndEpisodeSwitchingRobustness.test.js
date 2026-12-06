@@ -129,8 +129,8 @@ describe('Player initial start & dual episode-switching robustness', () => {
             expect(proxySrc).toContain('Protocol.HTTP_1_1');
             expect(proxySrc).toContain('ipv4PreferredDns');
             expect(proxySrc).toContain('acquireHighPerfWifiLock');
-            expect(proxySrc).toContain('SLOW_BYTES_PER_SECOND = 5_000_000L');
-            expect(proxySrc).toContain('MAX_CONNECTIONS = 6');
+            expect(proxySrc).toContain('SLOW_BYTES_PER_SECOND = 1_800_000L');
+            expect(proxySrc).toContain('MAX_CONNECTIONS = 4');
         });
     });
 });

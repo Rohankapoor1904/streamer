@@ -126,6 +126,7 @@ export class ProviderManager {
 
   constructor() {
     this.providerState = new Map();
+    this.compiledFactoryCache = new Map(); // bounded LRU cache of compiled module factories
 
     setSandboxStateHandler((providerValue, state) => {
       try {
@@ -149,12 +150,15 @@ export class ProviderManager {
   }
 
   getProviderState(providerValue) {
-    const current = this.providerState.get(providerValue);
-    if (!current) {
+    const serialized = this.providerState.get(providerValue);
+    if (!serialized) {
       return {};
     }
+    if (typeof serialized !== 'string') {
+      return serialized;
+    }
     try {
-      return JSON.parse(JSON.stringify(current));
+      return JSON.parse(serialized);
     } catch {
       return {};
     }
@@ -168,10 +172,7 @@ export class ProviderManager {
     if (serialized === undefined || serialized.length > MAX_STATE_BYTES) {
       throw new Error('Provider state exceeds the 256 KB limit');
     }
-    this.providerState.set(
-      providerValue,
-      JSON.parse(serialized),
-    );
+    this.providerState.set(providerValue, serialized);
   }
 
   async getModule(providerValue, key) {
@@ -208,7 +209,7 @@ export class ProviderManager {
       if (signal?.aborted) throw sandboxErr;
       const msg = String(sandboxErr?.message || sandboxErr || '');
       const isSandboxInfraError =
-        /Provider sandbox (?:failed to start|was torn down|reloaded|is unavailable|not ready)|^Provider\s+.+\s+timed out$/i.test(msg);
+        /Provider sandbox (?:failed to start|was torn down|reloaded|is unavailable|not ready)/i.test(msg);
       const isSandboxFailure = isSandboxInfraError;
       if (isSandboxFailure) {
         // Security: the in-process runner is NOT a real sandbox — provider code
@@ -355,7 +356,8 @@ export class ProviderManager {
           const t = await this.text();
           return t ? JSON.parse(t) : null;
         },
-        arrayBuffer: async () => responseBytes.buffer,
+        arrayBuffer: async () =>
+          responseBytes.buffer.slice(responseBytes.byteOffset, responseBytes.byteOffset + responseBytes.byteLength),
       };
     };
 
@@ -403,7 +405,11 @@ export class ProviderManager {
         },
       };
 
-      if (config.validateStatus && !config.validateStatus(response.status)) {
+      const validateStatus =
+        typeof config.validateStatus === 'function'
+          ? config.validateStatus
+          : (status) => status >= 200 && status < 300;
+      if (!validateStatus(response.status)) {
         const err = new Error(`Request failed with status code ${response.status}`);
         err.response = axiosResponse;
         err.isAxiosError = true;
@@ -474,34 +480,7 @@ export class ProviderManager {
     const moduleObj = { exports: moduleExports };
     const providerGlobal = {};
 
-    // eslint-disable-next-line no-new-func
-    const factory = new Function(
-      'exports',
-      'module',
-      'require',
-      'console',
-      'Promise',
-      'setTimeout',
-      'clearTimeout',
-      'setInterval',
-      'clearInterval',
-      'fetch',
-      '__awaiter',
-      'providerGlobal',
-      'globalThis',
-      'self',
-      'postMessage',
-      'XMLHttpRequest',
-      'WebSocket',
-      'EventSource',
-      'Worker',
-      'SharedWorker',
-      'BroadcastChannel',
-      'indexedDB',
-      'caches',
-      'importScripts',
-      `"use strict";\n${moduleCode}`
-    );
+    const factory = this._getCompiledFactory(moduleCode);
 
     factory(
       moduleExports,
@@ -542,6 +521,52 @@ export class ProviderManager {
       signal,
       providerContext,
     });
+  }
+
+  _getCompiledFactory(moduleCode) {
+    const MAX_COMPILED_FACTORIES = 32;
+    const cached = this.compiledFactoryCache.get(moduleCode);
+    if (cached) {
+      this.compiledFactoryCache.delete(moduleCode);
+      this.compiledFactoryCache.set(moduleCode, cached);
+      return cached;
+    }
+    // eslint-disable-next-line no-new-func
+    const factory = new Function(
+      'exports',
+      'module',
+      'require',
+      'console',
+      'Promise',
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'fetch',
+      '__awaiter',
+      'providerGlobal',
+      'globalThis',
+      'self',
+      'postMessage',
+      'XMLHttpRequest',
+      'WebSocket',
+      'EventSource',
+      'Worker',
+      'SharedWorker',
+      'BroadcastChannel',
+      'indexedDB',
+      'caches',
+      'importScripts',
+      `"use strict";\n${moduleCode}`
+    );
+    this.compiledFactoryCache.set(moduleCode, factory);
+    if (this.compiledFactoryCache.size > MAX_COMPILED_FACTORIES) {
+      const oldestKey = this.compiledFactoryCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.compiledFactoryCache.delete(oldestKey);
+      }
+    }
+    return factory;
   }
 
   requireArray(value, providerValue, operation) {
@@ -721,6 +746,7 @@ export class ProviderManager {
         author,
       );
       const parsedStreams = this.requireArray(streams, providerValue, 'getStream');
+      await ensureJarHydrated(author);
       return this.withJarCookies(author, parsedStreams);
     } catch (error) {
       logProviderError('stream function', error);
