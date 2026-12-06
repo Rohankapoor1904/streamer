@@ -515,16 +515,34 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     totalLength = urlState.totalLength,
                     contentLength = remaining
                 )
-                streamParallelChunks(
-                    socket = socket,
-                    output = output,
-                    entry = entry,
-                    startPos = reqStart,
-                    endInclusive = endInclusive,
-                    urlState = urlState,
-                    cancelled = cancelled
-                )
-                return
+                var wroteParallel = false
+                try {
+                    streamParallelChunks(
+                        socket = socket,
+                        output = output,
+                        entry = entry,
+                        startPos = reqStart,
+                        endInclusive = endInclusive,
+                        urlState = urlState,
+                        cancelled = cancelled,
+                        onBeforeFirstWrite = { wroteParallel = true }
+                    )
+                    return
+                } catch (t: Throwable) {
+                    if (cancelled.get() || socket.isClosed || wroteParallel) {
+                        if (!socket.isClosed && !cancelled.get()) {
+                            urlState.unsuitable = true
+                            urlState.parallel = false
+                        }
+                        if (t is IOException) throw t
+                        throw IOException("Parallel stream failed", t)
+                    }
+                    // First parallel chunk failed before any bytes were sent — fall back to single-socket Range.
+                    urlState.unsuitable = true
+                    urlState.parallel = false
+                    streamSingleRangeFallback(socket, output, entry, reqStart, endInclusive, cancelled)
+                    return
+                }
             }
             if (urlState.requiresBoundedRanges) {
                 writeResponseHeaders(
@@ -551,6 +569,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         // Initial request: ask for the requested range (or full stream from 0- if none)
         val effectiveRange = rawRangeHeader ?: if (method == "GET") "bytes=0-" else null
         var call: Call? = null
+        var headersSent = false
         try {
             val req = buildUpstreamRequest(entry.url, entry.headers, method, effectiveRange)
             call = httpClient.newCall(req)
@@ -692,6 +711,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     acceptRanges = acceptRanges,
                     rawContentRange = if (outStatus == 206) crHeader else null
                 )
+                headersSent = true
 
                 if (method == "HEAD" || body == null || status >= 400) {
                     return
@@ -702,14 +722,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                 var currentPos = reqStart
                 var measuredBytes = 0L
                 var windowStartNs = System.nanoTime()
-                val canUpgradeToParallel =
-                    !urlState.unsuitable &&
-                        !urlState.requiresBoundedRanges &&
-                        acceptRanges &&
-                        totalLength > 0 &&
-                        isMediaStreamSuitableForParallel(ct, totalLength) &&
-                        (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES &&
-                        hostLimitFor(entry.url).get() > 1
+                var parallelProbeFailed = false
 
                 while (!cancelled.get() && !socket.isClosed) {
                     val read = stream.read(buffer)
@@ -719,26 +732,56 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     currentPos += read
                     measuredBytes += read
 
-                    if (canUpgradeToParallel && measuredBytes >= MEASURE_MIN_BYTES) {
+                    val canUpgradeNow =
+                        !parallelProbeFailed &&
+                            !urlState.unsuitable &&
+                            !urlState.requiresBoundedRanges &&
+                            acceptRanges &&
+                            totalLength > 0 &&
+                            isMediaStreamSuitableForParallel(ct, totalLength) &&
+                            (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES &&
+                            hostLimitFor(entry.url).get() > 1
+
+                    if (canUpgradeNow && measuredBytes >= MEASURE_MIN_BYTES) {
                         val elapsedNs = System.nanoTime() - windowStartNs
                         if (elapsedNs >= MEASURE_MIN_NANOS) {
                             val bytesPerSec = (measuredBytes * 1_000_000_000L) / maxOf(1L, elapsedNs)
                             if (bytesPerSec < SLOW_BYTES_PER_SECOND && (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES) {
-                                urlState.parallel = true
-                                output.flush()
-                                // Close slow single-socket upstream call cleanly and continue the exact
-                                // same response socket via multi-connection HTTP/1.1 parallel Range workers.
-                                try { call?.cancel() } catch (_: Throwable) {}
-                                streamParallelChunks(
-                                    socket = socket,
-                                    output = output,
-                                    entry = entry,
-                                    startPos = currentPos,
-                                    endInclusive = computedEnd,
-                                    urlState = urlState,
-                                    cancelled = cancelled
-                                )
-                                return
+                                var wroteParallel = false
+                                val parallelCancel = AtomicBoolean(false)
+                                try {
+                                    streamParallelChunks(
+                                        socket = socket,
+                                        output = output,
+                                        entry = entry,
+                                        startPos = currentPos,
+                                        endInclusive = computedEnd,
+                                        urlState = urlState,
+                                        cancelled = parallelCancel,
+                                        onBeforeFirstWrite = {
+                                            wroteParallel = true
+                                            urlState.parallel = true
+                                            output.flush()
+                                            try { call?.cancel() } catch (_: Throwable) {}
+                                        }
+                                    )
+                                    return
+                                } catch (t: Throwable) {
+                                    if (wroteParallel) {
+                                        if (!socket.isClosed && !cancelled.get()) {
+                                            urlState.unsuitable = true
+                                            urlState.parallel = false
+                                        }
+                                        if (t is IOException) throw t
+                                        throw IOException("Parallel upgrade stream failed", t)
+                                    }
+                                    // Parallel upgrade failed before writing any bytes: keep the working
+                                    // single-socket upstream call alive and continue seamlessly without
+                                    // dropping VLC's socket at ~2s.
+                                    parallelProbeFailed = true
+                                    urlState.unsuitable = true
+                                    urlState.parallel = false
+                                }
                             }
                             // Rolling window: keep measuring so a CDN that bursts at start and
                             // throttles later still upgrades cleanly to parallel sockets.
@@ -772,6 +815,9 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         } catch (ioe: IOException) {
             cancelled.set(true)
             try { call?.cancel() } catch (_: Throwable) {}
+            if (!headersSent && !socket.isClosed) {
+                try { writeSimpleError(output, 502, "Bad Gateway") } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -900,6 +946,39 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun streamSingleRangeFallback(
+        socket: Socket,
+        output: OutputStream,
+        entry: StreamEntry,
+        startPos: Long,
+        endInclusive: Long,
+        cancelled: AtomicBoolean
+    ) {
+        val rangeSpec = if (endInclusive >= startPos) "bytes=$startPos-$endInclusive" else "bytes=$startPos-"
+        val req = buildUpstreamRequest(entry.url, entry.headers, "GET", rangeSpec)
+        val call = httpClient.newCall(req)
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        try {
+            call.execute().use { res ->
+                if (res.code != 206 && !(startPos == 0L && res.code == 200)) {
+                    throw IOException("Fallback range failed with status ${res.code}")
+                }
+                val stream = res.body?.byteStream() ?: throw IOException("Empty fallback body")
+                while (!cancelled.get() && !socket.isClosed) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                }
+                output.flush()
+            }
+        } catch (e: IOException) {
+            cancelled.set(true)
+            try { call.cancel() } catch (_: Throwable) {}
+            throw e
+        }
+    }
+
     private fun streamParallelChunks(
         socket: Socket,
         output: OutputStream,
@@ -907,7 +986,8 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         startPos: Long,
         endInclusive: Long,
         urlState: UrlProbeState,
-        cancelled: AtomicBoolean
+        cancelled: AtomicBoolean,
+        onBeforeFirstWrite: (() -> Unit)? = null
     ) {
         if (startPos > endInclusive) return
         val inFlightCalls = ConcurrentHashMap.newKeySet<Call>()
@@ -929,14 +1009,21 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         }
 
         try {
-            val initialConcurrency = maxOf(1, minOf(MAX_CONNECTIONS, hostLimitFor(entry.url).get()))
+            // Start conservatively (up to 2 workers) so rapid seeks never flood upstream CDNs
+            // with 6x concurrent Range bursts before the first chunk succeeds.
+            val initialConcurrency = maxOf(1, minOf(2, hostLimitFor(entry.url).get()))
             for (i in 0 until initialConcurrency) {
                 submitNextChunk()
             }
+            var firstWriteDone = false
             while (futures.isNotEmpty() && !cancelled.get() && !socket.isClosed) {
                 val fut = futures.removeFirst()
                 val bytes = fut.get()
                 if (cancelled.get() || socket.isClosed) break
+                if (!firstWriteDone) {
+                    firstWriteDone = true
+                    onBeforeFirstWrite?.invoke()
+                }
                 output.write(bytes)
                 // Keep sliding window topped up only while host hasn't been throttled to 1
                 val limit = maxOf(1, hostLimitFor(entry.url).get())

@@ -7,6 +7,7 @@ const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: '#000000' },
     controlsOverlay: { zIndex: 10, elevation: 10 },
     videoWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000000' },
+    videoWrapFull: { width: '100%', height: '100%', overflow: 'hidden' },
     videoWrapCinema: { width: '100%', maxWidth: '100%', maxHeight: '100%', aspectRatio: 2.35, overflow: 'hidden', alignSelf: 'center' },
     video: { width: '100%', height: '100%' },
     lockOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 48 },

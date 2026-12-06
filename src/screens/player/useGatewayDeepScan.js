@@ -54,7 +54,7 @@ export const useGatewayDeepScan = (safeUrl) => {
                 }
                 const data = await res.json();
                 if (!active) return;
-                if (data && data.status === 'ok' && Array.isArray(data.files) && data.files.length > 0) {
+                if (data && (data.ok === true || data.status === 'ok') && Array.isArray(data.files) && data.files.length > 0) {
                     setTorrentFiles(data.files);
                     if (data.ready) {
                         return;

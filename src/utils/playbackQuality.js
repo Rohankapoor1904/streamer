@@ -287,22 +287,26 @@ const streamMatchesProvider = (stream, preference) => {
     );
 };
 
+export const isDeadTorrentStream = (stream) =>
+    Boolean(stream && stream.isTorrent && typeof stream.seeders === 'number' && stream.seeders <= 0);
+
 /**
  * Picks the stream that best matches the user's remembered choice:
  * same server/provider (+quality) first, then same quality from any server,
- * then the first stream. Used for next-episode, auto-refresh and resume so
- * playback continues on the provider + resolution the user picked.
+ * then the first stream. Filters out 0-seeder torrents when viable sources exist.
  */
 export const pickPreferredStream = (streams, preference) => {
     if (!Array.isArray(streams) || streams.length === 0) return undefined;
-    if (!preference) return streams[0];
-    const sameServer = findSameServer(streams, preference);
+    const viable = streams.filter((st) => st && !isDeadTorrentStream(st));
+    const pool = viable.length > 0 ? viable : streams;
+    if (!preference) return pool[0];
+    const sameServer = findSameServer(pool, preference);
     const wantedBucket = qualityBucket(preference.quality);
     if (sameServer && (!wantedBucket || qualityBucket(sameServer.quality || sameServer.title || sameServer.name) === wantedBucket)) {
         return sameServer;
     }
     if (wantedBucket) {
-        const sameProviderExactQuality = streams.find(
+        const sameProviderExactQuality = pool.find(
             (st) => st && streamMatchesProvider(st, preference) && qualityBucket(st.quality || st.title || st.name) === wantedBucket
         );
         if (sameProviderExactQuality) return sameProviderExactQuality;
@@ -311,10 +315,10 @@ export const pickPreferredStream = (streams, preference) => {
         return sameServer;
     }
     if (wantedBucket) {
-        const sameQuality = streams.find((st) => st && qualityBucket(st.quality || st.title || st.name) === wantedBucket);
+        const sameQuality = pool.find((st) => st && qualityBucket(st.quality || st.title || st.name) === wantedBucket);
         if (sameQuality) return sameQuality;
     }
-    return streams[0];
+    return pool[0];
 };
 
 /**
@@ -322,10 +326,13 @@ export const pickPreferredStream = (streams, preference) => {
  * 1) Same provider/addon + matching quality (matching server first)
  * 2) Same provider/addon + closest available quality
  * 3) Fallback streams matching quality, then closest available quality
+ * Filters out dead/0-seeder torrents when viable sources exist.
  */
 export const rankEpisodeCandidates = (streams, preference, topStream = null) => {
     const valid = (Array.isArray(streams) ? streams : []).filter(Boolean);
-    if (valid.length <= 1) return valid;
+    const viable = valid.filter((st) => !isDeadTorrentStream(st));
+    const pool = viable.length > 0 ? viable : valid;
+    if (pool.length <= 1) return pool;
 
     const wantedBucket = qualityBucket(preference?.quality);
     const wantedHeight = BUCKET_HEIGHTS[wantedBucket] || 0;
@@ -350,10 +357,18 @@ export const rankEpisodeCandidates = (streams, preference, topStream = null) => 
         } else if (sHeight > 0) {
             tierScore += Math.round(sHeight / 10);
         }
+
+        if (stream.isTorrent && typeof stream.seeders === 'number') {
+            if (stream.seeders > 0) {
+                tierScore += Math.min(150, Math.round(Math.log10(stream.seeders + 1) * 40));
+            } else {
+                tierScore -= 5000;
+            }
+        }
         return tierScore;
     };
 
-    return valid
+    return pool
         .map((stream, index) => ({ stream, index, score: scoreCandidate(stream) }))
         .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
         .map((item) => item.stream);

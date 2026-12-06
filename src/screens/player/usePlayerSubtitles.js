@@ -5,10 +5,32 @@ import {
     searchOnlineSubtitles as fetchOnlineSubtitles,
     downloadSubtitleToCache,
 } from '../../utils/subtitleSearch';
+import { extractLangCode } from './playerHelpers';
+
+/**
+ * Pure helper: resolves the active embedded text track ID for a new stream's
+ * subtitle track list while strictly honoring `"none"` (off) mode.
+ */
+export const resolvePreferredTextTrack = (tracks, preferredLang = 'none') => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return -1;
+    if (!preferredLang || preferredLang === 'none' || preferredLang === 'external') {
+        return -1;
+    }
+    const target = String(preferredLang).toLowerCase();
+    const matched = tracks.find((t) => {
+        if (!t || t.id === undefined || t.id === -1) return false;
+        const name = String(t.name || '').toLowerCase();
+        const code = extractLangCode(name);
+        if (code && code === target) return true;
+        return name.includes(target);
+    });
+    return matched && typeof matched.id === 'number' ? matched.id : -1;
+};
 
 /**
  * Manages embedded VLC subtitle track selection, local SRT/VTT file picking,
- * and online OpenSubtitles search & download-to-cache for PlayerScreen.
+ * strict "None" enforcement, and online OpenSubtitles search & download-to-cache
+ * for PlayerScreen.
  */
 export const usePlayerSubtitles = ({
     imdbId = '',
@@ -35,6 +57,8 @@ export const usePlayerSubtitles = ({
     const isMountedRef = useRef(true);
     const searchRequestIdRef = useRef(0);
     const downloadRequestIdRef = useRef(0);
+    // Strict default: subtitles stay disabled ('none') until explicitly chosen by the user.
+    const preferredSubtitleLangRef = useRef('none');
     const prevMediaKeyRef = useRef(`${imdbId}|${isSeries ? 1 : 0}|${season ?? ''}|${episode ?? ''}`);
 
     useEffect(() => () => {
@@ -79,6 +103,8 @@ export const usePlayerSubtitles = ({
                 Alert.alert('Unsupported file', 'Please pick a .srt, .vtt, .ass, .ssa, .sub or .ttml subtitle file.');
                 return;
             }
+            preferredSubtitleLangRef.current = 'external';
+            setSelectedTextTrack(-1);
             setExternalSubtitleUri(asset.uri);
             setExternalSubtitleName(name);
             Alert.alert('Subtitle added', name);
@@ -89,13 +115,61 @@ export const usePlayerSubtitles = ({
 
     const clearExternalSubtitle = useCallback(() => {
         downloadRequestIdRef.current += 1;
+        if (preferredSubtitleLangRef.current === 'external') {
+            preferredSubtitleLangRef.current = 'none';
+        }
         setExternalSubtitleUri(null);
         setExternalSubtitleName('');
+    }, []);
+
+    const disableSubtitles = useCallback(() => {
+        downloadRequestIdRef.current += 1;
+        preferredSubtitleLangRef.current = 'none';
+        setSelectedTextTrack(-1);
+        setExternalSubtitleUri(null);
+        setExternalSubtitleName('');
+    }, []);
+
+    const selectEmbeddedSubtitleTrack = useCallback((trackId, trackName = '') => {
+        const numericId = typeof trackId === 'number' ? trackId : Number(trackId);
+        if (!Number.isFinite(numericId) || numericId === -1) {
+            disableSubtitles();
+            return;
+        }
+        const lang = extractLangCode(trackName) || String(trackName || '').trim().toLowerCase() || 'custom';
+        preferredSubtitleLangRef.current = lang;
+        setExternalSubtitleUri(null);
+        setExternalSubtitleName('');
+        setSelectedTextTrack(numericId);
+    }, [disableSubtitles]);
+
+    const syncLoadedTextTracks = useCallback((rawTracks) => {
+        if (!Array.isArray(rawTracks)) return;
+        const realTracks = rawTracks.filter(t => t && t.id !== -1 && t.id !== undefined);
+        setAvailableTextTracks(realTracks);
+        if (preferredSubtitleLangRef.current === 'none') {
+            setSelectedTextTrack(-1);
+            return;
+        }
+        if (preferredSubtitleLangRef.current === 'external') {
+            setSelectedTextTrack(-1);
+            return;
+        }
+        const matchedId = resolvePreferredTextTrack(realTracks, preferredSubtitleLangRef.current);
+        setSelectedTextTrack(matchedId);
+    }, []);
+
+    const resetSubtitlesForStreamSwitch = useCallback(() => {
+        setSelectedTextTrack(-1);
+        setAvailableTextTracks([]);
     }, []);
 
     const resetSubtitles = useCallback(() => {
         searchRequestIdRef.current += 1;
         downloadRequestIdRef.current += 1;
+        if (preferredSubtitleLangRef.current === 'external') {
+            preferredSubtitleLangRef.current = 'none';
+        }
         setExternalSubtitleUri(null);
         setExternalSubtitleName('');
         setSelectedTextTrack(-1);
@@ -144,6 +218,8 @@ export const usePlayerSubtitles = ({
         try {
             const downloaded = await downloadSubtitleToCache(item);
             if (!isMountedRef.current || downloadRequestIdRef.current !== reqId) return;
+            preferredSubtitleLangRef.current = 'external';
+            setSelectedTextTrack(-1);
             setExternalSubtitleUri(downloaded.uri);
             setExternalSubtitleName(downloaded.name);
             setOnlineSubOpen(false);
@@ -178,7 +254,12 @@ export const usePlayerSubtitles = ({
         setAvailableTextTracks,
         pickExternalSubtitle,
         clearExternalSubtitle,
+        disableSubtitles,
+        selectEmbeddedSubtitleTrack,
+        syncLoadedTextTracks,
+        resetSubtitlesForStreamSwitch,
         resetSubtitles,
+        preferredSubtitleLangRef,
         onlineSubOpen,
         setOnlineSubOpen,
         onlineSubQuery,

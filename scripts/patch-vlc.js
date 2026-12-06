@@ -37,8 +37,62 @@ if (fs.existsSync(managerPath)) {
         videoView.setSrc(src);
     }`;
 
+    let managerUpdated = false;
     if (content.includes(target)) {
         content = content.replace(target, replacement);
+        managerUpdated = true;
+    }
+
+    const targetPropConst = `    private static final String PROP_VIDEO_ASPECT_RATIO = "videoAspectRatio";`;
+    const replacementPropConst = `    private static final String PROP_VIDEO_ASPECT_RATIO = "videoAspectRatio";
+    private static final String PROP_RESIZE_MODE = "resizeMode";`;
+    if (content.includes(targetPropConst) && !content.includes('PROP_RESIZE_MODE')) {
+        content = content.replace(targetPropConst, replacementPropConst);
+        managerUpdated = true;
+    }
+
+    const targetAspectProp = `    @ReactProp(name = PROP_VIDEO_ASPECT_RATIO)
+    public void setVideoAspectRatio(final ReactVlcPlayerView videoView, final String aspectRatio) {
+        videoView.setAspectRatio(aspectRatio);
+    }`;
+    const replacementAspectProp = `    @ReactProp(name = PROP_VIDEO_ASPECT_RATIO)
+    public void setVideoAspectRatio(final ReactVlcPlayerView videoView, final String aspectRatio) {
+        videoView.setAspectRatio(aspectRatio);
+    }
+
+    @ReactProp(name = PROP_RESIZE_MODE)
+    public void setResizeMode(final ReactVlcPlayerView videoView, final String resizeMode) {
+        videoView.setResizeMode(resizeMode);
+    }`;
+    if (content.includes(targetAspectProp) && !content.includes('public void setResizeMode')) {
+        content = content.replace(targetAspectProp, replacementAspectProp);
+        managerUpdated = true;
+    }
+
+    const targetTrackProps = `    @ReactProp(name = PROP_AUDIO_TRACK)
+    public void setAudioTrack(final ReactVlcPlayerView videoView, final int audioTrack) {
+        videoView.setAudioTrack(audioTrack);
+    }
+
+    @ReactProp(name = PROP_TEXT_TRACK)
+    public void setTextTrack(final ReactVlcPlayerView videoView, final int textTrack) {
+        videoView.setTextTrack(textTrack);
+    }`;
+    const replacementTrackProps = `    @ReactProp(name = PROP_AUDIO_TRACK, defaultInt = -1)
+    public void setAudioTrack(final ReactVlcPlayerView videoView, final int audioTrack) {
+        videoView.setAudioTrack(audioTrack);
+    }
+
+    @ReactProp(name = PROP_TEXT_TRACK, defaultInt = -1)
+    public void setTextTrack(final ReactVlcPlayerView videoView, final int textTrack) {
+        videoView.setTextTrack(textTrack);
+    }`;
+    if (content.includes(targetTrackProps) && !content.includes('PROP_AUDIO_TRACK, defaultInt = -1')) {
+        content = content.replace(targetTrackProps, replacementTrackProps);
+        managerUpdated = true;
+    }
+
+    if (managerUpdated) {
         fs.writeFileSync(managerPath, content, 'utf8');
         console.log('Successfully patched ReactVlcPlayerViewManager.java');
     } else {
@@ -249,6 +303,9 @@ if (fs.existsSync(viewPath)) {
         if (mMediaPlayer != null) {
             if (position >= 0 && position <= 1) {
                 try {
+                    if (mMediaPlayer.isReleased()) {
+                        return;
+                    }
                     long len = mMediaPlayer.getLength();
                     boolean seekable = mMediaPlayer.isSeekable();
                     if (len <= 0 || !seekable) {
@@ -270,6 +327,14 @@ if (fs.existsSync(viewPath)) {
             }
         }
     }`;
+
+    const targetFastSeekPatchedPrev = `                    long len = mMediaPlayer.getLength();
+                    boolean seekable = mMediaPlayer.isSeekable();`;
+    const replacementFastSeekGuard = `                    if (mMediaPlayer.isReleased()) {
+                        return;
+                    }
+                    long len = mMediaPlayer.getLength();
+                    boolean seekable = mMediaPlayer.isSeekable();`;
 
     const targetProgressInterval = `    public void setmProgressUpdateInterval(float interval) {
         mProgressUpdateInterval = interval;
@@ -330,22 +395,26 @@ if (fs.existsSync(viewPath)) {
                 @Override
                 public void run() {
                     if (mMediaPlayer != null && !isPaused) {
-                        boolean isPlaying = mMediaPlayer.isPlaying();
-                        long currentTime = mMediaPlayer.getTime();
-                        float position = mMediaPlayer.getPosition();
-                        long totalLength = mMediaPlayer.getLength();
-                        boolean seekable = true;
                         try {
-                            seekable = mMediaPlayer.isSeekable();
+                            if (!mMediaPlayer.isReleased()) {
+                                boolean isPlaying = mMediaPlayer.isPlaying();
+                                long currentTime = mMediaPlayer.getTime();
+                                float position = mMediaPlayer.getPosition();
+                                long totalLength = mMediaPlayer.getLength();
+                                boolean seekable = true;
+                                try {
+                                    seekable = mMediaPlayer.isSeekable();
+                                } catch (Throwable ignored) {}
+                                WritableMap map = Arguments.createMap();
+                                map.putBoolean("isPlaying", isPlaying);
+                                map.putBoolean("isSeekable", seekable);
+                                map.putDouble("position", position);
+                                map.putDouble("currentTime", currentTime);
+                                map.putDouble("duration", totalLength);
+                                updateVideoInfo();
+                                eventEmitter.sendEvent(map, VideoEventEmitter.EVENT_PROGRESS);
+                            }
                         } catch (Throwable ignored) {}
-                        WritableMap map = Arguments.createMap();
-                        map.putBoolean("isPlaying", isPlaying);
-                        map.putBoolean("isSeekable", seekable);
-                        map.putDouble("position", position);
-                        map.putDouble("currentTime", currentTime);
-                        map.putDouble("duration", totalLength);
-                        updateVideoInfo();
-                        eventEmitter.sendEvent(map, VideoEventEmitter.EVENT_PROGRESS);
                     }
                     if (mProgressUpdateRunnable == this) {
                         mProgressUpdateHandler.postDelayed(this, Math.round(mProgressUpdateInterval));
@@ -388,23 +457,67 @@ if (fs.existsSync(viewPath)) {
         }
     }`;
 
-    const replacementSubNull = `    public void setSubtitleUri(String subtitleUri) {
+    const targetSubPrevPatched = `    public void setSubtitleUri(String subtitleUri) {
         _subtitleUri = subtitleUri;
         if (mMediaPlayer != null && _subtitleUri != null && !_subtitleUri.isEmpty()) {
             mMediaPlayer.addSlave(Media.Slave.Type.Subtitle,  _subtitleUri, true);
         }
     }`;
 
+    const replacementSubNull = `    public void setSubtitleUri(String subtitleUri) {
+        _subtitleUri = (subtitleUri != null && !subtitleUri.isEmpty()) ? subtitleUri : null;
+        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    if (_subtitleUri != null) {
+                        mMediaPlayer.addSlave(Media.Slave.Type.Subtitle, _subtitleUri, true);
+                    } else if (mTextTrack == -1) {
+                        mMediaPlayer.setSpuTrack(-1);
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error updating subtitleUri", t);
+            }
+        }
+    }`;
+
     const targetSrcField = `    private ReadableMap srcMap;`;
     const replacementSrcField = `    private ReadableMap srcMap;
+    private String mActiveSourceKey = null;
+    private String mResizeMode = "contain";
+    private int mViewWidth = 0;
+    private int mViewHeight = 0;
+    private int mTextTrack = -1;
+    private int mAudioTrack = -1;
+    private boolean mInitialSpuSynced = false;`;
+
+    const targetSrcFieldPrevPatched = `    private ReadableMap srcMap;
     private String mActiveSourceKey = null;`;
+    const replacementSrcFieldAddResize = `    private ReadableMap srcMap;
+    private String mActiveSourceKey = null;
+    private String mResizeMode = "contain";
+    private int mViewWidth = 0;
+    private int mViewHeight = 0;
+    private int mTextTrack = -1;
+    private int mAudioTrack = -1;
+    private boolean mInitialSpuSynced = false;`;
+
+    const targetSrcFieldAddTracks = `    private String mResizeMode = "contain";
+    private int mViewWidth = 0;
+    private int mViewHeight = 0;`;
+    const replacementSrcFieldAddTracks = `    private String mResizeMode = "contain";
+    private int mViewWidth = 0;
+    private int mViewHeight = 0;
+    private int mTextTrack = -1;
+    private int mAudioTrack = -1;
+    private boolean mInitialSpuSynced = false;`;
 
     const targetSetSrcMap = `    public void setSrc(ReadableMap src) {
         this.srcMap = src;
         createPlayer(true, false);
     }`;
 
-    const replacementSetSrcMap = `    private String buildSourceKey(ReadableMap map) {
+    const targetSetSrcMapPrevPatched = `    private String buildSourceKey(ReadableMap map) {
         if (map == null) return "";
         String uri = map.hasKey("uri") ? map.getString("uri") : "";
         boolean isNet = map.hasKey("isNetwork") && map.getBoolean("isNetwork");
@@ -426,6 +539,286 @@ if (fs.existsSync(viewPath)) {
         }
     }`;
 
+    const replacementSetSrcMap = `    private String buildSourceKey(ReadableMap map) {
+        if (map == null) return "";
+        String uri = map.hasKey("uri") ? map.getString("uri") : "";
+        boolean isNet = map.hasKey("isNetwork") && map.getBoolean("isNetwork");
+        boolean autoplay = !map.hasKey("autoplay") || map.getBoolean("autoplay");
+        int initType = map.hasKey("initType") ? map.getInt("initType") : 1;
+        ReadableArray initOpts = map.hasKey("initOptions") ? map.getArray("initOptions") : null;
+        return (uri != null ? uri : "") + "|" + isNet + "|" + autoplay + "|" + initType + "|" + (initOpts != null ? initOpts.toString() : "");
+    }
+
+    public void setSrc(ReadableMap src) {
+        String nextKey = buildSourceKey(src);
+        try {
+            if (nextKey.equals(mActiveSourceKey) && libvlc != null && mMediaPlayer != null && !mMediaPlayer.isReleased()) {
+                return;
+            }
+        } catch (Throwable ignored) {}
+        this.srcMap = src;
+        createPlayer(true, false);
+        if (libvlc != null && mMediaPlayer != null) {
+            mActiveSourceKey = nextKey;
+        }
+    }`;
+
+    const targetCreatePlayerScale = `            mMediaPlayer.setScale(0);`;
+    const replacementCreatePlayerScale = `            mMediaPlayer.setScale(0);
+            mInitialSpuSynced = false;
+            mActiveSourceKey = buildSourceKey(srcMap);
+            applyResizeMode();
+            if (mAudioTrack >= 0) {
+                mMediaPlayer.setAudioTrack(mAudioTrack);
+            }
+            if ((_subtitleUri == null || _subtitleUri.isEmpty()) && mTextTrack == -1) {
+                mMediaPlayer.setSpuTrack(-1);
+            }`;
+
+    const targetCreatePlayerTracksPrev = `            mMediaPlayer.setScale(0);
+            mActiveSourceKey = buildSourceKey(srcMap);
+            applyResizeMode();`;
+    const replacementCreatePlayerTracksPrev = `            mMediaPlayer.setScale(0);
+            mInitialSpuSynced = false;
+            mActiveSourceKey = buildSourceKey(srcMap);
+            applyResizeMode();
+            if (mAudioTrack >= 0) {
+                mMediaPlayer.setAudioTrack(mAudioTrack);
+            }
+            if ((_subtitleUri == null || _subtitleUri.isEmpty()) && mTextTrack == -1) {
+                mMediaPlayer.setSpuTrack(-1);
+            }`;
+
+    const targetTrackSetters = `    public void setAudioTrack(int track) {
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setAudioTrack(track);
+        }
+    }
+
+    public void setTextTrack(int track) {
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setSpuTrack(track);
+        }
+    }`;
+    const replacementTrackSetters = `    public void setAudioTrack(int track) {
+        mAudioTrack = track;
+        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased() && track >= 0) {
+                    mMediaPlayer.setAudioTrack(track);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void setTextTrack(int track) {
+        mTextTrack = track;
+        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    mMediaPlayer.setSpuTrack(track);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }`;
+
+    const targetSpuSync = `        if(mMediaPlayer.getSpuTracksCount() > 0) {
+            MediaPlayer.TrackDescription[] spuTracks = mMediaPlayer.getSpuTracks();`;
+    const replacementSpuSync = `        if(mMediaPlayer.getSpuTracksCount() > 0) {
+            if (!mInitialSpuSynced) {
+                mInitialSpuSynced = true;
+                if (mTextTrack == -1 && (_subtitleUri == null || _subtitleUri.isEmpty())) {
+                    try { mMediaPlayer.setSpuTrack(-1); } catch (Throwable ignored) {}
+                } else if (mTextTrack >= 0) {
+                    try { mMediaPlayer.setSpuTrack(mTextTrack); } catch (Throwable ignored) {}
+                }
+            }
+            MediaPlayer.TrackDescription[] spuTracks = mMediaPlayer.getSpuTracks();`;
+
+    const targetLayoutChange = `        @Override
+        public void onLayoutChange(View view, int i, int i1, int i2, int i3, int i4, int i5, int i6, int i7) {
+            if (view.getWidth() > 0 && view.getHeight() > 0) {
+                mVideoWidth = view.getWidth(); // 获取宽度
+                mVideoHeight = view.getHeight(); // 获取高度
+                if (mMediaPlayer != null) {
+                    IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+                    vlcOut.setWindowSize(mVideoWidth, mVideoHeight);
+                    if (autoAspectRatio) {
+                        mMediaPlayer.setAspectRatio(mVideoWidth + ":" + mVideoHeight);
+                    }
+                }
+            }
+        }`;
+    const replacementLayoutChange = `        @Override
+        public void onLayoutChange(View view, int i, int i1, int i2, int i3, int i4, int i5, int i6, int i7) {
+            if (view.getWidth() > 0 && view.getHeight() > 0) {
+                mViewWidth = view.getWidth();
+                mViewHeight = view.getHeight();
+                if (mVideoWidth <= 0) mVideoWidth = mViewWidth;
+                if (mVideoHeight <= 0) mVideoHeight = mViewHeight;
+                if (mMediaPlayer != null) {
+                    IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+                    vlcOut.setWindowSize(mViewWidth, mViewHeight);
+                    if (autoAspectRatio) {
+                        mMediaPlayer.setAspectRatio(mViewWidth + ":" + mViewHeight);
+                    } else {
+                        applyResizeMode();
+                    }
+                }
+            }
+        }`;
+
+    const targetNewVideoLayout = `            WritableMap map = Arguments.createMap();
+            map.putInt("mVideoWidth", mVideoWidth);`;
+    const replacementNewVideoLayout = `            post(new Runnable() {
+                @Override
+                public void run() {
+                    applyResizeMode();
+                }
+            });
+            WritableMap map = Arguments.createMap();
+            map.putInt("mVideoWidth", mVideoWidth);`;
+
+    const targetAspectMethod = `    public void setAutoAspectRatio(boolean auto) {
+        autoAspectRatio = auto;
+    }`;
+    const replacementAspectMethod = `    public void setAutoAspectRatio(boolean auto) {
+        autoAspectRatio = auto;
+    }
+
+    public void setResizeMode(String resizeMode) {
+        String next = (resizeMode != null && !resizeMode.isEmpty()) ? resizeMode : "contain";
+        if (next.equals(this.mResizeMode)) {
+            return;
+        }
+        this.mResizeMode = next;
+        applyResizeMode();
+    }
+
+    private void applyResizeMode() {
+        if (mMediaPlayer == null) return;
+        try {
+            if (mMediaPlayer.isReleased()) return;
+            int viewW = mViewWidth > 0 ? mViewWidth : getWidth();
+            int viewH = mViewHeight > 0 ? mViewHeight : getHeight();
+            if ("fill".equals(mResizeMode)) {
+                setTransform(new android.graphics.Matrix());
+                mMediaPlayer.setScale(0);
+                if (viewW > 0 && viewH > 0) {
+                    mMediaPlayer.setAspectRatio(viewW + ":" + viewH);
+                }
+            } else if ("cover".equals(mResizeMode)) {
+                mMediaPlayer.setAspectRatio(null);
+                mMediaPlayer.setScale(0);
+                android.graphics.Matrix matrix = new android.graphics.Matrix();
+                if (viewW > 0 && viewH > 0 && mVideoWidth > 0 && mVideoHeight > 0) {
+                    float effW = (mVideoVisibleWidth > 0) ? mVideoVisibleWidth : mVideoWidth;
+                    float effH = (mVideoVisibleHeight > 0) ? mVideoVisibleHeight : mVideoHeight;
+                    if (mSarNum > 0 && mSarDen > 0 && mSarNum != mSarDen) {
+                        effW = effW * ((float) mSarNum / (float) mSarDen);
+                    }
+                    float videoRatio = effW / Math.max(1f, effH);
+                    float viewRatio = (float) viewW / Math.max(1f, (float) viewH);
+                    if (videoRatio > 0f && viewRatio > 0f) {
+                        float scale = Math.max(viewRatio / videoRatio, videoRatio / viewRatio);
+                        if (scale > 1.005f) {
+                            matrix.setScale(scale, scale, viewW / 2f, viewH / 2f);
+                        }
+                    }
+                }
+                setTransform(matrix);
+            } else {
+                setTransform(new android.graphics.Matrix());
+                mMediaPlayer.setScale(0);
+                if (!autoAspectRatio) {
+                    mMediaPlayer.setAspectRatio(null);
+                }
+            }
+            invalidate();
+        } catch (Throwable t) {
+            Log.w("ReactVlcPlayerView", "Error applying resizeMode", t);
+        }
+    }`;
+
+    const targetSurfaceCallbacks = `    @Override
+    public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+        mVideoWidth = width;
+        mVideoHeight = height;
+        surfaceVideo = new Surface(surface);
+        createPlayer(true, false);
+    }
+
+    @Override
+    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+
+    }
+
+    @Override
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        return true;
+    }`;
+    const replacementSurfaceCallbacks = `    @Override
+    public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+        mViewWidth = width;
+        mViewHeight = height;
+        if (mVideoWidth <= 0) mVideoWidth = width;
+        if (mVideoHeight <= 0) mVideoHeight = height;
+        surfaceVideo = new Surface(surface);
+        if (mMediaPlayer != null && libvlc != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+                    if (!vlcOut.areViewsAttached()) {
+                        vlcOut.addCallback(callback);
+                        vlcOut.setVideoSurface(surface);
+                        vlcOut.attachViews(onNewVideoLayoutListener);
+                    }
+                    vlcOut.setWindowSize(width, height);
+                    isSurfaceViewDestory = false;
+                    applyResizeMode();
+                    if (!isPaused) {
+                        mMediaPlayer.play();
+                    }
+                    return;
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error reattaching surface to existing player", t);
+            }
+        }
+        createPlayer(true, false);
+    }
+
+    @Override
+    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+        mViewWidth = width;
+        mViewHeight = height;
+        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    mMediaPlayer.getVLCVout().setWindowSize(width, height);
+                    applyResizeMode();
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+                    if (vlcOut.areViewsAttached()) {
+                        vlcOut.detachViews();
+                    }
+                    vlcOut.removeCallback(callback);
+                }
+            } catch (Throwable ignored) {}
+        }
+        isSurfaceViewDestory = true;
+        return true;
+    }`;
+
     if (content.includes(targetRelease) && !content.includes('mCurrentPfd.close()')) {
         content = content.replace(targetRelease, replacementRelease);
         updated = true;
@@ -444,6 +837,9 @@ if (fs.existsSync(viewPath)) {
     } else if (content.includes(targetFastSeekPrev)) {
         content = content.replace(targetFastSeekPrev, replacementFastSeek);
         updated = true;
+    } else if (content.includes(targetFastSeekPatchedPrev) && !content.includes('if (mMediaPlayer.isReleased()) {\n                        return;\n                    }\n                    long len = mMediaPlayer.getLength();')) {
+        content = content.replace(targetFastSeekPatchedPrev, replacementFastSeekGuard);
+        updated = true;
     }
     if (content.includes(targetVideoInfo) && !content.includes(';seekable:')) {
         content = content.replace(targetVideoInfo, replacementVideoInfo);
@@ -460,17 +856,67 @@ if (fs.existsSync(viewPath)) {
     if (content.includes(targetProgressRunnable)) {
         content = content.replace(targetProgressRunnable, replacementProgressRunnable);
         updated = true;
+    } else if (content.includes('boolean isPlaying = mMediaPlayer.isPlaying();\n                        long currentTime = mMediaPlayer.getTime();')) {
+        const prevRunIdx = content.indexOf('    private void setProgressUpdateRunnable() {');
+        const prevRunEnd = content.indexOf('    /*************\n     * Events  Listener', prevRunIdx);
+        if (prevRunIdx !== -1 && prevRunEnd !== -1) {
+            content = content.slice(0, prevRunIdx) + replacementProgressRunnable + '\n\n\n' + content.slice(prevRunEnd);
+            updated = true;
+        }
     }
     if (content.includes(targetSubNull)) {
         content = content.replace(targetSubNull, replacementSubNull);
         updated = true;
+    } else if (content.includes(targetSubPrevPatched)) {
+        content = content.replace(targetSubPrevPatched, replacementSubNull);
+        updated = true;
     }
-    if (content.includes(targetSrcField) && !content.includes('mActiveSourceKey')) {
+    if (content.includes(targetSrcFieldAddTracks) && !content.includes('mInitialSpuSynced')) {
+        content = content.replace(targetSrcFieldAddTracks, replacementSrcFieldAddTracks);
+        updated = true;
+    } else if (content.includes(targetSrcFieldPrevPatched) && !content.includes('mResizeMode')) {
+        content = content.replace(targetSrcFieldPrevPatched, replacementSrcFieldAddResize);
+        updated = true;
+    } else if (content.includes(targetSrcField) && !content.includes('mActiveSourceKey')) {
         content = content.replace(targetSrcField, replacementSrcField);
         updated = true;
     }
-    if (content.includes(targetSetSrcMap) && !content.includes('buildSourceKey')) {
+    if (content.includes(targetSetSrcMap)) {
         content = content.replace(targetSetSrcMap, replacementSetSrcMap);
+        updated = true;
+    } else if (content.includes(targetSetSrcMapPrevPatched)) {
+        content = content.replace(targetSetSrcMapPrevPatched, replacementSetSrcMap);
+        updated = true;
+    }
+    if (content.includes(targetCreatePlayerTracksPrev) && !content.includes('mInitialSpuSynced = false;')) {
+        content = content.replace(targetCreatePlayerTracksPrev, replacementCreatePlayerTracksPrev);
+        updated = true;
+    } else if (content.includes(targetCreatePlayerScale) && !content.includes('mActiveSourceKey = buildSourceKey(srcMap);')) {
+        content = content.replace(targetCreatePlayerScale, replacementCreatePlayerScale);
+        updated = true;
+    }
+    if (content.includes(targetTrackSetters)) {
+        content = content.replace(targetTrackSetters, replacementTrackSetters);
+        updated = true;
+    }
+    if (content.includes(targetSpuSync) && !content.includes('mInitialSpuSynced = true;')) {
+        content = content.replace(targetSpuSync, replacementSpuSync);
+        updated = true;
+    }
+    if (content.includes(targetLayoutChange)) {
+        content = content.replace(targetLayoutChange, replacementLayoutChange);
+        updated = true;
+    }
+    if (content.includes(targetNewVideoLayout) && !content.includes('applyResizeMode();')) {
+        content = content.replace(targetNewVideoLayout, replacementNewVideoLayout);
+        updated = true;
+    }
+    if (content.includes(targetAspectMethod) && !content.includes('public void setResizeMode')) {
+        content = content.replace(targetAspectMethod, replacementAspectMethod);
+        updated = true;
+    }
+    if (content.includes(targetSurfaceCallbacks)) {
+        content = content.replace(targetSurfaceCallbacks, replacementSurfaceCallbacks);
         updated = true;
     }
 

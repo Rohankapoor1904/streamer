@@ -380,12 +380,11 @@ function AppContent({ fontsReady = true }) {
     const appReady = !isSplashLoading;
     const isColdSplashRef = useRef(!_coldStartRevealDone);
     const [splashMounted, setSplashMounted] = useState(!_coldStartRevealDone);
-    const splashFade = useRef(new Animated.Value(_coldStartRevealDone ? 0 : 1)).current;
-    const splashScale = useRef(new Animated.Value(1)).current;
-    // Keep underlying content opaque behind BrandedSplash so crossfade never
-    // bleeds raw background color or shifts theme hue mid-transition.
-    const contentOpacity = useRef(new Animated.Value(1)).current;
-    const contentScale = useRef(new Animated.Value(_coldStartRevealDone ? 1 : 0.965)).current;
+    const [handoffReady, setHandoffReady] = useState(false);
+
+    const handleSplashExitComplete = useCallback(() => {
+        setSplashMounted(false);
+    }, []);
 
     useEffect(() => {
         checkOnboardingStatus();
@@ -395,89 +394,57 @@ function AppContent({ fontsReady = true }) {
         if (!appReady) return undefined;
         if (!isColdSplashRef.current) {
             _coldStartRevealDone = true;
-            contentScale.setValue(1);
             setSplashMounted(false);
             return undefined;
         }
         let cancelled = false;
-        let handoffStarted = false;
-        let anim = null;
-        let safetyTimer = null;
+        let handoffTriggered = false;
         let layoutFallbackTimer = null;
         let rafId = null;
 
-        const startHandoff = () => {
-            if (cancelled || handoffStarted) return;
-            handoffStarted = true;
+        const triggerHandoff = () => {
+            if (cancelled || handoffTriggered) return;
+            handoffTriggered = true;
             _coldStartRevealDone = true;
-            const revealCurve = Easing.out(Easing.cubic);
-            anim = Animated.parallel([
-                Animated.timing(splashFade, {
-                    toValue: 0,
-                    duration: 165,
-                    easing: revealCurve,
-                    useNativeDriver: true,
-                }),
-                Animated.timing(splashScale, {
-                    toValue: 1.14,
-                    duration: 165,
-                    easing: revealCurve,
-                    useNativeDriver: true,
-                }),
-                Animated.timing(contentScale, {
-                    toValue: 1,
-                    duration: 185,
-                    easing: revealCurve,
-                    useNativeDriver: true,
-                }),
-            ]);
-            anim.start(({ finished }) => {
-                if (!cancelled && finished) setSplashMounted(false);
-            });
-            safetyTimer = setTimeout(() => {
-                if (!cancelled) {
-                    splashFade.setValue(0);
-                    splashScale.setValue(1);
-                    contentOpacity.setValue(1);
-                    contentScale.setValue(1);
-                    setSplashMounted(false);
-                }
-            }, 450);
+            setHandoffReady(true);
         };
 
         if (showOnboarding) {
-            rafId = requestAnimationFrame(startHandoff);
+            rafId = requestAnimationFrame(triggerHandoff);
             return () => {
                 cancelled = true;
                 if (rafId !== null) cancelAnimationFrame(rafId);
-                if (anim) anim.stop();
-                if (safetyTimer) clearTimeout(safetyTimer);
             };
         }
 
-        // Dismiss with Hero Zoom Reveal the instant Discover commits & lays out its Hero frame
-        // (zero fixed min-hold delay; 240ms safety guard only if Hero isn't rendered).
+        // Coordinate exit the instant Discover commits its Hero frame (350ms fallback guard).
         const readySub = DeviceEventEmitter.addListener('DiscoverContentReady', () => {
-            if (!cancelled && !handoffStarted) {
+            if (!cancelled && !handoffTriggered) {
                 clearTimeout(layoutFallbackTimer);
-                rafId = requestAnimationFrame(startHandoff);
+                rafId = requestAnimationFrame(triggerHandoff);
             }
         });
         layoutFallbackTimer = setTimeout(() => {
-            if (!cancelled && !handoffStarted) {
-                rafId = requestAnimationFrame(startHandoff);
+            if (!cancelled && !handoffTriggered) {
+                rafId = requestAnimationFrame(triggerHandoff);
             }
-        }, 240);
+        }, 350);
 
         return () => {
             cancelled = true;
             readySub?.remove?.();
             clearTimeout(layoutFallbackTimer);
             if (rafId !== null) cancelAnimationFrame(rafId);
-            if (anim) anim.stop();
-            if (safetyTimer) clearTimeout(safetyTimer);
         };
-    }, [appReady, showOnboarding, splashFade, splashScale, contentOpacity, contentScale]);
+    }, [appReady, showOnboarding]);
+
+    useEffect(() => {
+        if (!handoffReady || !splashMounted) return undefined;
+        const safetyTimer = setTimeout(() => {
+            setSplashMounted(false);
+        }, 900);
+        return () => clearTimeout(safetyTimer);
+    }, [handoffReady, splashMounted]);
 
     const checkOnboardingStatus = async () => {
         try {
@@ -512,13 +479,7 @@ function AppContent({ fontsReady = true }) {
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
             {appReady && (
-                <Animated.View
-                    style={{
-                        flex: 1,
-                        opacity: contentOpacity,
-                        transform: [{ scale: contentScale }],
-                    }}
-                >
+                <View style={{ flex: 1 }}>
                     {showOnboarding ? (
                         <OnboardingScreen
                             onComplete={handleOnboardingComplete}
@@ -540,22 +501,19 @@ function AppContent({ fontsReady = true }) {
                             <RootStack.Screen name="DevTorrent" component={DevTorrentScreen} options={{ animation: 'slide_from_right', animationDuration: 240, contentStyle: { backgroundColor: theme.colors.background } }} />
                         </RootStack.Navigator>
                     )}
-                </Animated.View>
+                </View>
             )}
             {splashMounted && (
-                <Animated.View
-                    pointerEvents={appReady ? 'none' : 'auto'}
-                    style={[
-                        StyleSheet.absoluteFill,
-                        {
-                            opacity: splashFade,
-                            zIndex: 9999,
-                            transform: [{ scale: splashScale }],
-                        },
-                    ]}
+                <View
+                    pointerEvents={handoffReady ? 'none' : 'auto'}
+                    style={[StyleSheet.absoluteFill, { zIndex: 9999 }]}
                 >
-                    <BrandedSplash theme={theme} />
-                </Animated.View>
+                    <BrandedSplash
+                        theme={theme}
+                        isReady={handoffReady}
+                        onExitComplete={handleSplashExitComplete}
+                    />
+                </View>
             )}
         </View>
     );

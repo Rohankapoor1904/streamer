@@ -50,10 +50,13 @@ describe('Player Modal Layout, Lock Direct Unlock, Splash, CW Server/Quality & T
             expect(splashSrc).toContain('const stageOpacity = useRef(new Animated.Value(1)).current;');
         });
 
-        test('AppNavigator cross-fades BrandedSplash out over mounted content via splashFade', () => {
-            expect(navSrc).toContain('splashFade');
+        test('AppNavigator coordinates BrandedSplash handoff via handoffReady & onExitComplete without scaling RootStack', () => {
+            expect(navSrc).toContain('handoffReady');
             expect(navSrc).toContain('splashMounted');
-            expect(navSrc).toContain('<BrandedSplash theme={theme} />');
+            expect(navSrc).toContain('handleSplashExitComplete');
+            expect(navSrc).toContain('isReady={handoffReady}');
+            expect(navSrc).toContain('onExitComplete={handleSplashExitComplete}');
+            expect(navSrc).not.toContain('contentScale');
         });
     });
 

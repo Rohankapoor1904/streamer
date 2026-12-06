@@ -18,7 +18,7 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
 const BUFFERING_DEBOUNCE_MS = 1100;
-const SEEK_COALESCE_DEBOUNCE_MS = 260;
+const SEEK_COALESCE_DEBOUNCE_MS = 350;
 const SEEK_BUFFER_GRACE_MS = 450;
 const SEEK_SETTLE_TIMEOUT_MS = 5000;
 const POST_SEEK_STALL_COOLDOWN_MS = 11000;
@@ -481,6 +481,184 @@ const isSameGatewayTorrentSession = (urlA, urlB) => {
 
 const isLocalGatewayStreamUrl = (rawUrl) => Boolean(getGatewaySessionFromUrl(rawUrl));
 
+/**
+ * Ensures the local torrent gateway is reachable, pre-warms the target torrent
+ * session, waits until torrent metadata is ready (when `/api/status` exposes a
+ * boolean `ready` flag), and resolves the target episode's `fileIdx` for
+ * multi-file season packs when missing or pointing to a non-video entry.
+ */
+const prepareGatewayTorrentStream = async (
+    rawUrl,
+    {
+        prewarmUrl = null,
+        season = null,
+        episode = null,
+        signal = null,
+        timeoutMs = 12000,
+        pollIntervalMs = 250,
+    } = {}
+) => {
+    const session = getGatewaySessionFromUrl(rawUrl);
+    if (!session) {
+        return { ok: true, ready: true, url: rawUrl, infoHash: null, fileIdx: null };
+    }
+    if (signal?.aborted) {
+        return { ok: false, ready: false, url: rawUrl, reason: 'aborted', infoHash: session.infoHash, fileIdx: session.fileIdx };
+    }
+
+    const fetchWithTimeout = async (targetUrl, reqTimeoutMs = 2500) => {
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        let onParentAbort = null;
+        if (signal && ctrl) {
+            if (signal.aborted) ctrl.abort();
+            onParentAbort = () => {
+                try { ctrl.abort(); } catch (_) {}
+            };
+            signal.addEventListener?.('abort', onParentAbort, { once: true });
+        }
+        const timer = ctrl ? setTimeout(() => {
+            try { ctrl.abort(); } catch (_) {}
+        }, reqTimeoutMs) : null;
+        try {
+            return await fetch(targetUrl, ctrl ? { signal: ctrl.signal } : undefined);
+        } finally {
+            if (timer) clearTimeout(timer);
+            if (signal && onParentAbort) {
+                signal.removeEventListener?.('abort', onParentAbort);
+            }
+        }
+    };
+
+    // 1. Verify the local gateway HTTP server is healthy (and restart polling if needed).
+    let healthOk = false;
+    try {
+        const hRes = await fetchWithTimeout(`${session.origin}/api/health`, 2000);
+        healthOk = Boolean(hRes && hRes.ok);
+    } catch (_) {
+        healthOk = false;
+    }
+
+    if (!healthOk && !signal?.aborted) {
+        try {
+            const { verifyAndRestartPolling, waitForGatewayReady } = require('../../utils/GatewayReady');
+            await verifyAndRestartPolling();
+            healthOk = Boolean(await waitForGatewayReady(Math.min(10000, timeoutMs)));
+        } catch (_) {
+            healthOk = false;
+        }
+        if (!healthOk && !signal?.aborted) {
+            try {
+                const hRes2 = await fetchWithTimeout(`${session.origin}/api/health`, 2000);
+                healthOk = Boolean(hRes2 && hRes2.ok);
+            } catch (_) {
+                healthOk = false;
+            }
+        }
+    }
+
+    if (signal?.aborted) {
+        return { ok: false, ready: false, url: rawUrl, reason: 'aborted', infoHash: session.infoHash, fileIdx: session.fileIdx };
+    }
+    if (!healthOk) {
+        return { ok: false, ready: false, url: rawUrl, reason: 'gateway-offline', infoHash: session.infoHash, fileIdx: session.fileIdx };
+    }
+
+    // 2. Pre-warm the torrent session AFTER previous teardown.
+    const effectivePrewarmUrl = prewarmUrl || rawUrl.replace('/api/stream?', '/api/prewarm?');
+    try {
+        await fetchWithTimeout(effectivePrewarmUrl, 3000);
+    } catch (_) {}
+
+    if (signal?.aborted) {
+        return { ok: false, ready: false, url: rawUrl, reason: 'aborted', infoHash: session.infoHash, fileIdx: session.fileIdx };
+    }
+
+    // 3. Poll /api/status until torrent metadata is ready (when gateway reports boolean `ready`).
+    const deadline = Date.now() + timeoutMs;
+    const statusUrl = `${session.origin}/api/status?infoHash=${encodeURIComponent(session.infoHash)}`;
+    let notFoundCount = 0;
+
+    while (!signal?.aborted) {
+        try {
+            const stRes = await fetchWithTimeout(statusUrl, 2500);
+            if (stRes && stRes.ok) {
+                const data = await stRes.json().catch(() => null);
+                if (data && typeof data.ready === 'boolean') {
+                    if (data.ready) {
+                        let finalUrl = rawUrl;
+                        let finalFileIdx = session.fileIdx;
+                        if (Array.isArray(data.files) && data.files.length > 1) {
+                            const parsedIdx = finalFileIdx !== null && finalFileIdx !== undefined && String(finalFileIdx).trim() !== ''
+                                ? Number(finalFileIdx)
+                                : NaN;
+                            const chosenFile = Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < data.files.length
+                                ? data.files[parsedIdx]
+                                : null;
+                            const chosenName = String(chosenFile?.name || '').toLowerCase();
+                            const needsResolution = !chosenFile || !/\.(mkv|mp4|avi|webm|mov|m4v|ts)$/i.test(chosenName) || chosenName.includes('sample');
+                            if (needsResolution && season !== null && episode !== null) {
+                                const matchedIdx = findTorrentFileForEpisode(data.files, season, episode);
+                                if (matchedIdx !== -1) {
+                                    finalFileIdx = String(matchedIdx);
+                                    finalUrl = setFileIdxInUrl(rawUrl, matchedIdx);
+                                }
+                            }
+                        }
+                        return {
+                            ok: true,
+                            ready: true,
+                            url: finalUrl,
+                            infoHash: session.infoHash,
+                            fileIdx: finalFileIdx,
+                            files: data.files || [],
+                            numPeers: typeof data.numPeers === 'number' ? data.numPeers : 0,
+                        };
+                    }
+                    if (data.status === 'not-found') {
+                        notFoundCount += 1;
+                        if (notFoundCount >= 4) {
+                            return { ok: false, ready: false, url: rawUrl, reason: 'not-found', infoHash: session.infoHash, fileIdx: session.fileIdx };
+                        }
+                    }
+                } else {
+                    // Minimal / mock response without explicit `ready` boolean — treat gateway as ready.
+                    return { ok: true, ready: true, url: rawUrl, infoHash: session.infoHash, fileIdx: session.fileIdx };
+                }
+            } else if (stRes && stRes.status === 404) {
+                notFoundCount += 1;
+                if (notFoundCount >= 6) {
+                    return { ok: false, ready: false, url: rawUrl, reason: 'not-found', infoHash: session.infoHash, fileIdx: session.fileIdx };
+                }
+            }
+        } catch (_) {
+            // Transient error while polling — retry until deadline unless aborted.
+        }
+
+        if (Date.now() >= deadline) {
+            return { ok: false, ready: false, url: rawUrl, reason: 'metadata-timeout', infoHash: session.infoHash, fileIdx: session.fileIdx };
+        }
+
+        await new Promise((resolve) => {
+            if (signal?.aborted) {
+                resolve();
+                return;
+            }
+            let timer = null;
+            const onAbort = () => {
+                if (timer) clearTimeout(timer);
+                resolve();
+            };
+            timer = setTimeout(() => {
+                signal?.removeEventListener?.('abort', onAbort);
+                resolve();
+            }, pollIntervalMs);
+            signal?.addEventListener?.('abort', onAbort, { once: true });
+        });
+    }
+
+    return { ok: false, ready: false, url: rawUrl, reason: 'aborted', infoHash: session.infoHash, fileIdx: session.fileIdx };
+};
+
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const EMBEDDED_GATEWAY_HOST = '127.0.0.1:3045';
 
@@ -800,11 +978,13 @@ const computeVlcSeekRatio = ({
     seq = 0,
     stepEpsilon = 1e-7,
 }) => {
-    const baseDur = Number.isFinite(nativeDuration) && nativeDuration > 0
-        ? nativeDuration
-        : (Number.isFinite(effectiveDuration) && effectiveDuration > 0 ? effectiveDuration : 0);
+    const safeTarget = Number.isFinite(Number(targetSec)) ? Math.max(0, Number(targetSec)) : 0;
+    const validNative = Number.isFinite(nativeDuration) && nativeDuration > 0 ? nativeDuration : 0;
+    const validEffective = Number.isFinite(effectiveDuration) && effectiveDuration > 0 ? effectiveDuration : 0;
+    const useEffectiveOverPartialNative = validNative > 0 && validNative < 300 && validEffective >= 300;
+    const baseDur = (validNative > 0 && !useEffectiveOverPartialNative) ? validNative : validEffective;
     if (baseDur <= 0) return 0;
-    return clamp(targetSec / baseDur + (seq % 10) * stepEpsilon, 0, 1);
+    return clamp(safeTarget / baseDur + (seq % 10) * stepEpsilon, 0, 1);
 };
 
 const INITIAL_PROXY_FALLBACK_MS = 2500;
@@ -889,6 +1069,7 @@ export {
     destroyGatewaySession,
     isSameGatewayTorrentSession,
     isLocalGatewayStreamUrl,
+    prepareGatewayTorrentStream,
     GATEWAY_HOST_KEY,
     EMBEDDED_GATEWAY_HOST,
     parseGatewayTarget,

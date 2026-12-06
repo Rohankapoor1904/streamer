@@ -50,10 +50,11 @@ describe('UI Audit & Robustness Enhancements', () => {
     expect(src).toContain("HIDE_TAB_ROUTES = new Set(['MovieDetails', 'StreamList', 'SeeAll'])");
     expect(src).toContain('BrandedSplash');
     expect(src).toContain('fontsReady');
-    expect(src).toContain('splashScale');
-    expect(src).toContain('contentOpacity');
-    expect(src).toContain('contentScale');
+    expect(src).toContain('handoffReady');
+    expect(src).toContain('handleSplashExitComplete');
+    expect(src).toContain('splashMounted');
     expect(src).toContain('_coldStartRevealDone');
+    expect(src).not.toContain('contentScale');
     expect(src).not.toContain('minTimer');
     expect(src).not.toContain('maxWaitTimer');
 
