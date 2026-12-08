@@ -232,5 +232,52 @@ describe('Phase 4 Fix 4: ProviderHttpModule.kt OkHttp pool & validating IPv4 DNS
     expect(ktSrc).toContain('AdmProviderHttp-');
     expect(ktSrc).toContain('ByteArrayOutputStream(initialCapacity)');
     expect(ktSrc.match(/if \(task\.cancelled\.get\(\)\) throw IOException\("Provider request aborted"\)/g)?.length).toBeGreaterThanOrEqual(4);
+    expect(ktSrc).toContain('baseClientInitialized');
+    expect(ktSrc).toContain('if (baseClientInitialized.get())');
+  });
+});
+
+describe('Diff Review Edge-Case Patches (1-4)', () => {
+  const discoverSrc = fs.readFileSync(path.join(ROOT, 'src', 'screens', 'DiscoverScreen.js'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(ROOT, 'src', 'screens', 'PlayerScreen.js'), 'utf8');
+  const appNavSrc = fs.readFileSync(path.join(ROOT, 'src', 'navigation', 'AppNavigator.js'), 'utf8');
+  const proxyKtSrc = fs.readFileSync(
+    path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'com', 'rohan', 'admclone', 'LocalStreamProxyModule.kt'),
+    'utf8',
+  );
+
+  test('DiscoverScreen removes query.trim() guards inside renderHeroBanner and listHeaderComponent', () => {
+    const heroMatch = discoverSrc.match(/const renderHeroBanner = \(\) => \{([\s\S]*?)return \(/);
+    expect(heroMatch).toBeTruthy();
+    expect(heroMatch[1]).not.toContain('query.trim()');
+
+    const headerMatch = discoverSrc.match(/const listHeaderComponent = useMemo\(\(\) => \{([\s\S]*?)\n    \}, \[/);
+    expect(headerMatch).toBeTruthy();
+    expect(headerMatch[1]).not.toContain('query.trim()');
+  });
+
+  test('PlayerScreen rollback preserves currentTime > 2 across all resume seek refs', () => {
+    expect(playerSrc).toMatch(/if \(prevSnapshot\.url && prevSnapshot\.currentTime > 2\) \{[\s\S]*pendingResumeTargetRef\.current = prevSnapshot\.currentTime[\s\S]*initialSeekDoneRef\.current = false/);
+  });
+
+  test('ExtensionManager.getStreamForProvider merges explicit season/episode into searchMeta, and AppNavigator waits for hydration', async () => {
+    const em = new ExtensionManager();
+    em.isInitialized = true;
+    em.installedProviders = [{ value: 'vega', display_name: 'Vega', installed: true }];
+    let passedMeta = null;
+    jest.spyOn(em, '_searchSingleProviderPost').mockImplementation(async (_prov, m) => {
+      passedMeta = m;
+      return null;
+    });
+
+    await em.getStreamForProvider('vega', null, { name: 'Dark' }, 'series', 2, 5);
+    expect(passedMeta).toMatchObject({ name: 'Dark', season: 2, episode: 5 });
+
+    expect(appNavSrc).toMatch(/if \(cached === null && !isContextReady && initialOnboardingCompleted === null\) \{/);
+  });
+
+  test('LocalStreamProxyModule checks remainingEstimate for open-ended tail probes', () => {
+    expect(proxyKtSrc).toContain('urlState.totalLength - reqStart');
+    expect(proxyKtSrc).toContain('val isLargeStreamRequest = method == "GET" && remainingEstimate >= MIN_PARALLEL_BYTES');
   });
 });

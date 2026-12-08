@@ -116,7 +116,10 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
+    private val baseClientInitialized = AtomicBoolean(false)
+
     private val baseHttpClient: OkHttpClient by lazy {
+        baseClientInitialized.set(true)
         OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
@@ -150,10 +153,12 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         requests.values.forEach { it.cancel() }
         executor.shutdownNow()
         dnsCache.clear()
-        try {
-            baseHttpClient.dispatcher.executorService.shutdown()
-            baseHttpClient.connectionPool.evictAll()
-        } catch (_: Throwable) {
+        if (baseClientInitialized.get()) {
+            try {
+                baseHttpClient.dispatcher.executorService.shutdown()
+                baseHttpClient.connectionPool.evictAll()
+            } catch (_: Throwable) {
+            }
         }
         super.invalidate()
     }

@@ -363,8 +363,12 @@ function AppContent({ fontsReady = true }) {
     }, []);
 
     useEffect(() => {
+        const cached = typeof getCachedOnboardingSync === 'function' ? getCachedOnboardingSync() : null;
+        if (cached === null && !isContextReady && initialOnboardingCompleted === null) {
+            return;
+        }
         checkOnboardingStatus();
-    }, [initialOnboardingCompleted]);
+    }, [isContextReady, initialOnboardingCompleted]);
 
     useEffect(() => {
         if (!appReady) return undefined;

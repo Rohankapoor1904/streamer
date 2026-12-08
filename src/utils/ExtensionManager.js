@@ -2017,7 +2017,13 @@ export class ExtensionManager {
       return cachedStreams;
     }
 
-    let searchMeta = meta ? { ...meta } : meta;
+    let searchMeta = meta ? { ...meta } : {};
+    if (season !== null && season !== undefined) {
+      searchMeta.season = season;
+    }
+    if (episode !== null && episode !== undefined) {
+      searchMeta.episode = episode;
+    }
     if (!primaryLink) {
       let metaName = searchMeta?.name || searchMeta?.title || '';
       if (!metaName && (searchMeta?.id || searchMeta?.imdb_id || searchMeta?.imdbId)) {

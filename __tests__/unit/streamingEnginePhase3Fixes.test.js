@@ -79,8 +79,8 @@ describe('Phase 3 Fix 2: torrent-gateway.js & PlayerScreen.js fixes', () => {
     expect(gatewaySrc).not.toContain('fs.unlinkSync');
   });
 
-  test('handles both 0-100 and 0-1 progress scaling in PlayerScreen /api/status polling', () => {
-    expect(playerSrc).toMatch(/const rawProgress = Number\(data\.progress \|\| 0\);[\s\S]*rawProgress > 1 \? rawProgress : rawProgress \* 100/);
+  test('handles both 0-100 and 0-1 progress scaling in PlayerScreen /api/status polling without inflating 1% to 100%', () => {
+    expect(playerSrc).toMatch(/const rawProgress = Number\(data\.progress \|\| 0\);[\s\S]*\(rawProgress > 0 && rawProgress < 1\) \? rawProgress \* 100 : rawProgress/);
   });
 
   test('gateway module loads cleanly and exports hardened configuration API', () => {

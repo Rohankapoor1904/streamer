@@ -2780,7 +2780,7 @@ export default function PlayerScreen() {
                         numPeers: data.numPeers || 0,
                     });
                     const rawProgress = Number(data.progress || 0);
-                    const pct = rawProgress > 1 ? rawProgress : rawProgress * 100;
+                    const pct = (rawProgress > 0 && rawProgress < 1) ? rawProgress * 100 : rawProgress;
                     setLoadProgress(clamp(Math.round(pct), 0, 100));
                 }
             } catch (_) {}
@@ -6680,18 +6680,27 @@ export default function PlayerScreen() {
             setActiveHeaders(prevSnapshot.headers || null);
             setCurrentSeason(prevSeason);
             setCurrentEpisode(prevEpisode);
-            savedPositionRef.current = prevSnapshot.savedPosition;
             savedDurationRef.current = prevSnapshot.savedDuration;
             vlcDurationRef.current = prevSnapshot.vlcDuration;
             lastProgressTimeRef.current = prevSnapshot.lastProgressTime;
             seekPositionRef.current = prevSnapshot.seekPosition;
-            initialSeekDoneRef.current = prevSnapshot.initialSeekDone;
-            setSavedPosition(prevSnapshot.savedPosition);
             setSavedDuration(prevSnapshot.savedDuration);
             setDuration(prevSnapshot.duration);
             setCurrentTime(prevSnapshot.currentTime);
-            explicitStartTimeRef.current = prevSnapshot.explicitStartTime;
-            explicitStartConsumedRef.current = Boolean(prevSnapshot.explicitStartConsumed);
+            if (prevSnapshot.url && prevSnapshot.currentTime > 2) {
+                savedPositionRef.current = prevSnapshot.currentTime;
+                explicitStartTimeRef.current = prevSnapshot.currentTime;
+                explicitStartConsumedRef.current = false;
+                pendingResumeTargetRef.current = prevSnapshot.currentTime;
+                initialSeekDoneRef.current = false;
+                setSavedPosition(prevSnapshot.currentTime);
+            } else {
+                savedPositionRef.current = prevSnapshot.savedPosition;
+                explicitStartTimeRef.current = prevSnapshot.explicitStartTime;
+                explicitStartConsumedRef.current = Boolean(prevSnapshot.explicitStartConsumed);
+                initialSeekDoneRef.current = prevSnapshot.initialSeekDone;
+                setSavedPosition(prevSnapshot.savedPosition);
+            }
             overlayDismissedRef.current = true;
             isResolvingNextEpRef.current = false;
             setIsResolvingNextEp(false);

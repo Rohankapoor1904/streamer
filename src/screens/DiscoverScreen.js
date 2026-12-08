@@ -1069,7 +1069,7 @@ const DiscoverScreen = ({ navigation }) => {
 
     const renderHeroBanner = () => {
         const isAllOrFeaturedGenre = !activeGenre || activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular';
-        if (query.trim() || !isAllOrFeaturedGenre) return null;
+        if (!isAllOrFeaturedGenre) return null;
 
         if (!featuredItem) {
             return (
@@ -1521,7 +1521,7 @@ const DiscoverScreen = ({ navigation }) => {
                 )}
 
                 {/* Now In Theaters / Just Released Section */}
-                {nowPlayingList && nowPlayingList.length > 0 && !query.trim() && (
+                {nowPlayingList && nowPlayingList.length > 0 && (
                     <View style={styles.cwSectionWrap}>
                         <View style={styles.cwHeaderRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1551,7 +1551,7 @@ const DiscoverScreen = ({ navigation }) => {
                 )}
 
                 {/* Trending This Week Carousel */}
-                {trendingCarouselList && trendingCarouselList.length > 0 && !query.trim() && (
+                {trendingCarouselList && trendingCarouselList.length > 0 && (
                     <View style={styles.cwSectionWrap}>
                         <View style={styles.cwHeaderRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1585,7 +1585,7 @@ const DiscoverScreen = ({ navigation }) => {
                     const visibleComingSoon = activeProfile?.isKids
                         ? (comingSoonList || []).filter(isKidsSafeItem)
                         : (comingSoonList || []);
-                    if (!visibleComingSoon.length || query.trim()) return null;
+                    if (!visibleComingSoon.length) return null;
                     return (
                         <View style={styles.cwSectionWrap}>
                             <View style={styles.cwHeaderRow}>
@@ -1619,55 +1619,53 @@ const DiscoverScreen = ({ navigation }) => {
                 })()}
 
                 {/* Category Selector Filter Pills */}
-                {!query.trim() && (
-                    <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={{ flexDirection: 'row', gap: 8, paddingHorizontal: 4 }}
-                        style={{ marginBottom: 12 }}
-                    >
-                        {[
-                            { id: 'trending', label: 'Trending', icon: 'flame' },
-                            { id: 'new', label: 'New Releases', icon: 'sparkles' },
-                            { id: 'popular', label: 'Top Rated', icon: 'star' },
-                        ].map((cat) => {
-                            const isSelected = activeCategory === cat.id && (activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular');
-                            return (
-                                <TouchableOpacity
-                                    key={cat.id}
-                                    activeOpacity={0.7}
-                                    onPress={() => handleCategoryChange(cat.id)}
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ flexDirection: 'row', gap: 8, paddingHorizontal: 4 }}
+                    style={{ marginBottom: 12 }}
+                >
+                    {[
+                        { id: 'trending', label: 'Trending', icon: 'flame' },
+                        { id: 'new', label: 'New Releases', icon: 'sparkles' },
+                        { id: 'popular', label: 'Top Rated', icon: 'star' },
+                    ].map((cat) => {
+                        const isSelected = activeCategory === cat.id && (activeGenre === 'All' || activeGenre === 'Default' || activeGenre === 'Popular');
+                        return (
+                            <TouchableOpacity
+                                key={cat.id}
+                                activeOpacity={0.7}
+                                onPress={() => handleCategoryChange(cat.id)}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 7,
+                                    borderRadius: 20,
+                                    backgroundColor: isSelected ? theme.colors.primary : (theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt),
+                                    borderWidth: 1,
+                                    borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
+                                    gap: 5,
+                                }}
+                            >
+                                <Ionicons
+                                    name={cat.icon}
+                                    size={13}
+                                    color={isSelected ? '#fff' : theme.colors.textSecondary}
+                                />
+                                <Text
                                     style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        paddingHorizontal: 12,
-                                        paddingVertical: 7,
-                                        borderRadius: 20,
-                                        backgroundColor: isSelected ? theme.colors.primary : (theme.colors.surfaceElevated || theme.colors.cardBackgroundAlt),
-                                        borderWidth: 1,
-                                        borderColor: isSelected ? theme.colors.primary : theme.colors.glassBorder,
-                                        gap: 5,
+                                        fontSize: 12,
+                                        fontWeight: isSelected ? '700' : '500',
+                                        color: isSelected ? '#fff' : theme.colors.textSecondary,
                                     }}
                                 >
-                                    <Ionicons
-                                        name={cat.icon}
-                                        size={13}
-                                        color={isSelected ? '#fff' : theme.colors.textSecondary}
-                                    />
-                                    <Text
-                                        style={{
-                                            fontSize: 12,
-                                            fontWeight: isSelected ? '700' : '500',
-                                            color: isSelected ? '#fff' : theme.colors.textSecondary,
-                                        }}
-                                    >
-                                        {cat.label}
-                                    </Text>
-                                </TouchableOpacity>
-                            );
-                        })}
-                    </ScrollView>
-                )}
+                                    {cat.label}
+                                </Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </ScrollView>
 
                 {/* Catalog Section Header */}
                 <View style={styles.catalogSectionHeader}>

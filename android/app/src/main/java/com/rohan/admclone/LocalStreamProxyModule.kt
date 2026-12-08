@@ -559,8 +559,14 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         val cancelled = AtomicBoolean(false)
         val urlState = getOrCreateUrlState(entry.url)
         val (reqStart, reqEnd) = parseRangeHeader(rawRangeHeader, urlState.totalLength)
-        val isLargeStreamRequest =
-            method == "GET" && (reqEnd == null || (reqEnd - reqStart + 1) >= MIN_PARALLEL_BYTES)
+        val remainingEstimate = if (reqEnd != null) {
+            reqEnd - reqStart + 1
+        } else if (urlState.totalLength > 0) {
+            urlState.totalLength - reqStart
+        } else {
+            Long.MAX_VALUE
+        }
+        val isLargeStreamRequest = method == "GET" && remainingEstimate >= MIN_PARALLEL_BYTES
         if (isLargeStreamRequest) {
             val prev = activeLargeStreams.put(entry.id, cancelled)
             if (prev != null && prev !== cancelled) {
