@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Image, StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+
+const SPLASH_STAR_IMAGE = require('../../assets/splash-star.png');
 
 function normalizeHex(hex) {
   if (typeof hex !== 'string') return null;
@@ -32,26 +34,26 @@ function mixHex(hexA, hexB, amount) {
   return `#${[r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
-// Streamer symmetrical rounded 5-point Star silhouette geometry (centered at 0,0)
-const STAR_OUTER_R = 46;
-const STAR_INNER_R = 21;
-const STAR_ARM_BASE_HALF = STAR_INNER_R * Math.sin(Math.PI / 5); // ~12.34
-const STAR_ARM_Y_INNER = STAR_INNER_R * Math.cos(Math.PI / 5); // ~16.99
-const STAR_ARM_HEIGHT = STAR_OUTER_R - STAR_ARM_Y_INNER; // ~29.01
-const STAR_ARM_OFFSET_Y = -(STAR_OUTER_R + STAR_ARM_Y_INNER) / 2; // ~-31.50
-const STAR_ARM_ANGLES = ['0deg', '72deg', '144deg', '216deg', '288deg'];
+// Exact 48-point perimeter contour extracted from assets/icon.png (mapped to 124x124 stage)
+const STAR_STAGE_SIZE = 124;
+const CONTOUR_XS = [
+  -0.24, 7.05, 10.45, 13.86, 17.26, 27.28, 37.48, 47.89, 54.22, 49.24, 41.45, 33.52,
+  28.93, 31.85, 34.77, 37.2, 31.13, 22.13, 13.92, 5.56, -2.51, -10.73, -18.94, -27.3,
+  -35.74, -35.77, -32.88, -29.99, -21.64, -12.44, -3.24, 5.96, 15.06, 8.79, -1.42, -11.42,
+  -21.63, -31.7, -40.83, -48.7, -54.22, -48.46, -38.25, -28.05, -17.67, -14.09, -10.52, -7.28,
+];
+const CONTOUR_YS = [
+  -51.3, -45.91, -36.91, -27.91, -18.91, -18.24, -17.75, -17.75, -11.11, -3.05, 3.28, 9.27,
+  16.4, 25.6, 34.8, 44.2, 50.82, 47.42, 42.12, 37.17, 35.09, 40.39, 45.69, 50.64,
+  47.9, 38.69, 29.48, 20.27, 23.1, 20.18, 17.26, 14.35, 11.19, 9.48, 9.0, 8.02,
+  7.54, 6.72, 3.65, -2.5, -10.33, -17.26, -17.75, -18.24, -18.31, -27.24, -36.17, -45.23,
+];
 
-const STAR_VERTICES = Array.from({ length: 10 }, (_, idx) => {
-  const angle = -Math.PI / 2 + (idx * Math.PI) / 5;
-  const radius = idx % 2 === 0 ? STAR_OUTER_R : STAR_INNER_R;
-  return {
-    x: Number((radius * Math.cos(angle)).toFixed(2)),
-    y: Number((radius * Math.sin(angle)).toFixed(2)),
-  };
-});
+const STAR_VERTICES = CONTOUR_XS.map((x, idx) => ({ x, y: CONTOUR_YS[idx] }));
+const VERTEX_COUNT = STAR_VERTICES.length;
 
 const STAR_EDGES = STAR_VERTICES.map((p1, idx) => {
-  const p2 = STAR_VERTICES[(idx + 1) % 10];
+  const p2 = STAR_VERTICES[(idx + 1) % VERTEX_COUNT];
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
   const length = Number(Math.hypot(dx, dy).toFixed(2));
@@ -61,30 +63,30 @@ const STAR_EDGES = STAR_VERTICES.map((p1, idx) => {
   return { id: idx, length, midX, midY, angleDeg };
 });
 
-const SPARK_INPUT_RANGE = Array.from({ length: 11 }, (_, idx) => idx / 10);
+const SPARK_INPUT_RANGE = Array.from({ length: VERTEX_COUNT + 1 }, (_, idx) => idx / VERTEX_COUNT);
 const SPARK_OUTPUT_X = [...STAR_VERTICES.map((v) => v.x), STAR_VERTICES[0].x];
 const SPARK_OUTPUT_Y = [...STAR_VERTICES.map((v) => v.y), STAR_VERTICES[0].y];
 
-// Precompute smooth 21-stop trailing energy curve (~34% Star perimeter arc) per edge
-const EDGE_INPUT_RANGE = Array.from({ length: 21 }, (_, idx) => idx / 20);
+// Precompute smooth 25-stop trailing energy curve (~28% Star perimeter arc) per edge
+const EDGE_INPUT_RANGE = Array.from({ length: 25 }, (_, idx) => idx / 24);
 const EDGE_OUTPUT_CURVES = STAR_EDGES.map((_, idx) => {
-  const centerPhase = (idx + 0.5) / 10;
+  const centerPhase = (idx + 0.5) / VERTEX_COUNT;
   return EDGE_INPUT_RANGE.map((p) => {
     const lag = (p - centerPhase + 1) % 1;
-    if (lag <= 0.34) {
-      return Number(Math.pow(1 - lag / 0.34, 1.65).toFixed(3));
+    if (lag <= 0.28) {
+      return Number(Math.pow(1 - lag / 0.28, 1.65).toFixed(3));
     }
-    if (lag >= 0.92) {
-      return Number((Math.pow((lag - 0.92) / 0.08, 1.4) * 0.85).toFixed(3));
+    if (lag >= 0.93) {
+      return Number((Math.pow((lag - 0.93) / 0.07, 1.4) * 0.85).toFixed(3));
     }
     return 0;
   });
 });
 
 /**
- * Minimalist luminous Star splash screen for Streamer.
- * Uses only two monotonic linear native-driver loops (trace + breath) with precomputed
- * interpolations so the boundary energy trace runs at locked 60/120 FPS without JS jitter.
+ * Minimalist luminous Star splash screen displaying the exact Streamer app icon star
+ * (with zero background circle). Uses only two monotonic linear native-driver loops
+ * (trace + breath) with precomputed interpolations for locked 60/120 FPS motion.
  */
 export default function BrandedSplash({ theme, isReady = false, onExitComplete }) {
   const isDark = theme?.dark !== false;
@@ -96,7 +98,6 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
   const stageOpacity = useRef(new Animated.Value(1)).current;
   const entranceScale = useRef(new Animated.Value(0.92)).current;
   const exitScale = useRef(new Animated.Value(1)).current;
-  const exitLift = useRef(new Animated.Value(0)).current;
 
   // Strictly two single-step monotonic loops without chained sequences
   const traceDriver = useRef(new Animated.Value(0)).current;
@@ -192,12 +193,6 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
         easing: exitCurve,
         useNativeDriver: true,
       }),
-      Animated.timing(exitLift, {
-        toValue: 1,
-        duration: 220,
-        easing: exitCurve,
-        useNativeDriver: true,
-      }),
     ]);
 
     exitAnim.start(() => {
@@ -207,7 +202,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
     return () => {
       exitAnim.stop();
     };
-  }, [isReady, stageOpacity, exitScale, exitLift]);
+  }, [isReady, stageOpacity, exitScale]);
 
   const traceInterpolations = useMemo(() => {
     const edgeGlowOpacities = EDGE_OUTPUT_CURVES.map((outputRange) =>
@@ -228,67 +223,40 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
   }, [traceDriver]);
 
   const breathInterpolations = useMemo(() => {
-    const ambientOpacity = breathDriver.interpolate({
+    const starBreathOpacity = breathDriver.interpolate({
       inputRange: [0, 0.5, 1],
-      outputRange: [0.76, 1, 0.76],
+      outputRange: [0.92, 1, 0.92],
     });
-    const ambientScale = breathDriver.interpolate({
+    const starBreathScale = breathDriver.interpolate({
       inputRange: [0, 0.5, 1],
-      outputRange: [0.97, 1.04, 0.97],
+      outputRange: [0.985, 1.03, 0.985],
     });
-    const luminanceOpacity = breathDriver.interpolate({
-      inputRange: [0, 0.5, 1],
-      outputRange: [0.85, 1, 0.85],
-    });
-    const luminanceScale = breathDriver.interpolate({
-      inputRange: [0, 0.5, 1],
-      outputRange: [0.96, 1.06, 0.96],
-    });
-    return { ambientOpacity, ambientScale, luminanceOpacity, luminanceScale };
+    return { starBreathOpacity, starBreathScale };
   }, [breathDriver]);
-
-  const exitFlashOpacity = useMemo(
-    () =>
-      exitLift.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, isDark ? 0.24 : 0.16],
-      }),
-    [exitLift, isDark]
-  );
 
   const backlightColors = useMemo(
     () => [
       'transparent',
-      hexToRgba(primary, isDark ? 0.12 : 0.065),
-      hexToRgba(secondary, isDark ? 0.16 : 0.085),
-      hexToRgba(primary, isDark ? 0.08 : 0.04),
+      hexToRgba(primary, isDark ? 0.10 : 0.055),
+      hexToRgba(secondary, isDark ? 0.14 : 0.075),
+      hexToRgba(primary, isDark ? 0.07 : 0.035),
       'transparent',
     ],
     [primary, secondary, isDark]
   );
 
   const traceCoreColor = useMemo(
-    () => mixHex(primary, '#FFFFFF', isDark ? 0.52 : 0.3),
-    [primary, isDark]
-  );
-
-  const starAuraColor = useMemo(
-    () => hexToRgba(primary, isDark ? 0.12 : 0.08),
+    () => mixHex(primary, '#FFFFFF', isDark ? 0.58 : 0.28),
     [primary, isDark]
   );
 
   const starFillColor = useMemo(
-    () => mixHex(bg, primary, isDark ? 0.16 : 0.11),
-    [bg, primary, isDark]
-  );
-
-  const subtleOutlineColor = useMemo(
-    () => hexToRgba(primary, isDark ? 0.22 : 0.28),
+    () => (isDark ? mixHex('#FFFFFF', primary, 0.05) : mixHex(primary, '#FFFFFF', 0.12)),
     [primary, isDark]
   );
 
   const sparkHaloColor = useMemo(
-    () => hexToRgba(secondary, isDark ? 0.44 : 0.32),
+    () => hexToRgba(secondary, isDark ? 0.48 : 0.36),
     [secondary, isDark]
   );
 
@@ -297,7 +265,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       style={[styles.container, { backgroundColor: bg, opacity: stageOpacity }]}
       accessibilityLabel="Loading"
     >
-      {/* Layer 1: Static non-scaling fullscreen ambient backlight (avoids per-frame shader re-rasterization) */}
+      {/* Layer 1: Static non-scaling fullscreen ambient backlight (no round circle behind star) */}
       <View pointerEvents="none" style={styles.ambientWrap}>
         <LinearGradient
           colors={backlightColors}
@@ -308,82 +276,29 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
         />
       </View>
 
-      {/* Layer 2 & 3: Sculpted Star Emblem + Luminous Boundary Trace + Zoom-Through Exit */}
+      {/* Layer 2: Exact App-Icon Star Emblem + Luminous Boundary Trace */}
       <Animated.View
         style={[
           styles.starStage,
           {
-            transform: [{ scale: exitScale }, { scale: entranceScale }],
+            opacity: breathInterpolations.starBreathOpacity,
+            transform: [
+              { scale: exitScale },
+              { scale: entranceScale },
+              { scale: breathInterpolations.starBreathScale },
+            ],
           },
         ]}
       >
-        {/* Lightweight local breathing aura disc behind the star */}
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.starAuraDisc,
-            {
-              backgroundColor: starAuraColor,
-              opacity: breathInterpolations.ambientOpacity,
-              transform: [{ scale: breathInterpolations.ambientScale }],
-            },
-          ]}
-        />
-        {/* Layer 2A: Sculpted opaque glass/metallic Star silhouette */}
         <View style={styles.starBodyWrap} pointerEvents="none">
-          <View style={[styles.starCoreDisc, { backgroundColor: starFillColor }]} />
-          {STAR_ARM_ANGLES.map((angleDeg, idx) => (
-            <View
-              key={`arm-${idx}`}
-              style={[
-                styles.starArmPositioner,
-                { transform: [{ rotate: angleDeg }, { translateY: STAR_ARM_OFFSET_Y }] },
-              ]}
-            >
-              <View style={[styles.starArmTriangle, { borderBottomColor: starFillColor }]} />
-              <View style={[styles.starTipCap, { backgroundColor: starFillColor }]} />
-            </View>
-          ))}
-
-          {/* Subtle breathing inner luminance */}
-          <Animated.View
-            style={[
-              styles.innerLuminanceWrap,
-              {
-                opacity: breathInterpolations.luminanceOpacity,
-                transform: [{ scale: breathInterpolations.luminanceScale }],
-              },
-            ]}
-          >
-            <LinearGradient
-              colors={[hexToRgba('#FFFFFF', isDark ? 0.14 : 0.42), 'transparent']}
-              start={{ x: 0.25, y: 0.15 }}
-              end={{ x: 0.85, y: 0.85 }}
-              style={styles.innerLuminanceCircle}
-            />
-          </Animated.View>
-
-          {/* Faint base perimeter outline */}
-          {STAR_EDGES.map((edge) => (
-            <View
-              key={`outline-${edge.id}`}
-              style={[
-                styles.baseOutlineEdge,
-                {
-                  width: edge.length + 1.6,
-                  backgroundColor: subtleOutlineColor,
-                  transform: [
-                    { translateX: edge.midX },
-                    { translateY: edge.midY },
-                    { rotate: edge.angleDeg },
-                  ],
-                },
-              ]}
-            />
-          ))}
+          <Image
+            source={SPLASH_STAR_IMAGE}
+            style={[styles.starIconImage, { tintColor: starFillColor }]}
+            resizeMode="contain"
+          />
         </View>
 
-        {/* Layer 2B: Flowing glowing boundary energy trace + soft aura */}
+        {/* Flowing glowing boundary energy trace hugging the exact app-icon contour */}
         <View style={styles.starBodyWrap} pointerEvents="none">
           {STAR_EDGES.map((edge, idx) => (
             <Animated.View
@@ -391,7 +306,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
               style={[
                 styles.traceEdgeWrap,
                 {
-                  width: edge.length + 6,
+                  width: edge.length + 3,
                   opacity: traceInterpolations.edgeGlowOpacities[idx],
                   transform: [
                     { translateX: edge.midX },
@@ -405,7 +320,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
                 style={[
                   styles.traceSoftGlow,
                   {
-                    width: edge.length + 6,
+                    width: edge.length + 4,
                     backgroundColor: secondary,
                   },
                 ]}
@@ -414,7 +329,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
                 style={[
                   styles.traceCoreStroke,
                   {
-                    width: edge.length + 2.4,
+                    width: edge.length + 1.5,
                     backgroundColor: traceCoreColor,
                   },
                 ]}
@@ -422,7 +337,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
             </Animated.View>
           ))}
 
-          {/* Gliding luminous leading comet spark along exact Star vertices */}
+          {/* Gliding luminous leading comet spark along exact icon contour */}
           <Animated.View
             style={[
               styles.sparkWrap,
@@ -439,18 +354,6 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
             </View>
           </Animated.View>
         </View>
-
-        {/* Layer 3 brightness lift during zoom-through dissolve */}
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.exitLiftGlow,
-            {
-              backgroundColor: primary,
-              opacity: exitFlashOpacity,
-            },
-          ]}
-        />
       </Animated.View>
     </Animated.View>
   );
@@ -466,67 +369,19 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
   },
   starStage: {
-    width: 120,
-    height: 120,
+    width: STAR_STAGE_SIZE,
+    height: STAR_STAGE_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  starAuraDisc: {
-    position: 'absolute',
-    width: 112,
-    height: 112,
-    borderRadius: 56,
   },
   starBodyWrap: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  starCoreDisc: {
-    position: 'absolute',
-    width: STAR_INNER_R * 2,
-    height: STAR_INNER_R * 2,
-    borderRadius: STAR_INNER_R,
-  },
-  starArmPositioner: {
-    position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  starArmTriangle: {
-    width: 0,
-    height: 0,
-    backgroundColor: 'transparent',
-    borderStyle: 'solid',
-    borderLeftWidth: STAR_ARM_BASE_HALF,
-    borderRightWidth: STAR_ARM_BASE_HALF,
-    borderBottomWidth: STAR_ARM_HEIGHT,
-    borderLeftColor: 'transparent',
-    borderRightColor: 'transparent',
-  },
-  starTipCap: {
-    position: 'absolute',
-    top: 3.5,
-    width: 4.8,
-    height: 4.8,
-    borderRadius: 2.4,
-  },
-  innerLuminanceWrap: {
-    position: 'absolute',
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  innerLuminanceCircle: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-  },
-  baseOutlineEdge: {
-    position: 'absolute',
-    height: 1.5,
-    borderRadius: 0.75,
+  starIconImage: {
+    width: STAR_STAGE_SIZE,
+    height: STAR_STAGE_SIZE,
   },
   traceEdgeWrap: {
     position: 'absolute',
@@ -536,8 +391,8 @@ const styles = StyleSheet.create({
   },
   traceSoftGlow: {
     position: 'absolute',
-    height: 6,
-    borderRadius: 3,
+    height: 5.5,
+    borderRadius: 2.75,
     opacity: 0.28,
   },
   traceCoreStroke: {
@@ -564,11 +419,5 @@ const styles = StyleSheet.create({
     height: 5,
     borderRadius: 2.5,
     backgroundColor: '#FFFFFF',
-  },
-  exitLiftGlow: {
-    position: 'absolute',
-    width: 96,
-    height: 96,
-    borderRadius: 48,
   },
 });

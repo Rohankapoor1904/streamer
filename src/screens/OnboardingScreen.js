@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,8 +7,15 @@ import {
   TouchableOpacity,
   Dimensions,
   Animated,
+  Easing,
+  LayoutAnimation,
   Platform,
+  UIManager,
 } from 'react-native';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -112,6 +119,17 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
   });
   const slideAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim = useRef(new Animated.Value(1)).current;
+  const mountAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    mountAnim.setValue(0);
+    Animated.timing(mountAnim, {
+      toValue: 1,
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [mountAnim]);
 
   const step = ONBOARDING_STEPS[currentStep];
   const isLastStep = currentStep === ONBOARDING_STEPS.length - 1;
@@ -126,27 +144,31 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 0,
-        duration: 200,
+        duration: 180,
+        easing: Easing.out(Easing.quad),
         useNativeDriver: true,
       }),
       Animated.timing(slideAnim, {
         toValue: -SCREEN_WIDTH,
-        duration: 300,
+        duration: 260,
+        easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
     ]).start(() => {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setCurrentStep(currentStep + 1);
       slideAnim.setValue(SCREEN_WIDTH);
       Animated.parallel([
         Animated.timing(fadeAnim, {
           toValue: 1,
           duration: 200,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.spring(slideAnim, {
           toValue: 0,
-          tension: 50,
-          friction: 8,
+          tension: 65,
+          friction: 10,
           useNativeDriver: true,
         }),
       ]).start();
@@ -208,32 +230,49 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
         const result = await requestBrightnessPermission();
         if (!result.granted) {
           const direct = await Brightness.requestPermissionsAsync();
-          setPermissionsGranted((prev) => ({ ...prev, brightness: direct.status === 'granted' }));
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          setPermissionsGranted((prev) => ({ ...prev, brightness: direct?.status === 'granted' }));
         } else {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
           setPermissionsGranted((prev) => ({ ...prev, brightness: true }));
         }
       } else if (permId === 'storage') {
         // Storage access on Android >= 10 is scoped — use the shared helper
         // (it verifies documentDirectory and persists the grant), then fall
-        // back to a direct FileSystem probe before marking as granted.
+        // back to a direct FileSystem probe only if granted isn't already known.
         const result = await requestStoragePermission();
-        if (!result.granted) {
-          await FileSystem.getInfoAsync(FileSystem.documentDirectory || '');
+        let granted = Boolean(result?.granted);
+        if (!granted && FileSystem.documentDirectory) {
+          const dirInfo = await FileSystem.getInfoAsync(FileSystem.documentDirectory);
+          granted = Boolean(dirInfo?.exists);
         }
-        setPermissionsGranted((prev) => ({ ...prev, storage: true }));
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setPermissionsGranted((prev) => ({ ...prev, storage: granted }));
       } else if (permId === 'notifications') {
+        let granted = false;
         try {
           const notifeeMod = require('@notifee/react-native');
           const notifee = notifeeMod?.default || notifeeMod;
           if (notifee?.requestPermission) {
-            await notifee.requestPermission();
+            const settings = await notifee.requestPermission();
+            const authorizedVal = notifeeMod?.AuthorizationStatus?.AUTHORIZED ?? 1;
+            const provisionalVal = notifeeMod?.AuthorizationStatus?.PROVISIONAL ?? 2;
+            const authStatus = settings?.authorizationStatus;
+            granted = Boolean(
+              settings &&
+              (authStatus === authorizedVal ||
+                authStatus === provisionalVal ||
+                settings.granted === true)
+            );
           }
-        } catch (_) {}
-        setPermissionsGranted((prev) => ({ ...prev, notifications: true }));
+        } catch (_) {
+          granted = false;
+        }
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setPermissionsGranted((prev) => ({ ...prev, notifications: granted }));
       }
     } catch (_) {
-      // Permission denied or unavailable -- mark granted anyway so user can proceed.
-      setPermissionsGranted((prev) => ({ ...prev, [permId]: true }));
+      setPermissionsGranted((prev) => ({ ...prev, [permId]: false }));
     }
   };
 
@@ -343,8 +382,11 @@ const OnboardingScreen = ({ onComplete, theme: passedTheme }) => {
           style={[
             styles.content,
             {
-              opacity: fadeAnim,
-              transform: [{ translateX: slideAnim }],
+              opacity: Animated.multiply(fadeAnim, mountAnim),
+              transform: [
+                { translateX: slideAnim },
+                { translateY: mountAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) },
+              ],
             },
           ]}
         >

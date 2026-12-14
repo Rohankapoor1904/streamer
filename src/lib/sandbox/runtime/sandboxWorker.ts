@@ -332,6 +332,9 @@ const executeProvider = async (
     'indexedDB',
     'caches',
     'importScripts',
+    'window',
+    'document',
+    'ReactNativeWebView',
     `"use strict";\n${moduleCode}`,
   );
 
@@ -348,6 +351,9 @@ const executeProvider = async (
     sandboxFetch,
     createAwaiter(),
     providerGlobal,
+    undefined,
+    undefined,
+    undefined,
     undefined,
     undefined,
     undefined,

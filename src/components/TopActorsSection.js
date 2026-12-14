@@ -1,13 +1,15 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   ActivityIndicator,
-  Modal,
+  Animated,
+  Easing,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import AnimatedSheetModal from './AnimatedSheetModal';
 import { Image } from 'expo-image';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import {
@@ -208,6 +210,15 @@ const TopActorsSection = ({
   const [actorDetail, setActorDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [tmdbRevision, setTmdbRevision] = useState(() => getTmdbApiKeyRevision());
+  const actorReqSeqRef = useRef(0);
+  const actorAbortRef = useRef(null);
+  const castFadeAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    return () => {
+      actorAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeTmdbApiKey((rev) => {
@@ -222,7 +233,11 @@ const TopActorsSection = ({
     let cancelled = false;
 
     const load = async () => {
-      if (!imdbId && !tmdbId && !title) return;
+      if (!imdbId && !tmdbId && !title) {
+        setActors([]);
+        setLoading(false);
+        return;
+      }
       if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
       if (cancelled || !isTmdbConfigured()) {
         setActors([]);
@@ -235,9 +250,7 @@ const TopActorsSection = ({
         controller.signal
       );
       if (!cancelled) {
-        if (Array.isArray(resolved) && resolved.length > 0) {
-          setActors(resolved);
-        }
+        setActors(Array.isArray(resolved) ? resolved : []);
         setLoading(false);
       }
     };
@@ -249,59 +262,88 @@ const TopActorsSection = ({
     };
   }, [imdbId, tmdbId, mediaType, title, year, tmdbRevision]);
 
+  const handleCloseActor = useCallback(() => {
+    actorReqSeqRef.current += 1;
+    if (actorAbortRef.current) {
+      actorAbortRef.current.abort();
+      actorAbortRef.current = null;
+    }
+    setLoadingDetail(false);
+    setSelectedActor(null);
+  }, []);
+
   const handleOpenActor = useCallback(async (actor) => {
     if (!actor?.id) return;
+    const seq = ++actorReqSeqRef.current;
+    if (actorAbortRef.current) {
+      actorAbortRef.current.abort();
+      actorAbortRef.current = null;
+    }
+
     if (!isTmdbKeyHydrated()) await hydrateTmdbApiKey();
+    if (seq !== actorReqSeqRef.current) return;
     const apiKey = getTmdbApiKey();
     if (!apiKey) return;
+
     setSelectedActor(actor);
     if (personCache.has(actor.id)) {
+      setLoadingDetail(false);
       setActorDetail(personCache.get(actor.id));
       return;
     }
+
+    const controller = new AbortController();
+    actorAbortRef.current = controller;
     setActorDetail(null);
     setLoadingDetail(true);
-    const data = await fetchJson(
-      `${TMDB_BASE_URL}/person/${actor.id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=combined_credits`
-    );
-    setLoadingDetail(false);
-    if (data) {
-      const seen = new Set();
-      const topTitles = (data.combined_credits?.cast || [])
-        .filter((c) => {
-          if (!c?.id || !c?.poster_path) return false;
-          if (c.media_type !== 'movie' && c.media_type !== 'tv') return false;
-          const k = `${c.media_type}:${c.id}`;
-          if (seen.has(k)) return false;
-          seen.add(k);
-          return true;
-        })
-        .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
-        .slice(0, 10)
-        .map((c) => ({
-          id: `tmdb:${c.id}`,
-          tmdbId: c.id,
-          name: c.title || c.name,
-          title: c.title || c.name,
-          type: c.media_type === 'tv' ? 'series' : 'movie',
-          poster: `https://image.tmdb.org/t/p/w342${c.poster_path}`,
-          background: c.backdrop_path ? `https://image.tmdb.org/t/p/w780${c.backdrop_path}` : '',
-          year: (c.release_date || c.first_air_date || '').slice(0, 4),
-          imdbRating: c.vote_average ? c.vote_average.toFixed(1) : undefined,
-        }));
+    try {
+      const data = await fetchJson(
+        `${TMDB_BASE_URL}/person/${actor.id}?api_key=${encodeURIComponent(apiKey)}&append_to_response=combined_credits`,
+        controller.signal
+      );
+      if (seq !== actorReqSeqRef.current || controller.signal.aborted) return;
+      if (data) {
+        const seen = new Set();
+        const topTitles = (data.combined_credits?.cast || [])
+          .filter((c) => {
+            if (!c?.id || !c?.poster_path) return false;
+            if (c.media_type !== 'movie' && c.media_type !== 'tv') return false;
+            const k = `${c.media_type}:${c.id}`;
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          })
+          .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+          .slice(0, 10)
+          .map((c) => ({
+            id: `tmdb:${c.id}`,
+            tmdbId: c.id,
+            name: c.title || c.name,
+            title: c.title || c.name,
+            type: c.media_type === 'tv' ? 'series' : 'movie',
+            poster: `https://image.tmdb.org/t/p/w342${c.poster_path}`,
+            background: c.backdrop_path ? `https://image.tmdb.org/t/p/w780${c.backdrop_path}` : '',
+            year: (c.release_date || c.first_air_date || '').slice(0, 4),
+            imdbRating: c.vote_average ? c.vote_average.toFixed(1) : undefined,
+          }));
 
-      const parsed = {
-        biography: data.biography || '',
-        birthday: data.birthday || '',
-        place_of_birth: data.place_of_birth || '',
-        known_for_department: data.known_for_department || 'Acting',
-        profileLarge: data.profile_path
-          ? `https://image.tmdb.org/t/p/w342${data.profile_path}`
-          : actor.profileUrl,
-        titles: topTitles,
-      };
-      setBoundedCache(personCache, actor.id, parsed);
-      setActorDetail(parsed);
+        const parsed = {
+          biography: data.biography || '',
+          birthday: data.birthday || '',
+          place_of_birth: data.place_of_birth || '',
+          known_for_department: data.known_for_department || 'Acting',
+          profileLarge: data.profile_path
+            ? `https://image.tmdb.org/t/p/w342${data.profile_path}`
+            : actor.profileUrl,
+          titles: topTitles,
+        };
+        setBoundedCache(personCache, actor.id, parsed);
+        setActorDetail(parsed);
+      }
+    } finally {
+      if (seq === actorReqSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }, []);
 
@@ -320,10 +362,29 @@ const TopActorsSection = ({
 
   const displayActors = actors.length > 0 ? actors : fallbackList;
 
+  useEffect(() => {
+    if (displayActors.length === 0) return;
+    castFadeAnim.setValue(0);
+    Animated.timing(castFadeAnim, {
+      toValue: 1,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [displayActors.length, castFadeAnim]);
+
   if (!loading && displayActors.length === 0) return null;
 
   return (
-    <View style={styles.container}>
+    <Animated.View
+      style={[
+        styles.container,
+        displayActors.length > 0 && {
+          opacity: castFadeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }),
+          transform: [{ translateY: castFadeAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+        },
+      ]}
+    >
       <View style={styles.headerRow}>
         <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary }]}>Top Actors</Text>
         {loading && <ActivityIndicator size="small" color={theme.colors.primary} />}
@@ -354,13 +415,13 @@ const TopActorsSection = ({
       </View>
 
       {/* Actor Bio & Filmography Modal */}
-      <Modal
+      <AnimatedSheetModal
         visible={Boolean(selectedActor)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSelectedActor(null)}
+        variant="dialog"
+        backdropColor={theme.colors.modalOverlay || 'rgba(0,0,0,0.72)'}
+        overlayStyle={{ padding: 20 }}
+        onRequestClose={handleCloseActor}
       >
-        <View style={[styles.modalBackdrop, { backgroundColor: theme.colors.modalOverlay || 'rgba(0,0,0,0.72)' }]}>
           <View
             style={[
               styles.modalCard,
@@ -398,7 +459,7 @@ const TopActorsSection = ({
                 </View>
               </View>
               <TouchableOpacity
-                onPress={() => setSelectedActor(null)}
+                onPress={handleCloseActor}
                 style={[styles.closeBtn, { backgroundColor: theme.colors.surfaceTinted || theme.colors.cardBackground, borderColor: theme.colors.cardBorder || theme.colors.border, borderWidth: 1 }]}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >
@@ -456,9 +517,8 @@ const TopActorsSection = ({
               </ScrollView>
             )}
           </View>
-        </View>
-      </Modal>
-    </View>
+      </AnimatedSheetModal>
+    </Animated.View>
   );
 };
 

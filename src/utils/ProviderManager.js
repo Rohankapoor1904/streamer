@@ -106,8 +106,15 @@ export class ProviderManager {
 
   static resolveSourceUrl(author) {
     const sources = Array.isArray(extensionManager.sources) ? extensionManager.sources : [];
-    const match = sources.find((s) => s && s.author === author)
-      || (extensionManager.activeSource && extensionManager.activeSource.author === author ? extensionManager.activeSource : null);
+    const active = extensionManager.activeSource;
+    const untrustedMatch = sources.find(
+      (s) => s && s.author === author && !ProviderManager.isTrustedInProcessSource(author, s.url)
+    );
+    if (untrustedMatch) {
+      return untrustedMatch.url || '';
+    }
+    const match = (active && active.author === author ? active : null)
+      || sources.find((s) => s && s.author === author);
     return match ? (match.url || '') : null;
   }
 
@@ -183,7 +190,8 @@ export class ProviderManager {
   async getModuleWithAuthor(providerValue, key) {
     const bundle = await extensionManager.getProviderModules(providerValue);
     const author = bundle?.sourceAuthor || extensionManager.activeSource?.author || 'vega-org';
-    return { moduleCode: bundle?.[key], author, bundle };
+    const sourceUrl = bundle?.sourceUrl || null;
+    return { moduleCode: bundle?.[key], author, sourceUrl, bundle };
   }
 
   async executeModule(
@@ -193,6 +201,7 @@ export class ProviderManager {
     args = {},
     signal,
     author,
+    sourceUrl = null,
   ) {
     const resolvedAuthor = author || extensionManager.activeSource?.author || 'vega-org';
     try {
@@ -216,7 +225,8 @@ export class ProviderManager {
         // can reach the host JS realm through constructor chains. Only allow it
         // for trusted provider sources (default vega-org repo) unless the user
         // explicitly opted in via ProviderManager.allowUntrustedInProcess.
-        if (!ProviderManager.isTrustedInProcessSource(resolvedAuthor, ProviderManager.resolveSourceUrl(resolvedAuthor))) {
+        const effectiveUrl = sourceUrl ?? ProviderManager.resolveSourceUrl(resolvedAuthor);
+        if (!ProviderManager.isTrustedInProcessSource(resolvedAuthor, effectiveUrl)) {
           console.warn(`[ProviderManager] Sandbox unavailable and source "${resolvedAuthor}" is not trusted for in-process execution; skipping ${providerValue}`);
           const blocked = new Error(
             `Provider sandbox unavailable; in-process fallback is disabled for untrusted source "${resolvedAuthor}"`,
@@ -456,29 +466,57 @@ export class ProviderManager {
       },
       kvStore: {
         get: async (key) => {
-          const raw = await AsyncStorage.getItem(getScopedKvKey(providerValue, key));
+          const raw = await AsyncStorage.getItem(getScopedKvKey(providerValue, key, resolvedAuthor));
           if (raw === null || raw === undefined) return undefined;
           try { return JSON.parse(raw); } catch { return raw; }
         },
         set: async (key, value) => {
+          const scopedKey = getScopedKvKey(providerValue, key, resolvedAuthor);
           if (value === undefined) {
-            await AsyncStorage.removeItem(getScopedKvKey(providerValue, key));
+            await AsyncStorage.removeItem(scopedKey);
             return;
           }
-          await AsyncStorage.setItem(getScopedKvKey(providerValue, key), JSON.stringify(value));
+          await AsyncStorage.setItem(scopedKey, JSON.stringify(value));
         },
         delete: async (key) => {
-          await AsyncStorage.removeItem(getScopedKvKey(providerValue, key));
+          await AsyncStorage.removeItem(getScopedKvKey(providerValue, key, resolvedAuthor));
           return true;
         },
-        keys: async () => [],
-        clear: async () => {},
+        keys: async () => {
+          const allKeys = await AsyncStorage.getAllKeys();
+          const prefix = getScopedKvKey(providerValue, '', resolvedAuthor);
+          return allKeys.filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+        },
+        clear: async () => {
+          const allKeys = await AsyncStorage.getAllKeys();
+          const prefix = getScopedKvKey(providerValue, '', resolvedAuthor);
+          const owned = allKeys.filter((k) => k.startsWith(prefix));
+          for (const k of owned) {
+            await AsyncStorage.removeItem(k);
+          }
+        },
       },
     });
 
     const moduleExports = {};
     const moduleObj = { exports: moduleExports };
     const providerGlobal = {};
+
+    const createAwaiter = () => (thisArg, _arguments, P, generator) => {
+      const adopt = (value) => (value instanceof P ? value : new P((resolve) => resolve(value)));
+      return new (P || Promise)((resolve, reject) => {
+        const fulfilled = (value) => {
+          try { step(generator.next(value)); } catch (e) { reject(e); }
+        };
+        const rejected = (value) => {
+          try { step(generator.throw(value)); } catch (e) { reject(e); }
+        };
+        const step = (result) => (
+          result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected)
+        );
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+      });
+    };
 
     const factory = this._getCompiledFactory(moduleCode);
 
@@ -493,7 +531,7 @@ export class ProviderManager {
       setInterval,
       clearInterval,
       customFetch,
-      undefined,
+      createAwaiter(),
       providerGlobal,
       undefined,
       undefined,
@@ -510,6 +548,27 @@ export class ProviderManager {
     );
 
     const exported = moduleObj.exports;
+    if (!exportName) {
+      const resolvedExports = {};
+      for (const [key, value] of Object.entries(exported || {})) {
+        if (typeof value === 'function') {
+          try {
+            resolvedExports[key] = await value({
+              ...args,
+              commonHeaders: COMMON_HEADERS,
+              signal: signal || new AbortController().signal,
+              providerContext,
+            });
+          } catch {
+            resolvedExports[key] = value;
+          }
+        } else {
+          resolvedExports[key] = value;
+        }
+      }
+      return resolvedExports;
+    }
+
     const targetFn = exported?.[exportName];
     if (typeof targetFn !== 'function') {
       throw new Error(`Provider module ${providerValue} does not export ${exportName}`);
@@ -580,7 +639,7 @@ export class ProviderManager {
   }
 
   getCatalog = async ({ providerValue }) => {
-    const catalogModule = await this.getModule(providerValue, 'catalog');
+    const { moduleCode: catalogModule, author, sourceUrl } = await this.getModuleWithAuthor(providerValue, 'catalog');
     if (!catalogModule) {
       return [];
     }
@@ -588,6 +647,11 @@ export class ProviderManager {
       const moduleExports = await this.executeModule(
         catalogModule,
         providerValue,
+        undefined,
+        {},
+        undefined,
+        author,
+        sourceUrl,
       );
       return this.requireArray(
         moduleExports?.catalog ?? [],
@@ -606,7 +670,7 @@ export class ProviderManager {
   };
 
   getGenres = async ({ providerValue }) => {
-    const catalogModule = await this.getModule(providerValue, 'catalog');
+    const { moduleCode: catalogModule, author, sourceUrl } = await this.getModuleWithAuthor(providerValue, 'catalog');
     if (!catalogModule) {
       return [];
     }
@@ -614,6 +678,11 @@ export class ProviderManager {
       const moduleExports = await this.executeModule(
         catalogModule,
         providerValue,
+        undefined,
+        {},
+        undefined,
+        author,
+        sourceUrl,
       );
       return this.requireArray(
         moduleExports?.genres ?? [],

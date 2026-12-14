@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { useWafStore } from './wafStore';
-import { buildCookieString, getCookies, pickUserAgent, deleteCookie } from './cookieManager';
+import { buildCookieString, pickUserAgent, deleteCookie } from './cookieManager';
 import { ensureJarHydrated, getJarCookieMap, deleteJarCookie, storeJarCookies, providerAuthor } from '../lib/sandbox/providerCookieJar';
 
 const isIOS = Platform.OS === 'ios';
@@ -104,15 +104,12 @@ export const openWebView = (url, options) => {
     }
 
     const authorResolvedKey = `${author}:${hostname}`;
-    const lastResolved = lastResolvedTimes.get(authorResolvedKey) || lastResolvedTimes.get(hostname) || 0;
+    const lastResolved = lastResolvedTimes.get(authorResolvedKey) || 0;
     const isFresh = Date.now() - lastResolved < 10 * 60 * 1000; // 10m freshness grace period
 
-    // Reuse valid solved cookies in the per-author jar or native store without
-    // spawning another WebView challenge unless force: true is requested.
+    // Reuse valid solved cookies only from this author's isolated jar
     await ensureJarHydrated(author);
-    const jarMap = getJarCookieMap(author, url);
-    const nativeMap = await getCookies(url);
-    const cookieMap = { ...nativeMap, ...jarMap };
+    const cookieMap = { ...getJarCookieMap(author, url) };
     const awaitedCookie = options?.waitForCookie || 'cf_clearance';
 
     if (!options?.force) {

@@ -75,7 +75,8 @@ export const getPlaybackQuality = (decodedSize, sourceQuality, tracks = []) => {
     // 3. Fallback: Parse explicit resolution from sourceQuality or stream title
     const quality = String(sourceQuality || '').trim();
     const dimensions = quality.match(/\b(\d{2,5})\s*[x×]\s*(\d{2,5})\b/i);
-    const pixels = quality.match(/\b(\d{3,4})p?\b/i);
+    const explicitPixels = quality.match(/\b(\d{3,4})[pi]\b/i);
+    const barePixels = quality.match(/\b(4320|2160|1440|1080|720|576|480|360|240|144)\b/);
     const k = quality.match(/\b(2|4|8)k\b/i);
 
     let fallback = 0;
@@ -84,8 +85,10 @@ export const getPlaybackQuality = (decodedSize, sourceQuality, tracks = []) => {
     } else if (k) {
         const mapK = { '2': 1440, '4': 2160, '8': 4320 };
         fallback = mapK[k[1]] || 2160;
-    } else if (pixels) {
-        fallback = Number(pixels[1]);
+    } else if (explicitPixels) {
+        fallback = Number(explicitPixels[1]);
+    } else if (barePixels) {
+        fallback = Number(barePixels[1]);
     }
 
     const fallbackHeight = standardHeight({ height: fallback });
@@ -156,7 +159,8 @@ export const cleanServerTitle = (stream, selectedProvider) => {
     const provider = stream.addonName || stream.providerName || selectedProvider || '';
 
     if (provider) {
-        const prefixRegex = new RegExp(`^${provider}\\s*[•·\\-|]\\s*`, 'i');
+        const escapedProvider = String(provider).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const prefixRegex = new RegExp(`^${escapedProvider}\\s*[•·\\-|]\\s*`, 'i');
         if (prefixRegex.test(raw)) {
             const stripped = raw.replace(prefixRegex, '').trim();
             if (stripped.length > 0) return stripped;

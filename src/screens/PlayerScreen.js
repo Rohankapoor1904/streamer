@@ -98,7 +98,6 @@ import {
     clamp,
     extractBaseMediaId,
     INDICATOR_HIDE_MS,
-    extractLangCode,
     ERROR_DEBOUNCE_MIDPLAY_MS,
     ERROR_DEBOUNCE_INITIAL_MS,
     getGatewaySessionFromUrl,
@@ -122,12 +121,12 @@ import {
     SEEK_COALESCE_DEBOUNCE_MS,
     SEEK_BUFFER_GRACE_MS,
     SEEK_SETTLE_TIMEOUT_MS,
+    MINOR_BUFFER_DIP_THRESHOLD,
     GATEWAY_HOST_KEY,
     parseGatewayTarget,
     EMBEDDED_GATEWAY_HOST,
     buildGatewayTorrentUrl,
     TV_INTERACTION_DEBOUNCE_MS,
-    CONTENT_FIT_MODES,
     CONTENT_FIT_LABELS,
     DOUBLE_TAP_WINDOW_MS,
     DOUBLE_TAP_DELAY_MS,
@@ -139,6 +138,9 @@ import {
     evaluateSeekArrival,
     shouldShowMidPlayBuffering,
     shouldSuppressStallRecovery,
+    NO_VLC_RETRY_STATE,
+    markVlcStreamLoaded,
+    decideVlcPlaybackRecovery,
     canSeekPlaybackStream,
     computeVlcSeekRatio,
     INITIAL_PROXY_FALLBACK_MS,
@@ -165,6 +167,7 @@ import {
     shouldPrefetchNextEpisode,
 } from './player/nextEpisodeHelpers';
 import { registerProxiedStream, unregisterProxiedStream, isLocalProxyUrl } from '../utils/localStreamProxy';
+import AnimatedSheetModal from '../components/AnimatedSheetModal';
 
 // --- VLC Player ----------------------------------------------------------------
 let VlcPlayer = null;
@@ -260,6 +263,8 @@ export default function PlayerScreen() {
 
     const [selectedQuality, setSelectedQuality] = useState(initialQuality);
     const [streamsList, setStreamsList] = useState(availableStreams || []);
+    const streamsListRef = useRef(streamsList);
+    streamsListRef.current = streamsList;
     const [activeStreamUrl, setActiveStreamUrl] = useState(url || '');
     const [activeHeaders, setActiveHeaders] = useState(route.params?.headers || null);
     const prevRouteUrlRef = useRef(url || '');
@@ -728,7 +733,9 @@ export default function PlayerScreen() {
                     } catch (_) {}
                 }
                 if (active && Array.isArray(fetched) && fetched.length > 0) {
+                    if (streamsListRef.current.length > 1) return;
                     const activeUrlNow = safeUrlRef.current || '';
+                    const activeSession = activeUrlNow ? getGatewaySessionFromUrl(activeUrlNow) : null;
                     const latestParams = routeParamsRef.current || {};
                     const pref = latestParams?.selectedStream || latestParams?.stream || {
                         quality: latestParams?.quality,
@@ -737,14 +744,36 @@ export default function PlayerScreen() {
                         addonName: latestParams?.targetProviderName || latestParams?.targetAddonName,
                     };
                     let matchedIdx = activeUrlNow
-                        ? fetched.findIndex((s) => s && (s.url === activeUrlNow || s.link === activeUrlNow))
+                        ? fetched.findIndex((s) => {
+                            if (!s) return false;
+                            if (s.url === activeUrlNow || s.link === activeUrlNow) return true;
+                            if (activeSession?.infoHash && s.infoHash && String(s.infoHash).toLowerCase() === activeSession.infoHash.toLowerCase()) {
+                                if (activeSession.fileIdx !== null && activeSession.fileIdx !== undefined && s.fileIdx !== undefined && s.fileIdx !== null) {
+                                    return Number(s.fileIdx) === Number(activeSession.fileIdx);
+                                }
+                                return true;
+                            }
+                            return false;
+                        })
                         : -1;
-                    if (matchedIdx < 0) {
-                        const picked = pickPreferredStream(fetched, pref);
-                        matchedIdx = picked ? fetched.indexOf(picked) : 0;
-                    }
                     if (matchedIdx >= 0) setSelectedStreamIndex(matchedIdx);
-                    setStreamsList(prev => (prev.length <= 1 ? fetched : prev));
+                    if (matchedIdx >= 0) {
+                        setStreamsList(prev => (prev.length <= 1 ? fetched : prev));
+                    } else if (activeUrlNow) {
+                        const existingSingle = streamsListRef.current.length === 1 ? streamsListRef.current[0] : null;
+                        if (existingSingle) {
+                            setSelectedStreamIndex(0);
+                            setStreamsList(prev => (prev.length <= 1 ? [existingSingle, ...fetched] : prev));
+                        } else {
+                            setSelectedStreamIndex(-1);
+                            setStreamsList(prev => (prev.length <= 1 ? fetched : prev));
+                        }
+                    } else {
+                        const picked = pickPreferredStream(fetched, pref);
+                        const pickedIdx = picked ? fetched.indexOf(picked) : 0;
+                        setSelectedStreamIndex(pickedIdx >= 0 ? pickedIdx : 0);
+                        setStreamsList(prev => (prev.length <= 1 ? fetched : prev));
+                    }
                 }
             } catch (_) {}
         };
@@ -803,6 +832,8 @@ export default function PlayerScreen() {
     const [isBuffering, setIsBuffering] = useState(true);
     const bufferingTimerRef = useRef(null);
     const lastBufferRateRef = useRef(100);
+    const lastBufferEventMsRef = useRef(0);
+    const playbackRetryRef = useRef(NO_VLC_RETRY_STATE);
     // SEEK FIX: mirrors of buffering state readable synchronously inside VLC
     // callbacks, used by the liveness-driven spinner dismissal in onVlcProgress.
     const isBufferingRef = useRef(true);
@@ -870,6 +901,10 @@ export default function PlayerScreen() {
         if (vlcDurationRef.current >= 300 || (metaDur <= 0 && vlcDurationRef.current > 0)) {
             return vlcDurationRef.current;
         }
+        // Trust real native VLC duration once loaded even for < 5m videos so metadata runtime never locks short clips
+        if (vlcNativeDurationRef.current > 0) {
+            return vlcNativeDurationRef.current;
+        }
         // If metadata runtime is available (e.g. 45 min episode), prioritize it over an incomplete/partial VLC duration (< 300s)
         if (metaDur > 0) {
             return metaDur;
@@ -885,12 +920,11 @@ export default function PlayerScreen() {
         getEffectiveDurationRef.current = getEffectiveDuration;
     }, [getEffectiveDuration]);
 
-    // Seed duration from metadata / runtime for download-only or progressive streams
-    // so seeking, remaining time, and scrubber display are available immediately.
+    // Seed display duration from metadata / runtime for download-only or progressive streams
+    // without polluting vlcDurationRef (which represents real VLC-reported duration).
     useEffect(() => {
         const fallbackDur = resolveMetaDurationSeconds();
-        if (fallbackDur > 0 && vlcDurationRef.current <= 0) {
-            vlcDurationRef.current = fallbackDur;
+        if (fallbackDur > 0 && vlcNativeDurationRef.current <= 0 && durationRef.current <= 0) {
             setDuration(fallbackDur);
         }
     }, [resolveMetaDurationSeconds]);
@@ -910,7 +944,7 @@ export default function PlayerScreen() {
     const [isControlsVisible, setIsControlsVisible] = useState(true);
     const [isLocked, setIsLocked] = useState(false);
     const isLockedRef = useRef(false);
-    useEffect(() => { isLockedRef.current = isLocked; }, [isLocked]);
+    isLockedRef.current = isLocked;
     const isControlsVisibleRef = useRef(true);
     useEffect(() => {
         isControlsVisibleRef.current = isControlsVisible;
@@ -944,6 +978,7 @@ export default function PlayerScreen() {
         duration: effectiveDuration,
     });
     const [dismissedNextEpKey, setDismissedNextEpKey] = useState(null);
+    const dismissedNextEpKeyRef = useRef(null);
     const nextEpKey = useMemo(() => {
         if (!nextEpisodeObj) return null;
         const s = nextEpisodeObj.season ?? currentSeason ?? 1;
@@ -952,7 +987,10 @@ export default function PlayerScreen() {
     }, [nextEpisodeObj, currentSeason, currentEpisode]);
     const isNextEpDismissed = Boolean(nextEpKey && dismissedNextEpKey === nextEpKey);
     const handleDismissNextEp = useCallback(() => {
-        if (nextEpKey) setDismissedNextEpKey(nextEpKey);
+        if (nextEpKey) {
+            dismissedNextEpKeyRef.current = nextEpKey;
+            setDismissedNextEpKey(nextEpKey);
+        }
         if (autoNextCancelRef.current) autoNextCancelRef.current();
     }, [nextEpKey]);
 
@@ -977,6 +1015,7 @@ export default function PlayerScreen() {
     const showQuickToastRef = useRef(null);
     const showQuickToastProxy = useCallback((msg, icon) => showQuickToastRef.current?.(msg, icon), []);
     const resetZoomRef = useRef(null);
+    const onBeforeContentFitChangeProxy = useCallback(() => resetZoomRef.current?.(), []);
     const {
         contentFit,
         contentFitRestorePosRef,
@@ -990,17 +1029,15 @@ export default function PlayerScreen() {
         initialContentFit: 'cover',
         initialSpeedIndex: 2,
         showQuickToast: showQuickToastProxy,
-        onBeforeContentFitChange: () => resetZoomRef.current?.(),
+        onBeforeContentFitChange: onBeforeContentFitChangeProxy,
     });
     const {
         externalSubtitleUri,
         externalSubtitleName,
         selectedTextTrack,
-        setSelectedTextTrack,
         subtitleMenuOpen,
         setSubtitleMenuOpen,
         availableTextTracks,
-        setAvailableTextTracks,
         pickExternalSubtitle,
         clearExternalSubtitle,
         disableSubtitles,
@@ -1022,13 +1059,14 @@ export default function PlayerScreen() {
         preferredAudioLangRef,
         selectedVlcAudioTrack,
         setSelectedVlcAudioTrack,
+        vlcAudioTrackProp,
         availableAudioTracks,
-        setAvailableAudioTracks,
         selectedAudioIndex,
         setSelectedAudioIndex,
         audioLanguages,
         audioUrl,
         rememberAudioTrack,
+        selectDefaultAudioTrack,
         syncLoadedTracks,
         resetTracksForStreamSwitch,
     } = usePlayerTracks({
@@ -1045,7 +1083,10 @@ export default function PlayerScreen() {
     });
     // Long-press the centre play/pause button to temporarily play at 2x.
     const [isBoosting, setIsBoosting] = useState(false);
+    const isBoostingRef = useRef(false);
+    const boostActivatedRef = useRef(false);
     const boostTimerRef = useRef(null);
+    const boostResetTimerRef = useRef(null);
     const boostRestoreIndexRef = useRef(2);
     const boostToastAnim = useRef(new Animated.Value(0)).current;
     // While locked, the screen is otherwise inert. Tapping it shows a floating
@@ -1376,6 +1417,7 @@ export default function PlayerScreen() {
         isSeekingRef.current = true;
         lastSeekIssuedMsRef.current = nowMs;
         lastProgressRealTimeMsRef.current = nowMs;
+        lastBufferEventMsRef.current = nowMs;
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
         seekTimeoutRef.current = setTimeout(() => {
             if (seekGenerationRef.current === guardGen) {
@@ -1506,6 +1548,7 @@ export default function PlayerScreen() {
         setLoadProgress(0);
         setTorrentStats(null);
         lastBufferRateRef.current = 100;
+        lastBufferEventMsRef.current = 0;
         localInitialBufferSkippedRef.current = false;
         liveProgressStreakRef.current = 0;
         if (bufferingTimerRef.current) {
@@ -1553,6 +1596,11 @@ export default function PlayerScreen() {
     // Counts how many times onVlcError has auto-retried the connection for the
     // current gateway stream (reset when URL changes or user manually retries).
     const autoRetryCountRef = useRef(0);
+    // Caps automatic provider/addon stream refreshes across same-URL and new-URL
+    // failures; only resets when playback genuinely starts or user manually retries/switches.
+    const MAX_AUTO_REFRESHES = 2;
+    const autoRefreshCountRef = useRef(0);
+    const externalPlayLaunchedRef = useRef(false);
     // Holds the latest handleClose so the BackHandler effect can use a stable
     // ref (avoids removing/re-adding the listener on every currentTime tick).
     const handleCloseRef = useRef(null);
@@ -1592,12 +1640,14 @@ export default function PlayerScreen() {
     // back-stack and re-fire on a different screen.
     useEffect(() => () => {
         if (boostTimerRef.current) clearTimeout(boostTimerRef.current);
+        if (boostResetTimerRef.current) clearTimeout(boostResetTimerRef.current);
         if (unlockHideTimerRef.current) clearTimeout(unlockHideTimerRef.current);
         if (timelineSeekRafRef.current !== null) {
             cancelAnimationFrame(timelineSeekRafRef.current);
             timelineSeekRafRef.current = null;
         }
         boostTimerRef.current = null;
+        boostResetTimerRef.current = null;
         unlockHideTimerRef.current = null;
     }, []);
 
@@ -1679,6 +1729,7 @@ export default function PlayerScreen() {
     }, [isResolvingNextEp, resolvingBannerAnim]);
 
     const unlockPlayer = useCallback(() => {
+        isLockedRef.current = false;
         setIsLocked(false);
         setShowUnlockHint(false);
         if (unlockHideTimerRef.current) {
@@ -2194,7 +2245,7 @@ export default function PlayerScreen() {
             // not rip the torrent session out from under the native trimmer.
             const unmountUrl = safeUrlRef.current;
             const unmountRouteId = routeIdRef.current;
-            if (!trimActiveRef.current) destroyGatewaySession(unmountUrl);
+            if (!trimActiveRef.current && !externalPlayLaunchedRef.current) destroyGatewaySession(unmountUrl);
             // FIX[1]: clear ALL timers on unmount — including errorDebounceRef
             // which was previously the only one not cleaned up.
             cancelErrorDebounce();
@@ -2483,7 +2534,8 @@ export default function PlayerScreen() {
         try {
             const fileName = `streamer_snapshot_${Date.now()}.png`;
             const dir = FileSystem.cacheDirectory || '';
-            const targetPath = `${dir}${fileName}`;
+            const targetUri = `${dir}${fileName}`;
+            const snapshotPath = targetUri.replace(/^file:\/\//i, '');
 
             // Trigger camera flash animation
             snapshotFlashAnim.setValue(1);
@@ -2496,9 +2548,9 @@ export default function PlayerScreen() {
             if (typeof vlcPlayerRef.current.snapshot !== 'function') {
                 throw new Error('Snapshot is not supported by this player build');
             }
-            vlcPlayerRef.current.snapshot(targetPath);
+            vlcPlayerRef.current.snapshot(snapshotPath);
             await new Promise(resolve => setTimeout(resolve, 350));
-            const info = await FileSystem.getInfoAsync(targetPath);
+            const info = await FileSystem.getInfoAsync(targetUri);
             if (!info.exists || info.size === 0) {
                 throw new Error('The player did not create a snapshot file');
             }
@@ -2509,7 +2561,7 @@ export default function PlayerScreen() {
             if (!permission.granted) {
                 throw new Error('Photo permission was not granted');
             }
-            await MediaLibrary.createAssetAsync(targetPath);
+            await MediaLibrary.createAssetAsync(targetUri);
             showQuickToast('Snapshot saved to gallery', 'camera');
         } catch (err) {
             console.warn('[PlayerScreen] snapshot failed:', err);
@@ -2578,7 +2630,8 @@ export default function PlayerScreen() {
             sleepModalOpen ||
             onlineSubOpen ||
             trimModalOpen ||
-            isBuffering
+            isBuffering ||
+            isBoosting
         ) {
             return undefined;
         }
@@ -2606,6 +2659,7 @@ export default function PlayerScreen() {
         onlineSubOpen,
         trimModalOpen,
         isBuffering,
+        isBoosting,
         lastInteraction,
     ]);
 
@@ -2821,6 +2875,7 @@ export default function PlayerScreen() {
         overlayDismissedRef.current = true;
         overlayDismissedAtRef.current = Date.now();
         lastProgressRealTimeMsRef.current = Date.now();
+        lastBufferEventMsRef.current = Date.now();
 
         if (overlayDismissTimerRef.current) {
             clearTimeout(overlayDismissTimerRef.current);
@@ -2907,7 +2962,10 @@ export default function PlayerScreen() {
         // lives in onVlcProgress where the position genuinely advances.
         cancelErrorDebounce();
         cancelAutoRetry();
-        lastProgressRealTimeMsRef.current = Date.now();
+        const nowPlayingMs = Date.now();
+        lastProgressRealTimeMsRef.current = nowPlayingMs;
+        lastBufferEventMsRef.current = nowPlayingMs;
+        playbackRetryRef.current = markVlcStreamLoaded(playbackRetryRef.current, effectiveVlcUrl || safeUrl, nowPlayingMs);
         clearBufferingUi();
         // If VLC dropped the initial onLoad seek (or waited for playback clock start),
         // issue/re-issue the resume seek right as playback starts, respecting network cache delay.
@@ -2958,21 +3016,19 @@ export default function PlayerScreen() {
         // any pending error debounce so the error card never flashes briefly.
         cancelErrorDebounce();
         cancelAutoRetry();
+        playbackRetryRef.current = markVlcStreamLoaded(playbackRetryRef.current, effectiveVlcUrl || safeUrl, Date.now());
         if (typeof meta?.isSeekable === 'boolean') {
             isVlcSeekableRef.current = meta.isSeekable;
         }
         const durMs = meta?.duration || 0;
         const dur = durMs / 1000; // VLC always reports duration in milliseconds
+        const metaDur = resolveMetaDurationSeconds();
         if (dur > 0) {
             vlcNativeDurationRef.current = dur;
-        }
-        const metaDur = resolveMetaDurationSeconds();
-        if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
-            setDuration(dur);
             vlcDurationRef.current = dur;
-        } else if (metaDur > 0 && vlcDurationRef.current <= 0) {
+            setDuration(dur);
+        } else if (metaDur > 0 && durationRef.current <= 0) {
             setDuration(metaDur);
-            vlcDurationRef.current = metaDur;
         }
         const h = meta?.videoHeight || meta?.videoSize?.height || 0;
         const w = meta?.videoWidth || meta?.videoSize?.width || 0;
@@ -3024,9 +3080,9 @@ export default function PlayerScreen() {
         );
         const targetPos = Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
             ? effectiveStartTime
-            : (savedPositionRef.current || savedPosition || 0);
+            : (savedPositionRef.current || 0);
 
-        const effectiveDur = dur > 0 ? dur : getEffectiveDuration();
+        const effectiveDur = dur > 0 ? dur : getEffectiveDurationRef.current();
         if (!initialSeekDoneRef.current && effectiveDur > 0) {
             if (targetPos > 2 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 pendingResumeTargetRef.current = targetPos;
@@ -3057,7 +3113,7 @@ export default function PlayerScreen() {
             }
         }
         syncLoadedTracks(meta);
-    }, [startTime, savedPosition, cancelErrorDebounce, cancelAutoRetry, dismissInitialOverlay, settings, getEffectiveDuration, resolveMetaDurationSeconds, syncLoadedTracks]);
+    }, [startTime, effectiveVlcUrl, safeUrl, cancelErrorDebounce, cancelAutoRetry, dismissInitialOverlay, settings, resolveMetaDurationSeconds, syncLoadedTracks]);
 
 
     const onVlcProgress = useCallback((data) => {
@@ -3089,10 +3145,8 @@ export default function PlayerScreen() {
         ) {
             if (dur > 0) {
                 vlcNativeDurationRef.current = dur;
-                if (dur >= 300 || resolveMetaDurationSeconds() <= 0) {
-                    vlcDurationRef.current = dur;
-                    setDuration(dur);
-                }
+                vlcDurationRef.current = dur;
+                setDuration(dur);
             }
             return;
         }
@@ -3144,6 +3198,10 @@ export default function PlayerScreen() {
             hasReceivedProgressRef.current = true;
             isFirstFrameRenderedRef.current = true;
             isStreamSwitchPendingRef.current = false;
+            playbackRetryRef.current = markVlcStreamLoaded(playbackRetryRef.current, effectiveVlcUrl || safeUrl, Date.now());
+            if (ct > 2 || progressTicksRef.current >= 4) {
+                autoRefreshCountRef.current = 0;
+            }
             if (progressTicksRef.current >= 4 && prevStreamSnapshotRef.current) {
                 prevStreamSnapshotRef.current = null;
                 setCanRevertPreviousStream((prev) => (prev ? false : prev));
@@ -3156,7 +3214,7 @@ export default function PlayerScreen() {
             vlcNativeDurationRef.current = dur;
         }
 
-        const effectiveDur = dur > 0 ? dur : getEffectiveDuration();
+        const effectiveDur = dur > 0 ? dur : getEffectiveDurationRef.current();
         if (!initialSeekDoneRef.current && effectiveDur > 0 && !manualSeekPerformedRef.current) {
             const effectiveStartTime = resolveExplicitStartTime(
                 explicitStartTimeRef.current,
@@ -3166,7 +3224,7 @@ export default function PlayerScreen() {
             );
             const targetPos = Number.isFinite(effectiveStartTime) && effectiveStartTime > 0
                 ? effectiveStartTime
-                : (savedPositionRef.current || savedPosition || 0);
+                : (savedPositionRef.current || 0);
             if (targetPos > 2 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 pendingResumeTargetRef.current = targetPos;
                 if (dur > 0 && isVlcSeekableRef.current !== false) {
@@ -3246,6 +3304,14 @@ export default function PlayerScreen() {
             return;
         }
 
+        if (isDraggingTimelineRef.current) {
+            // User is actively scrubbing the timeline: keep VLC's live progress ref
+            // updated for accurate pre-seek startPos without overwriting drag preview.
+            lastProgressTimeRef.current = ct;
+            if (dur > 0) { setDuration(dur); vlcDurationRef.current = dur; }
+            return;
+        }
+
         if (isSeekingRef.current) {
             // VLC is catching up to seekTargetRef — release promptly once it
             // lands on target or its preceding GOP keyframe so progress doesn't
@@ -3319,10 +3385,9 @@ export default function PlayerScreen() {
             prematureEndCountRef.current = 0;
         }
         const metaDur = resolveMetaDurationSeconds();
-        if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
+        if (dur > 0) {
+            vlcNativeDurationRef.current = dur;
             vlcDurationRef.current = dur;
-        } else if (metaDur > 0 && vlcDurationRef.current <= 0) {
-            vlcDurationRef.current = metaDur;
         }
 
         // FIX[8]: if a previous error card was shown but the stream self-recovered
@@ -3354,9 +3419,9 @@ export default function PlayerScreen() {
             if (shouldUpdate) {
                 lastProgressUpdateMsRef.current = nowMs;
                 setCurrentTime(ct);
-                if (dur >= 300 || (metaDur <= 0 && dur > 0)) {
+                if (dur > 0) {
                     setDuration(dur);
-                } else if (metaDur > 0 && duration <= 0) {
+                } else if (metaDur > 0 && durationRef.current <= 0) {
                     setDuration(metaDur);
                 }
             }
@@ -3375,15 +3440,15 @@ export default function PlayerScreen() {
                 saveCurrentProgressRef.current?.(ct, dur, true);
             }, 0);
         }
-    }, [routeId, safeUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, savedPosition, cancelErrorDebounce, cancelAutoRetry, clearBufferingUi, dismissInitialOverlay, hasLandedAtResumeTarget, getEffectiveDuration, resolveMetaDurationSeconds, duration]);
+    }, [routeId, safeUrl, effectiveVlcUrl, title, mediaTitle, poster, finalBackground, currentSeason, currentEpisode, isSeries, startTime, cancelErrorDebounce, cancelAutoRetry, clearBufferingUi, dismissInitialOverlay, hasLandedAtResumeTarget, resolveMetaDurationSeconds]);
 
     const onVlcBuffer = useCallback((data) => {
         // VLC sends { bufferRate: float(0-100) } — NOT an isBuffering bool.
-        // bufferRate < 100 means still filling the buffer; 100 means ready.
+        const prevBufferRate = lastBufferRateRef.current;
         const bufferRate = data?.bufferRate !== undefined ? Number(data.bufferRate) : 0;
         const normalizedBufferRate = Number.isFinite(bufferRate)
             ? clamp(bufferRate, 0, 100)
-            : lastBufferRateRef.current;
+            : prevBufferRate;
         const buffering = normalizedBufferRate < 100;
         lastBufferRateRef.current = normalizedBufferRate;
 
@@ -3394,8 +3459,16 @@ export default function PlayerScreen() {
             cancelAutoRetry();
         }
 
-        const roundedBufferRate = Math.round(normalizedBufferRate);
         const nowBufMs = Date.now();
+        if (
+            normalizedBufferRate > prevBufferRate ||
+            (normalizedBufferRate !== prevBufferRate && prevBufferRate >= 100) ||
+            normalizedBufferRate >= 100
+        ) {
+            lastBufferEventMsRef.current = nowBufMs;
+        }
+
+        const roundedBufferRate = Math.round(normalizedBufferRate);
         const shouldCommitLoadProgress =
             roundedBufferRate !== lastCommittedLoadProgressRef.current &&
             (!overlayDismissedRef.current || isControlsVisibleRef.current) &&
@@ -3412,7 +3485,8 @@ export default function PlayerScreen() {
         }
 
         // Once the overlay is dismissed, only show mid-play spinner if progress has
-        // genuinely stalled (not while audio & video are advancing cleanly post-seek).
+        // genuinely stalled (not while audio & video are advancing cleanly post-seek,
+        // and not when bufferRate briefly flutters between 90-100 during playback).
         if (overlayDismissedRef.current) {
             if (!resumeStallWatchdogRef.current) {
                 if (buffering) {
@@ -3424,9 +3498,17 @@ export default function PlayerScreen() {
                         localInitialBufferSkippedRef.current = true;
                         return;
                     }
+                    // Ignore minor high-water dips (90-99%) while playback progress is advancing
+                    // so isBuffering never toggles rapidly on normal cache jitter.
+                    if (
+                        normalizedBufferRate >= MINOR_BUFFER_DIP_THRESHOLD &&
+                        (nowBufMs - lastProgressRealTimeMsRef.current) < 2500
+                    ) {
+                        return;
+                    }
                     if (!bufferingTimerRef.current && pendingSeekTimerRef.current === null && !isSeekingRef.current) {
                         const sinceLastSeekMs = lastSeekIssuedMsRef.current > 0
-                            ? Math.max(0, Date.now() - lastSeekIssuedMsRef.current)
+                            ? Math.max(0, nowBufMs - lastSeekIssuedMsRef.current)
                             : Infinity;
                         if (sinceLastSeekMs < SEEK_BUFFER_GRACE_MS) {
                             return;
@@ -3452,7 +3534,12 @@ export default function PlayerScreen() {
                             }
                         }, bufferingDebounceMs);
                     }
-                } else {
+                } else if (
+                    isBufferingRef.current ||
+                    isStallBufferingRef.current ||
+                    bufferingTimerRef.current ||
+                    pausedSeekBufferTimeoutRef.current
+                ) {
                     clearBufferingUi();
                 }
             } else if (!buffering && !isStallBufferingRef.current) {
@@ -3559,6 +3646,10 @@ export default function PlayerScreen() {
 
     const refreshCurrentStream = useCallback(async (force = false) => {
         if (isRefreshingStreamRef.current) return false;
+        if (!force && autoRefreshCountRef.current >= MAX_AUTO_REFRESHES) {
+            console.log(`[PlayerScreen] refreshCurrentStream: Auto-refresh limit (${MAX_AUTO_REFRESHES}) reached, surfacing error`);
+            return false;
+        }
         const requestId = streamRefreshRequestRef.current + 1;
         streamRefreshRequestRef.current = requestId;
         // GUARD: If playback has already started and is active, DO NOT refresh and interrupt the user!
@@ -3566,6 +3657,9 @@ export default function PlayerScreen() {
         if (!force && hasPlaybackStarted && isPlayingRef.current) {
             console.log('[PlayerScreen] refreshCurrentStream: Playback is already active, ignoring refresh request');
             return false;
+        }
+        if (!force) {
+            autoRefreshCountRef.current += 1;
         }
         const carryPos = Math.max(0, seekPositionRef.current || lastProgressTimeRef.current || currentTimeRef.current || 0);
         const provider = route.params?.targetProvider;
@@ -3885,10 +3979,10 @@ export default function PlayerScreen() {
         }
 
         // If the stream never started playing (e.g. expired direct link from Continue Watching),
-        // automatically attempt to refresh the stream link from provider/addons!
-        if (!isLocalTarget && !hasStartedPlayback && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
+        // automatically attempt to refresh the stream link from provider/addons (capped at MAX_AUTO_REFRESHES)!
+        if (!isLocalTarget && !hasStartedPlayback && autoRefreshCountRef.current < MAX_AUTO_REFRESHES && (route.params?.targetProvider || route.params?.targetAddonId || (addons && addons.length > 0) || getInbuiltAddons().length > 0)) {
             cancelErrorDebounce();
-            console.log('[PlayerScreen] Initial stream failed/expired, attempting automatic stream refresh');
+            console.log(`[PlayerScreen] Initial stream failed/expired, attempting automatic stream refresh (${autoRefreshCountRef.current + 1}/${MAX_AUTO_REFRESHES})`);
             refreshCurrentStream().then((refreshed) => {
                 if (!refreshed) {
                     startErrorDebounce();
@@ -3917,6 +4011,8 @@ export default function PlayerScreen() {
             prematureEndTimerRef.current = null;
         }
         autoRetryCountRef.current = 0; // manual retry resets auto-retry budget
+        autoRefreshCountRef.current = 0; // manual retry resets auto-refresh budget
+        playbackRetryRef.current = NO_VLC_RETRY_STATE;
         prematureEndCountRef.current = 0;
         lastPrematureEndCtRef.current = 0;
 
@@ -3997,6 +4093,7 @@ export default function PlayerScreen() {
         isSeekingRef.current = false;
         manualSeekPerformedRef.current = false;
         autoRetryCountRef.current = 0; // new source = fresh auto-retry budget
+        playbackRetryRef.current = NO_VLC_RETRY_STATE;
         prematureEndCountRef.current = 0;
         lastPrematureEndCtRef.current = 0;
         exitProgressPersistedRef.current = false;
@@ -4102,128 +4199,92 @@ export default function PlayerScreen() {
             resumeGatewaySession(safeUrl).catch(() => {});
         }
 
-        const dur = vlcDurationRef.current;
         const baselinePos = lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : seekPositionRef.current;
-        const effectiveNudgePos = Math.max(baselinePos, isSeekingRef.current ? (seekTargetRef.current || 0) : 0);
+        const stallRecoveryThresholdMs = isLocalFileRef.current ? 6000 : (Platform.isTV ? 20000 : 16000);
 
-        if (!forceFullRemount && isGatewayStream) {
-            // SEEK FIX (stuck / jump-back loop): a torrent stream that stalls after a
-            // seek is starving for pieces; VLC's socket is alive and just waiting.
-            // The old "soft seek nudge" flushed VLC's buffer, re-opened the Range
-            // request and snapped back to the previous keyframe (the 2-3 s rewind),
-            // played the few seconds already downloaded, starved again and repeated.
-            // Instead: keep the spinner, let the gateway deliver, and only remount
-            // if NO progress at all arrives for a long window (dead socket / gateway
-            // restart). The stall interval re-arms this if playback stalls again.
-            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
-            const gatewayWaitMs = Platform.isTV ? 20000 : 15000;
-            resumeStallWatchdogRef.current = setTimeout(() => {
-                resumeStallWatchdogRef.current = null;
-                if (!isMountedRef.current) return;
-                const sinceProgressMs = Date.now() - lastProgressRealTimeMsRef.current;
-                if (sinceProgressMs < gatewayWaitMs - 1000) {
-                    // Data flowed during the wait window -> no remount.
-                    if (sinceProgressMs < 2500) clearBufferingUi();
-                    return;
-                }
-                handleResumeStall(true);
-            }, gatewayWaitMs);
-            return;
-        }
+        if (!forceFullRemount) {
+            // Never interrupt active libVLC downloads with a soft seek nudge (which flushes
+            // libVLC's buffer and tears down the active HTTP socket). While bufferRate < 100
+            // or buffer events are still advancing, let libVLC refill cleanly and only reload
+            // if BOTH playback progress AND buffer refill stay completely frozen.
+            const nowStallMs = Date.now();
+            const sinceProgressMs = nowStallMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
+            const lastBufMs = lastBufferEventMsRef.current > 0
+                ? lastBufferEventMsRef.current
+                : Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
+            const sinceBufferMs = nowStallMs - lastBufMs;
+            const bufferActivelyRefilling = lastBufferRateRef.current < 100 && sinceBufferMs < stallRecoveryThresholdMs;
 
-        const isProxyStream = isLocalProxyUrl(safeUrl) || isLocalProxyUrl(activeProxyUrlRef.current);
-        const nowStallMs = Date.now();
-        const isRecentlySeeked = lastSeekIssuedMsRef.current > 0 && (nowStallMs - lastSeekIssuedMsRef.current) < 12000;
-        const isActivelyDownloading = lastBufferRateRef.current < 100 && (nowStallMs - lastProgressRealTimeMsRef.current) < 12000;
-        if (!forceFullRemount && (isProxyStream || isRecentlySeeked || isActivelyDownloading)) {
-            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
-            const refillWaitMs = Platform.isTV ? 14000 : 11000;
-            resumeStallWatchdogRef.current = setTimeout(() => {
-                resumeStallWatchdogRef.current = null;
-                if (!isMountedRef.current) return;
-                const sinceProgressMs = Date.now() - lastProgressRealTimeMsRef.current;
-                if (sinceProgressMs < refillWaitMs - 1000) {
-                    if (sinceProgressMs < 2500) clearBufferingUi();
-                    return;
-                }
-                handleResumeStall(true);
-            }, refillWaitMs);
-            return;
-        }
-
-        if (!forceFullRemount && dur > 0 && vlcNativeDurationRef.current > 0 && isVlcSeekableRef.current !== false && effectiveNudgePos > 3) {
-            // Step 1: Soft seek nudge forces libVLC to open a fresh HTTP Range request socket without remounting surface.
-            // Guarded to effectiveNudgePos > 3 so early startup buffering never snaps back to 00:00 keyframe.
-            seekSeqRef.current += 1;
-            const nowMs = Date.now();
-            lastSeekIssuedMsRef.current = nowMs;
-            lastProgressRealTimeMsRef.current = nowMs;
-            const ratio = computeVlcSeekRatio({
-                targetSec: effectiveNudgePos,
-                nativeDuration: vlcNativeDurationRef.current,
-                effectiveDuration: dur,
-                seq: seekSeqRef.current,
-                stepEpsilon: 1e-8,
-            });
-            if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
-                try { vlcPlayerRef.current.seek(ratio); } catch (_) {}
-            }
-
-            // Give the soft seek nudge 6 seconds (> 3000ms network-caching); only remount if still genuinely stalled.
-            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
-            resumeStallWatchdogRef.current = setTimeout(() => {
-                resumeStallWatchdogRef.current = null;
-                const checkNowMs = Date.now();
-                const hasAdvanced = Math.abs(lastProgressTimeRef.current - baselinePos) > 0.25 &&
-                    (checkNowMs - lastProgressRealTimeMsRef.current) < 2500;
-                if (hasAdvanced) {
-                    clearBufferingUi();
-                    return;
-                }
-                if (checkNowMs - resumeWatchdogStartTimeRef.current > 5000) {
+            if (bufferActivelyRefilling || sinceProgressMs < stallRecoveryThresholdMs || sinceBufferMs < stallRecoveryThresholdMs) {
+                const remainingProgressMs = Math.max(0, stallRecoveryThresholdMs - sinceProgressMs);
+                const remainingBufferMs = Math.max(0, stallRecoveryThresholdMs - sinceBufferMs);
+                const waitMs = Math.max(2500, Math.min(stallRecoveryThresholdMs, Math.max(remainingProgressMs, remainingBufferMs)));
+                if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
+                resumeStallWatchdogRef.current = setTimeout(() => {
+                    resumeStallWatchdogRef.current = null;
+                    if (!isMountedRef.current || !isPlayingRef.current) return;
+                    const checkNowMs = Date.now();
+                    const checkSinceProgressMs = checkNowMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
+                    const checkSinceBufferMs = checkNowMs - (lastBufferEventMsRef.current || lastProgressRealTimeMsRef.current);
+                    const hasAdvanced = Math.abs(lastProgressTimeRef.current - baselinePos) > 0.25 &&
+                        checkSinceProgressMs < 2500;
+                    if (hasAdvanced || checkSinceProgressMs < 2500) {
+                        clearBufferingUi();
+                        return;
+                    }
+                    if (lastBufferRateRef.current < 100 && checkSinceBufferMs < stallRecoveryThresholdMs) {
+                        // Buffer is still actively filling — stay alive without remounting.
+                        handleResumeStall(false);
+                        return;
+                    }
                     handleResumeStall(true);
-                }
-            }, 6000);
-        } else if (!forceFullRemount) {
-            // Playback just started (<= 3s) or native duration isn't parsed yet: wait for buffer refill
-            // instead of issuing a 00:00 seek nudge that loops playback back to the start.
-            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
-            resumeStallWatchdogRef.current = setTimeout(() => {
-                resumeStallWatchdogRef.current = null;
-                if (!isMountedRef.current) return;
-                const checkNowMs = Date.now();
-                if ((checkNowMs - lastProgressRealTimeMsRef.current) < 2500) {
-                    clearBufferingUi();
-                    return;
-                }
-                handleResumeStall(true);
-            }, 6000);
-        } else {
-            // Step 2: Clean remount of VLC instance at exact current position
-            if (resumeStallWatchdogRef.current) {
-                clearTimeout(resumeStallWatchdogRef.current);
-                resumeStallWatchdogRef.current = null;
+                }, waitMs);
+                return;
             }
-            const remountResumePos = baselinePos > 2
-                ? baselinePos
-                : (savedPositionRef.current > 2 ? savedPositionRef.current : baselinePos);
-            savedPositionRef.current = remountResumePos;
-            if (remountResumePos > 2) {
-                explicitStartTimeRef.current = remountResumePos;
-                explicitStartConsumedRef.current = false;
-            } else if (explicitStartConsumedRef.current || explicitStartTimeRef.current === null) {
-                explicitStartTimeRef.current = 0;
-                explicitStartConsumedRef.current = false;
-            }
-            initialSeekDoneRef.current = remountResumePos <= 2;
-            lastSeekIssuedMsRef.current = Date.now();
-            setIsGatewayError(false);
-            setErrorMsg('');
-            setIsBuffering(true);
-            setIsPlaying(true);
-            setRetryKey((k) => k + 1);
         }
-    }, [safeUrl, clearBufferingUi]);
+
+        // Socket is genuinely dead (both playback progress and buffer refill have been frozen
+        // for the full sustained window): apply Vega's decidePlaybackError discipline so we
+        // perform at most one controlled remount at the exact preserved timestamp per 60s
+        // of stable playback, never looping infinitely on a dead stream.
+        if (resumeStallWatchdogRef.current) {
+            clearTimeout(resumeStallWatchdogRef.current);
+            resumeStallWatchdogRef.current = null;
+        }
+        const streamIdentity = effectiveVlcUrl || safeUrl;
+        const recovery = decideVlcPlaybackRecovery(playbackRetryRef.current, streamIdentity, Date.now());
+        if (recovery.action !== 'retry') {
+            console.warn('[PlayerScreen] Dead-stream recovery budget exhausted; escalating to playback error');
+            startErrorDebounce(500);
+            return;
+        }
+        playbackRetryRef.current = recovery.state;
+
+        const remountResumePos = Math.max(
+            0,
+            seekPositionRef.current || baselinePos || savedPositionRef.current || 0
+        );
+        savedPositionRef.current = remountResumePos;
+        if (remountResumePos > 2) {
+            explicitStartTimeRef.current = remountResumePos;
+            explicitStartConsumedRef.current = false;
+            pendingResumeTargetRef.current = remountResumePos;
+            seekPositionRef.current = remountResumePos;
+            seekTargetRef.current = remountResumePos;
+        } else if (explicitStartConsumedRef.current || explicitStartTimeRef.current === null) {
+            explicitStartTimeRef.current = 0;
+            explicitStartConsumedRef.current = false;
+        }
+        initialSeekDoneRef.current = remountResumePos <= 2;
+        lastSeekIssuedMsRef.current = Date.now();
+        lastProgressRealTimeMsRef.current = Date.now();
+        lastBufferEventMsRef.current = Date.now();
+        setIsGatewayError(false);
+        setErrorMsg('');
+        setIsBuffering(true);
+        setIsPlaying(true);
+        setRetryKey((k) => k + 1);
+    }, [safeUrl, effectiveVlcUrl, clearBufferingUi, startErrorDebounce]);
 
     const startResumeStallWatchdog = useCallback(() => {
         if (resumeStallWatchdogRef.current) {
@@ -4235,7 +4296,8 @@ export default function PlayerScreen() {
         resumeStallWatchdogRef.current = setTimeout(() => {
             resumeStallWatchdogRef.current = null;
             if (!isMountedRef.current || !isPlayingRef.current) return;
-            // If currentTime has not advanced since resuming, stream is stuck
+            // If currentTime has not advanced since resuming, hand off to stall handler
+            // (which will wait patiently if VLC is actively refilling its buffer).
             if (lastProgressTimeRef.current <= recordedProgressTime + 0.05) {
                 handleResumeStall(false);
             }
@@ -4243,12 +4305,15 @@ export default function PlayerScreen() {
     }, [handleResumeStall]);
 
     // Active playback stall watchdog: monitors playback liveness during active playback.
-    // If VLC halts without firing onBuffering or onError, this immediately displays
-    // the buffering spinner and triggers automatic playback recovery.
+    // Surfaces the buffering spinner after 2.5s of freeze, but treats the stream as alive
+    // while bufferRate events are advancing — only triggers recovery when BOTH playback
+    // progress and buffer refill are completely frozen for 16s (mobile) / 20s (TV).
     useEffect(() => {
         if (!isPlaying || isExiting) return;
 
-        lastProgressRealTimeMsRef.current = Date.now();
+        const startedAtMs = Date.now();
+        lastProgressRealTimeMsRef.current = startedAtMs;
+        lastBufferEventMsRef.current = startedAtMs;
 
         const stallInterval = setInterval(() => {
             const nowMs = Date.now();
@@ -4266,17 +4331,21 @@ export default function PlayerScreen() {
             // Hard suppression (seeking, dragging, not playing...) - ignore entirely.
             if (shouldSuppressStallRecovery({ ...stallGuardArgs, lastSeekIssuedMs: 0 })) {
                 lastProgressRealTimeMsRef.current = nowMs;
+                lastBufferEventMsRef.current = nowMs;
                 return;
             }
-            // SEEK FIX: the post-seek cooldown now only blocks RECOVERY actions. It
-            // used to also reset the liveness clock, so a seek that starved after
-            // 2-3 s of playback showed a frozen picture with no spinner for ~11 s.
             const inPostSeekCooldown = shouldSuppressStallRecovery({
                 ...stallGuardArgs,
                 lastSeekIssuedMs: lastSeekIssuedMsRef.current,
             });
 
             const stalledDurationMs = nowMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
+            const bufferFrozenMs = nowMs - Math.max(
+                lastBufferEventMsRef.current || 0,
+                lastProgressRealTimeMsRef.current,
+                lastSeekIssuedMsRef.current || 0
+            );
+            const recoveryThresholdMs = isLocalFileRef.current ? 6000 : (Platform.isTV ? 20000 : 16000);
 
             if (stalledDurationMs >= 2500 && (lastBufferRateRef.current < 100 || stalledDurationMs >= 4500)) {
                 if (!isStallBufferingRef.current) {
@@ -4284,11 +4353,14 @@ export default function PlayerScreen() {
                     setIsBuffering(true);
                 }
 
-                if (!inPostSeekCooldown && stalledDurationMs >= 4500 && !resumeStallWatchdogRef.current) {
-                    if (lastBufferRateRef.current < 100 || stalledDurationMs >= 7500) {
-                        resumeWatchdogStartTimeRef.current = nowMs;
-                        handleResumeStall(false);
-                    }
+                if (
+                    !inPostSeekCooldown &&
+                    !resumeStallWatchdogRef.current &&
+                    stalledDurationMs >= recoveryThresholdMs &&
+                    bufferFrozenMs >= recoveryThresholdMs
+                ) {
+                    resumeWatchdogStartTimeRef.current = nowMs;
+                    handleResumeStall(false);
                 }
             }
         }, 1000);
@@ -4347,9 +4419,17 @@ export default function PlayerScreen() {
     }, [routeId, safeUrl, title, poster, finalBackground, mediaTitle, currentSeason, currentEpisode, isSeries, startResumeStallWatchdog, playBtnScale]);
 
     const startBoost = useCallback(() => {
+        if (boostResetTimerRef.current) {
+            clearTimeout(boostResetTimerRef.current);
+            boostResetTimerRef.current = null;
+        }
+        boostActivatedRef.current = false;
         if (boostTimerRef.current) return;
         boostTimerRef.current = setTimeout(() => {
-            boostRestoreIndexRef.current = speedIndex;
+            boostTimerRef.current = null;
+            boostActivatedRef.current = true;
+            isBoostingRef.current = true;
+            boostRestoreIndexRef.current = speedIndexRef.current;
             // 2.0x lives at a fixed index of SPEED_OPTIONS — never mutate the
             // module-level array (a previous push() grew it on every boost).
             const TWO_X_INDEX = SPEED_OPTIONS.indexOf(2);
@@ -4357,18 +4437,38 @@ export default function PlayerScreen() {
             setIsBoosting(true);
             Animated.timing(boostToastAnim, { toValue: 1, duration: 160, useNativeDriver: true }).start();
         }, 450);
-    }, [speedIndex, boostToastAnim]);
+    }, [boostToastAnim, speedIndexRef, setSpeedIndex]);
+
+    const handlePlayBtnLongPress = useCallback(() => {
+        boostActivatedRef.current = true;
+    }, []);
 
     const endBoost = useCallback(() => {
         if (boostTimerRef.current) {
             clearTimeout(boostTimerRef.current);
             boostTimerRef.current = null;
         }
-        if (!isBoosting) return;
+        if (boostActivatedRef.current) {
+            if (boostResetTimerRef.current) clearTimeout(boostResetTimerRef.current);
+            boostResetTimerRef.current = setTimeout(() => {
+                boostResetTimerRef.current = null;
+                boostActivatedRef.current = false;
+            }, 50);
+        }
+        if (!isBoostingRef.current && !isBoosting) return;
+        isBoostingRef.current = false;
         setSpeedIndex(boostRestoreIndexRef.current);
         setIsBoosting(false);
         Animated.timing(boostToastAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start();
-    }, [isBoosting, boostToastAnim]);
+    }, [isBoosting, boostToastAnim, setSpeedIndex]);
+
+    const handlePlayPausePress = useCallback(() => {
+        if (boostActivatedRef.current) {
+            boostActivatedRef.current = false;
+            return;
+        }
+        togglePlayPause();
+    }, [togglePlayPause]);
 
     const seekBy = useCallback((deltaSec, showControls = false, debounceMs = 70) => {
         const base = pendingSeekTargetRef.current !== null
@@ -4651,6 +4751,11 @@ export default function PlayerScreen() {
             const { eventType, eventKeyAction } = evt;
             if (eventKeyAction === 1) return; // ignore key up events, act on key down
 
+            if (isLockedRef.current) {
+                flashUnlockHint();
+                return;
+            }
+
             // Debounce setLastInteraction to prevent cascade control-hide timer
             // re-fires from rapid D-pad key repeats on TV. Only update if the
             // last update was more than TV_INTERACTION_DEBOUNCE_MS ago.
@@ -4722,9 +4827,9 @@ export default function PlayerScreen() {
         return () => {
             tvHandler.disable();
         };
-    }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim]);
+    }, [isControlsVisible, isProgressBarFocused, seekBy, togglePlayPause, doubleTapLeftAnim, doubleTapRightAnim, flashUnlockHint]);
 
-    const seekTo = useCallback((seconds) => {
+    const seekTo = useCallback((seconds, preSeekPos = null) => {
         if (pendingSeekTimerRef.current) {
             clearTimeout(pendingSeekTimerRef.current);
             pendingSeekTimerRef.current = null;
@@ -4761,7 +4866,9 @@ export default function PlayerScreen() {
         pendingResumeTargetRef.current = 0;
         explicitStartTimeRef.current = null;
         explicitStartConsumedRef.current = true;
-        const startPos = seekPositionRef.current > 0 ? seekPositionRef.current : (lastProgressTimeRef.current || 0);
+        const startPos = (preSeekPos !== undefined && preSeekPos !== null && Number.isFinite(Number(preSeekPos)))
+            ? Number(preSeekPos)
+            : (lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : (seekPositionRef.current || 0));
         const nowMs = Date.now();
         seekGenerationRef.current += 1;
         const seekGen = seekGenerationRef.current;
@@ -5055,18 +5162,15 @@ export default function PlayerScreen() {
     const handleExternalPlay = useCallback(async () => {
         if (!safeUrl) return;
         if (trimActiveRef.current) return; // TRIM FIX: don't kill session mid-trim
+        const wasPlaying = isPlayingRef.current;
         setIsExternalLoading(true);
-        setIsPlaying(false);
-        cancelErrorDebounce();
-        cancelAutoRetry();
-        destroyGatewaySession(safeUrl);
         try {
             // Gateway binds loopback (127.0.0.1) only, so external players on the
             // same device must keep the loopback URL rather than rewriting to Wi-Fi IP.
             const playUrl = await resolvePlayableUrl(safeUrl);
+            let launched = false;
 
             if (Platform.OS === 'android') {
-                let launched = false;
                 try {
                     await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
                         data: playUrl, type: 'video/*', flags: 0x10000001,
@@ -5089,6 +5193,10 @@ export default function PlayerScreen() {
                 }
                 if (!launched) {
                     Alert.alert('No Video Player Found', 'Install VLC or MX Player to play this stream.');
+                    if (wasPlaying && !isPlayingRef.current) {
+                        isPlayingRef.current = true;
+                        setIsPlaying(true);
+                    }
                     return;
                 }
             } else {
@@ -5096,8 +5204,25 @@ export default function PlayerScreen() {
                 try {
                     const canOpen = await Linking.canOpenURL(vlcUrl);
                     await Linking.openURL(canOpen ? vlcUrl : playUrl);
+                    launched = true;
                 } catch (_) {
                     await Linking.openURL(playUrl);
+                    launched = true;
+                }
+            }
+
+            if (launched) {
+                isPlayingRef.current = false;
+                setIsPlaying(false);
+                cancelErrorDebounce();
+                cancelAutoRetry();
+                setIsReadyToPlay(false);
+                const isGatewayPlayUrl = isLocalGatewayStreamUrl(playUrl) || GATEWAY_URL_PATTERN.test(playUrl);
+                if (isGatewayPlayUrl) {
+                    // Keep the local gateway session alive for the external player rather than racing /api/destroy against /api/stream
+                    externalPlayLaunchedRef.current = true;
+                } else if (isLocalGatewayStreamUrl(safeUrl) || GATEWAY_URL_PATTERN.test(safeUrl)) {
+                    destroyGatewaySession(safeUrl);
                 }
             }
             try {
@@ -5108,6 +5233,10 @@ export default function PlayerScreen() {
             navigation.goBack();
         } catch (err) {
             Alert.alert('External Player Error', err?.message || 'Could not open in external player.');
+            if (wasPlaying && !isPlayingRef.current) {
+                isPlayingRef.current = true;
+                setIsPlaying(true);
+            }
         } finally {
             setIsExternalLoading(false);
         }
@@ -5448,8 +5577,11 @@ export default function PlayerScreen() {
 
         if ((!isTerminate || hasValidCoord) && dur > 0 && w > 0) {
             const targetSec = dur * (x / w);
-            const startPos = seekStartPosRef.current || 0;
+            const startPos = seekStartPosRef.current > 0
+                ? seekStartPosRef.current
+                : (touchStartSeekPosRef.current > 0 ? touchStartSeekPosRef.current : (lastProgressTimeRef.current || 0));
             if (Math.abs(targetSec - startPos) > 0.5) {
+                seekStartPosRef.current = startPos;
                 seekPositionRef.current = targetSec;
                 dragPreviewPositionRef.current = targetSec;
                 seekTargetRef.current = targetSec;
@@ -5465,11 +5597,11 @@ export default function PlayerScreen() {
                     timelineSeekRafRef.current = requestAnimationFrame(() => {
                         timelineSeekRafRef.current = null;
                         if (isMountedRef.current && !isClosingRef.current) {
-                            seekTo(targetSec);
+                            seekTo(targetSec, startPos);
                         }
                     });
                 } else {
-                    seekTo(targetSec);
+                    seekTo(targetSec, startPos);
                 }
             } else {
                 seekPositionRef.current = startPos;
@@ -5791,6 +5923,8 @@ export default function PlayerScreen() {
         }
 
         autoRetryCountRef.current = 0; // new source = fresh auto-retry budget
+        autoRefreshCountRef.current = 0;
+        playbackRetryRef.current = NO_VLC_RETRY_STATE;
         prematureEndCountRef.current = 0;
         lastPrematureEndCtRef.current = 0;
         resetTracksForStreamSwitch();
@@ -6079,6 +6213,9 @@ export default function PlayerScreen() {
             setSelectedAudioIndex(0);
             resetInitialLoadState();
             autoRetryCountRef.current = 0;
+            autoRefreshCountRef.current = 0;
+            dismissedNextEpKeyRef.current = null;
+            setDismissedNextEpKey(null);
             prematureEndCountRef.current = 0;
             lastPrematureEndCtRef.current = 0;
             cancelErrorDebounce();
@@ -6970,17 +7107,41 @@ export default function PlayerScreen() {
         if (isClosingRef.current || isResolvingNextEpRef.current) return;
         // "End of Video" sleep timer wins over repeat mode (otherwise it loops all night).
         if (isRepeat && sleepTimerMinutes !== 'end') {
-            // Replay from beginning
-            if (vlcPlayerRef.current && typeof vlcPlayerRef.current.seek === 'function') {
-                try { vlcPlayerRef.current.seek(1e-8); } catch (_) {}
+            // Replay from beginning: reset progress/seek/initial-seek state and remount VlcPlayer
+            // because libVLC stops accepting seek(0) after EndReached and native setRepeatModifier is a no-op.
+            cancelErrorDebounce();
+            cancelAutoRetry();
+            if (seekTimeoutRef.current) {
+                clearTimeout(seekTimeoutRef.current);
+                seekTimeoutRef.current = null;
             }
+            if (pendingSeekTimerRef.current) {
+                clearTimeout(pendingSeekTimerRef.current);
+                pendingSeekTimerRef.current = null;
+            }
+            pendingSeekTargetRef.current = null;
+            resetInitialLoadState();
+            explicitStartTimeRef.current = 0;
+            explicitStartConsumedRef.current = false;
+            savedPositionRef.current = 0;
+            initialSeekDoneRef.current = true;
+            prematureEndCountRef.current = 0;
+            lastPrematureEndCtRef.current = 0;
+            lastProgressTimeRef.current = 0;
+            lastProgressPositionRef.current = 0;
+            lastProgressRealTimeMsRef.current = Date.now();
             seekPositionRef.current = 0;
+            seekTargetRef.current = 0;
+            isSeekingRef.current = false;
             setCurrentTime(0);
+            setIsBuffering(true);
+            isPlayingRef.current = true;
             setIsPlaying(true);
+            setRetryKey((k) => k + 1);
             showQuickToast('Replaying video (Repeat mode)', 'repeat');
             return;
         }
-        const dur = getEffectiveDuration();
+        const dur = getEffectiveDurationRef.current();
         const ct = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0, currentTimeRef.current || 0);
         const isActiveNonEndSeek = (isSeekingRef.current || pendingSeekTimerRef.current !== null) &&
             (dur <= 0 || (seekTargetRef.current || 0) < Math.max(0, dur - 5));
@@ -7076,12 +7237,40 @@ export default function PlayerScreen() {
             showQuickToast('Sleep timer: End of video reached', 'bed-outline');
             return;
         }
-        if (isSeries && nextEpisodeObj) {
+        const isDismissed = isNextEpDismissed || Boolean(nextEpKey && dismissedNextEpKeyRef.current === nextEpKey);
+        if (isSeries && nextEpisodeObj && !isDismissed) {
             beginAutoNext();
         }
-    }, [isRepeat, sleepTimerMinutes, setSleepTimerMinutes, setSleepRemainingSec, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, beginAutoNext, showQuickToast, getEffectiveDuration, startErrorDebounce, safeUrl, mediaTitle, title, poster, finalBackground, meta]);
+    }, [isRepeat, sleepTimerMinutes, setSleepTimerMinutes, setSleepRemainingSec, routeId, isSeries, currentSeason, currentEpisode, nextEpisodeObj, isNextEpDismissed, nextEpKey, beginAutoNext, showQuickToast, startErrorDebounce, safeUrl, mediaTitle, title, poster, finalBackground, meta, resetInitialLoadState, cancelErrorDebounce, cancelAutoRetry]);
 
     const isVlcMounted = Boolean(VlcPlayer) && Boolean(safeUrl) && isReadyToPlay && Boolean(effectiveVlcUrl) && !isResolvingNextEp;
+
+    // Memoize libVLC init options and source object across UI/progress renders
+    // so controls toggles, progress ticks, and quality label updates never churn <VlcPlayer>.
+    const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
+    const isLocalUri = Boolean(audioUrl && (audioUrl.startsWith('file://') || audioUrl.startsWith('content://')));
+    const isLocalProxy = isLocalProxyUrl(effectiveVlcUrl);
+    const isLocalGateway = isLocalGatewayStreamUrl(effectiveVlcUrl);
+    const isLoopbackStream = isLocalGateway || isLocalProxy || isLoopbackStreamUrl(effectiveVlcUrl);
+    const vlcSource = useMemo(() => {
+        const vlcInitOptions = isLoopbackStream
+            ? buildVlcInitOptions(activeHeaders, isNetworkStream, { isLocalhost: true, isLocalProxy })
+            : buildVlcInitOptions(activeHeaders, isNetworkStream);
+        const vlcSourceKey = `${effectiveVlcUrl || ''}|${isNetworkStream || isLocalUri ? 1 : 0}|${vlcInitOptions.join('\u0001')}`;
+        if (!vlcSourceCacheRef.current || vlcSourceCacheRef.current.key !== vlcSourceKey) {
+            vlcSourceCacheRef.current = {
+                key: vlcSourceKey,
+                value: {
+                    uri: effectiveVlcUrl,
+                    isNetwork: isNetworkStream || isLocalUri,
+                    initType: 2,
+                    initOptions: vlcInitOptions,
+                },
+            };
+        }
+        return vlcSourceCacheRef.current.value;
+        // headersSignature deterministically tracks activeHeaders content without object-ref churn.
+    }, [effectiveVlcUrl, isNetworkStream, isLocalUri, isLoopbackStream, isLocalProxy, headersSignature]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
         if (!isVlcMounted) return undefined;
@@ -7141,29 +7330,6 @@ export default function PlayerScreen() {
         );
     }
 
-    // Compose libVLC options for the active stream, injecting its Referer/User-Agent.
-    const isNetworkStream = Boolean(audioUrl && !audioUrl.startsWith('file://') && !audioUrl.startsWith('/') && !audioUrl.startsWith('content://'));
-    const isLocalUri = Boolean(audioUrl && (audioUrl.startsWith('file://') || audioUrl.startsWith('content://')));
-    const isLocalProxy = isLocalProxyUrl(effectiveVlcUrl);
-    const isLocalGateway = isLocalGatewayStreamUrl(effectiveVlcUrl);
-    const isLoopbackStream = isLocalGateway || isLocalProxy || isLoopbackStreamUrl(effectiveVlcUrl);
-    const vlcInitOptions = isLoopbackStream
-        ? buildVlcInitOptions(activeHeaders, isNetworkStream, { isLocalhost: true, isLocalProxy })
-        : buildVlcInitOptions(activeHeaders, isNetworkStream);
-    const vlcSourceKey = `${effectiveVlcUrl || ''}|${isNetworkStream || isLocalUri ? 1 : 0}|${vlcInitOptions.join('\u0001')}`;
-    if (!vlcSourceCacheRef.current || vlcSourceCacheRef.current.key !== vlcSourceKey) {
-        vlcSourceCacheRef.current = {
-            key: vlcSourceKey,
-            value: {
-                uri: effectiveVlcUrl,
-                isNetwork: isNetworkStream || isLocalUri,
-                initType: 2,
-                initOptions: vlcInitOptions,
-            },
-        };
-    }
-    const vlcSource = vlcSourceCacheRef.current.value;
-
     return (
         <View style={styles.container}>
             {/* Video surface — relies on native resizeMode; cinema uses a centered 2.35:1 viewport */}
@@ -7190,7 +7356,7 @@ export default function PlayerScreen() {
                             muted={muted || volume <= 0.001}
                             rate={SPEED_OPTIONS[speedIndex]}
                             textTrack={selectedTextTrack}
-                            audioTrack={availableAudioTracks.length > 0 && selectedVlcAudioTrack !== -1 ? selectedVlcAudioTrack : undefined}
+                            audioTrack={vlcAudioTrackProp}
                             subtitleUri={externalSubtitleUri || ''}
                             autoplay
                             resizeMode={contentFit === 'fill' ? 'fill' : contentFit === 'cinema' ? 'cover' : contentFit}
@@ -7530,7 +7696,7 @@ export default function PlayerScreen() {
                                 )}
                                 <TouchableOpacity
                                     style={styles.headerCircleBtn}
-                                    onPress={() => { setIsLocked(true); setIsControlsVisible(false); }}
+                                    onPress={() => { isLockedRef.current = true; setIsLocked(true); setIsControlsVisible(false); }}
                                     hitSlop={{ top: 10, left: 10, right: 10, bottom: 10 }}
                                     activeOpacity={0.7}
                                     accessibilityLabel="Lock screen"
@@ -7609,7 +7775,8 @@ export default function PlayerScreen() {
                                 <Animated.View style={{ transform: [{ scale: playBtnScale }] }}>
                                     <TouchableOpacity
                                         style={styles.centerBtnPrimary}
-                                        onPress={togglePlayPause}
+                                        onPress={handlePlayPausePress}
+                                        onLongPress={handlePlayBtnLongPress}
                                         onPressIn={startBoost}
                                         onPressOut={endBoost}
                                         delayLongPress={450}
@@ -8005,31 +8172,61 @@ export default function PlayerScreen() {
 
                 {/* Skip Intro Floating Button (hides after skipping, passing 150s, or if resumed past intro) */}
                 {(!introSkipped || canSkipMoreIntro) && !hasResumedPastIntro && currentTime >= 4 && currentTime < 150 && duration > 240 && !isLocked && (
-                    <TouchableOpacity
-                        style={[styles.skipIntroBtn, { bottom: isControlsVisible ? 145 : 36, left: Math.max(24, insets.left) }]}
-                        activeOpacity={0.8}
-                        onPress={handleSkipIntro}
+                    <Animated.View
+                        pointerEvents="box-none"
+                        style={{
+                            position: 'absolute',
+                            bottom: 36,
+                            left: Math.max(24, insets.left),
+                            transform: [{
+                                translateY: controlsOpacity.interpolate({
+                                    inputRange: [0, 1],
+                                    outputRange: [0, -109],
+                                }),
+                            }],
+                        }}
                     >
-                        <Ionicons name="play-forward-circle" size={18} color={accentColor} />
-                        <Text style={styles.skipIntroText}>
-                            {canSkipMoreIntro ? 'Skip More (+30s)' : 'Skip Intro'}
-                        </Text>
-                    </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.skipIntroBtn, { position: 'relative', bottom: 0, left: 0 }]}
+                            activeOpacity={0.8}
+                            onPress={handleSkipIntro}
+                        >
+                            <Ionicons name="play-forward-circle" size={18} color={accentColor} />
+                            <Text style={styles.skipIntroText}>
+                                {canSkipMoreIntro ? 'Skip More (+30s)' : 'Skip Intro'}
+                            </Text>
+                        </TouchableOpacity>
+                    </Animated.View>
                 )}
 
 
                 {/* Quick Manual Next Episode Floating Chip (>80% progress, Vega Parity) */}
                 {nextEpisodeObj && showManualNextOnBar && !shouldShowNextEpCard && !isLocked && (
-                    <TouchableOpacity
-                        style={[styles.skipIntroBtn, { bottom: isControlsVisible ? 145 : 36, right: Math.max(24, insets.right), left: undefined }]}
-                        activeOpacity={0.8}
-                        onPress={handlePlayNextEpisode}
+                    <Animated.View
+                        pointerEvents="box-none"
+                        style={{
+                            position: 'absolute',
+                            bottom: 36,
+                            right: Math.max(24, insets.right),
+                            transform: [{
+                                translateY: controlsOpacity.interpolate({
+                                    inputRange: [0, 1],
+                                    outputRange: [0, -109],
+                                }),
+                            }],
+                        }}
                     >
-                        <Ionicons name="play-skip-forward" size={16} color={accentColor} />
-                        <Text style={styles.skipIntroText}>
-                            {`Next • S${nextSeasonNum}E${nextEpisodeNum}`}
-                        </Text>
-                    </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.skipIntroBtn, { position: 'relative', bottom: 0, left: 0, right: 0 }]}
+                            activeOpacity={0.8}
+                            onPress={handlePlayNextEpisode}
+                        >
+                            <Ionicons name="play-skip-forward" size={16} color={accentColor} />
+                            <Text style={styles.skipIntroText}>
+                                {`Next • S${nextSeasonNum}E${nextEpisodeNum}`}
+                            </Text>
+                        </TouchableOpacity>
+                    </Animated.View>
                 )}
 
                 {/* Modernized Floating "Next Episode" Glass Card */}
@@ -8038,14 +8235,20 @@ export default function PlayerScreen() {
                         style={[
                             styles.nextEpisodeCard,
                             {
-                                bottom: isControlsVisible ? 94 : 28,
+                                bottom: 28,
                                 borderColor: `${accentColor}44`,
                                 opacity: nextEpCardAnim,
                                 transform: [{
-                                    translateY: nextEpCardAnim.interpolate({
-                                        inputRange: [0, 1],
-                                        outputRange: [18, 0],
-                                    }),
+                                    translateY: Animated.add(
+                                        nextEpCardAnim.interpolate({
+                                            inputRange: [0, 1],
+                                            outputRange: [18, 0],
+                                        }),
+                                        controlsOpacity.interpolate({
+                                            inputRange: [0, 1],
+                                            outputRange: [0, -66],
+                                        })
+                                    ),
                                 }],
                             }
                         ]}
@@ -8258,8 +8461,7 @@ export default function PlayerScreen() {
             )}
 
             {/* Playback & More Options Sheet */}
-            <Modal visible={moreMenuOpen} transparent animationType="fade" onRequestClose={() => setMoreMenuOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setMoreMenuOpen(false)}>
+            <AnimatedSheetModal visible={moreMenuOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setMoreMenuOpen(false)}>
                     <Pressable style={styles.moreOptionsCard} onPress={() => { }}>
                         <View style={styles.sheetDragHandle} />
                         <View style={styles.moreOptionsHeader}>
@@ -8532,12 +8734,10 @@ export default function PlayerScreen() {
                             </View>
                         </ScrollView>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Unified Vega-Parity Quality & Sources Modal */}
-            <Modal visible={qualityMenuOpen} transparent animationType="fade" onRequestClose={() => setQualityMenuOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setQualityMenuOpen(false)}>
+            <AnimatedSheetModal visible={qualityMenuOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setQualityMenuOpen(false)}>
                     <Pressable style={[styles.modalCard, { maxHeight: '88%' }]} onPress={() => { }}>
                         <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>
@@ -8669,12 +8869,10 @@ export default function PlayerScreen() {
                             <Text style={styles.closeSettingsText}>Done</Text>
                         </TouchableOpacity>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Playback Speed Modal */}
-            <Modal visible={settingsOpen} transparent animationType="fade" onRequestClose={() => setSettingsOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setSettingsOpen(false)}>
+            <AnimatedSheetModal visible={settingsOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setSettingsOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Playback Speed</Text>
@@ -8694,12 +8892,10 @@ export default function PlayerScreen() {
                             ))}
                         </View>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Audio Tracks Modal */}
-            <Modal visible={audioMenuOpen} transparent animationType="fade" onRequestClose={() => setAudioMenuOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setAudioMenuOpen(false)}>
+            <AnimatedSheetModal visible={audioMenuOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setAudioMenuOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Audio Tracks</Text>
@@ -8715,7 +8911,7 @@ export default function PlayerScreen() {
                                     <TouchableOpacity
                                         key="vlc-audio-track-default"
                                         style={[styles.trackButton, selectedVlcAudioTrack === -1 && styles.trackButtonActive]}
-                                        onPress={() => { setSelectedVlcAudioTrack(-1); setAudioMenuOpen(false); }}
+                                        onPress={() => { selectDefaultAudioTrack(); setAudioMenuOpen(false); }}
                                     >
                                         <Ionicons
                                             name={selectedVlcAudioTrack === -1 ? 'musical-notes' : 'volume-medium-outline'}
@@ -8782,12 +8978,10 @@ export default function PlayerScreen() {
                             <Text style={styles.closeSettingsText}>Done</Text>
                         </TouchableOpacity>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Files Modal */}
-            <Modal visible={filesModalOpen} transparent animationType="fade" onRequestClose={() => setFilesModalOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setFilesModalOpen(false)}>
+            <AnimatedSheetModal visible={filesModalOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setFilesModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Torrent Files ({torrentFiles.length})</Text>
@@ -8825,12 +9019,10 @@ export default function PlayerScreen() {
                             <Text style={styles.closeSettingsText}>Close</Text>
                         </TouchableOpacity>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Subtitles Modal */}
-            <Modal visible={subtitleMenuOpen} transparent animationType="fade" onRequestClose={() => setSubtitleMenuOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setSubtitleMenuOpen(false)}>
+            <AnimatedSheetModal visible={subtitleMenuOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setSubtitleMenuOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <Text style={styles.modalTitle}>Subtitles</Text>
                         <View style={styles.modalHeaderBar} />
@@ -8917,13 +9109,11 @@ export default function PlayerScreen() {
                             <Text style={styles.closeSettingsText}>Done</Text>
                         </TouchableOpacity>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Online Subtitles Search Modal (OpenSubtitles) */}
             {onlineSubOpen && (
-                <Modal visible={onlineSubOpen} transparent animationType="fade" onRequestClose={() => setOnlineSubOpen(false)}>
-                    <Pressable style={styles.modalBackdrop} onPress={() => setOnlineSubOpen(false)}>
+                <AnimatedSheetModal visible={onlineSubOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setOnlineSubOpen(false)}>
                         <Pressable style={styles.modalCard} onPress={() => { }}>
                             <Text style={styles.modalTitle}>Search Subtitles Online</Text>
                             <View style={styles.modalHeaderBar} />
@@ -9011,8 +9201,7 @@ export default function PlayerScreen() {
                                 <Text style={styles.closeSettingsText}>Close</Text>
                             </TouchableOpacity>
                         </Pressable>
-                    </Pressable>
-                </Modal>
+                </AnimatedSheetModal>
             )}
 
             {/* Series Episodes Drawer (Vega Parity Slide-In from Right) */}
@@ -9217,8 +9406,7 @@ export default function PlayerScreen() {
             />
 
             {/* Sleep Timer Modal */}
-            <Modal visible={sleepModalOpen} transparent animationType="fade" onRequestClose={() => setSleepModalOpen(false)}>
-                <Pressable style={styles.modalBackdrop} onPress={() => setSleepModalOpen(false)}>
+            <AnimatedSheetModal visible={sleepModalOpen} variant="dialog" backdropColor="rgba(0,0,0,0.6)" overlayStyle={{ padding: 12 }} onRequestClose={() => setSleepModalOpen(false)}>
                     <Pressable style={styles.modalCard} onPress={() => { }}>
                         <View style={styles.sheetDragHandle} />
                         <Text style={styles.modalTitle}>Sleep Timer</Text>
@@ -9258,8 +9446,7 @@ export default function PlayerScreen() {
                             )}
                         </View>
                     </Pressable>
-                </Pressable>
-            </Modal>
+            </AnimatedSheetModal>
 
             {/* Camera Snapshot Flash Effect */}
             <Animated.View

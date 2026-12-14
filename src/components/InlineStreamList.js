@@ -1,5 +1,10 @@
-import React, { useState, useCallback, useMemo } from 'react';
-import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, Vibration, View } from 'react-native';
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import { ActivityIndicator, Alert, Animated, Easing, LayoutAnimation, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, UIManager, Vibration, View } from 'react-native';
+import AnimatedSheetModal from './AnimatedSheetModal';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { LinearGradient } from 'expo-linear-gradient';
 import { isGatewayReady, waitForGatewayReady, markGatewayReady, startGatewayHealthPolling } from '../utils/GatewayReady';
 import AnimatedCard from './AnimatedCard';
@@ -56,7 +61,8 @@ const StreamCardItem = React.memo(({ stream, index = 0, theme, selectedTab, onPl
         providerName.toLowerCase() === selectedTab.toLowerCase() ||
         (streamAddonId && streamAddonId.toLowerCase().includes(selectedTab.toLowerCase()));
       if (isMatchingTab) {
-        const prefixRegex = new RegExp(`^${providerName}\\s*[•·\\-|]\\s*`, 'i');
+        const escapedProvider = String(providerName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const prefixRegex = new RegExp(`^${escapedProvider}\\s*[•·\\-|]\\s*`, 'i');
         if (prefixRegex.test(raw)) {
           const stripped = raw.replace(prefixRegex, '').trim();
           if (stripped.length > 0) return stripped;
@@ -385,6 +391,22 @@ const InlineStreamList = ({
   const [isGatewayConnecting, setIsGatewayConnecting] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [loadingSourceIds, setLoadingSourceIds] = useState(() => new Set()); // providerValues being loaded
+  const tabTransitionAnim = useRef(new Animated.Value(1)).current;
+  const isFirstTabMountRef = useRef(true);
+
+  useEffect(() => {
+    if (isFirstTabMountRef.current) {
+      isFirstTabMountRef.current = false;
+      return;
+    }
+    tabTransitionAnim.setValue(0);
+    Animated.timing(tabTransitionAnim, {
+      toValue: 1,
+      duration: 170,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [activeAddonTab, tabTransitionAnim]);
 
   const handleSourceTap = useCallback(async (source) => {
     // Per-source guard: tapping a different provider while one resolves is
@@ -492,8 +514,12 @@ const InlineStreamList = ({
     if (!selectedStreamDetails) return null;
     const stream = selectedStreamDetails;
     return (
-      <Modal visible={true} transparent={true} animationType="slide" onRequestClose={() => setSelectedStreamDetails(null)}>
-        <View style={[localStyles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}>
+      <AnimatedSheetModal
+        visible={true}
+        variant="sheet"
+        backdropColor={theme.colors.modalOverlay || 'rgba(0,0,0,0.6)'}
+        onRequestClose={() => setSelectedStreamDetails(null)}
+      >
           <View style={[
             localStyles.modalContent,
             {
@@ -537,8 +563,26 @@ const InlineStreamList = ({
                     let downloadUrl = selectedStreamDetails.url;
                     if (selectedStreamDetails.isTorrent) {
                       try { const storedTarget = await AsyncStorage.getItem(GATEWAY_HOST_KEY); const parsedTarget = parseGatewayTarget(storedTarget || EMBEDDED_GATEWAY_TARGET); const target = parsedTarget || parseGatewayTarget(EMBEDDED_GATEWAY_TARGET); downloadUrl = buildGatewayTorrentUrl(target, selectedStreamDetails.infoHash, selectedStreamDetails.fileIdx, selectedStreamDetails.trackers || []); } catch (_) { Alert.alert('Error', 'Could not parse gateway target for download.'); return; }
-                    } else { downloadUrl = await resolvePlayableUrl(selectedStreamDetails.url); }
-                    if (downloadUrl) { const filenameHint = selectedStreamDetails.title || selectedStreamDetails.name || meta.name || 'Stream'; const sourceTag = selectedStreamDetails.isTorrent ? 'magnet' : 'stremio-discover'; const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: selectedStreamDetails.headers || null }); if (success) { setSelectedStreamDetails(null); Alert.alert('Download Added', `"${filenameHint}" added to queue.`); navigation.getParent()?.navigate('Download'); } }
+                    } else {
+                      try {
+                        downloadUrl = await resolvePlayableUrl(selectedStreamDetails.url);
+                      } catch (err) {
+                        Alert.alert('Download Error', err?.message || 'Could not resolve stream URL for download.');
+                        return;
+                      }
+                    }
+                    if (!downloadUrl) {
+                      Alert.alert('Error', 'Could not resolve a downloadable URL for this stream.');
+                      return;
+                    }
+                    try {
+                      const filenameHint = selectedStreamDetails.title || selectedStreamDetails.name || meta.name || 'Stream';
+                      const sourceTag = selectedStreamDetails.isTorrent ? 'magnet' : 'stremio-discover';
+                      const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: selectedStreamDetails.headers || null });
+                      if (success) { setSelectedStreamDetails(null); Alert.alert('Download Added', `"${filenameHint}" added to queue.`); navigation.getParent()?.navigate('Download'); }
+                    } catch (err) {
+                      Alert.alert('Download Error', err?.message || 'Failed to add download.');
+                    }
                   }}
                 >
                   <LinearGradient colors={theme.colors.primaryGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
@@ -548,8 +592,7 @@ const InlineStreamList = ({
               )}
             </View>
           </View>
-        </View>
-      </Modal>
+      </AnimatedSheetModal>
     );
   };
 
@@ -729,7 +772,12 @@ const InlineStreamList = ({
         </ScrollView>
       )}
 
-      <View>
+      <Animated.View
+        style={{
+          opacity: tabTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [0.86, 1] }),
+          transform: [{ translateY: tabTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) }],
+        }}
+      >
         {/* Phase 1 Source Cards — provider matches (fast 2-3s discovery) */}
         {filteredSources.map((source, idx) => (
           <SourceCardItem
@@ -801,7 +849,10 @@ const InlineStreamList = ({
               },
             ]}
             activeOpacity={0.8}
-            onPress={() => setShowAll(true)}
+            onPress={() => {
+              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+              setShowAll(true);
+            }}
           >
             <Ionicons name="chevron-down" size={16} color={theme.colors.primary} />
             <Text style={[localStyles.showMoreText, { color: theme.colors.primary }]}>
@@ -827,7 +878,7 @@ const InlineStreamList = ({
             <Text style={{ color: theme.colors.textSecondary, marginTop: 12 }}>No sources found.</Text>
           </View>
         )}
-      </View>
+      </Animated.View>
 
       {renderDetailsModal()}
     </View>

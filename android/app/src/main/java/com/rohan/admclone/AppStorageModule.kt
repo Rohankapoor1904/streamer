@@ -77,37 +77,65 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
     return dirs
   }
 
+  private fun getFolderSizeExcluding(dir: File?, excludedCanonicalPaths: Set<String>): Long {
+    if (dir == null || !dir.exists()) return 0L
+    if (dir.isFile) {
+      val path = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
+      return if (excludedCanonicalPaths.contains(path)) 0L else dir.length()
+    }
+    var size = 0L
+    val children = dir.listFiles() ?: return 0L
+    for (child in children) {
+      size += if (child.isDirectory) getFolderSizeExcluding(child, excludedCanonicalPaths) else {
+        val path = try { child.canonicalPath } catch (_: Exception) { child.absolutePath }
+        if (excludedCanonicalPaths.contains(path)) 0L else child.length()
+      }
+    }
+    return size
+  }
+
   /**
-   * Total size of MediaStore entries this app owns (API 29+ scoped storage).
-   * OWNER_PACKAGE_NAME is only visible to the owner app, so filtering on it
-   * matches exactly the rows the OS attributes to this package.
+   * Total size and canonical file paths of MediaStore entries this app owns (API 29+ scoped storage).
+   * Collecting the canonical paths prevents double-counting when walking custom media directories.
    */
-  private fun queryOwnedMediaStoreSize(): Long {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0L
+  private fun queryOwnedMediaStoreInfo(): Pair<Long, Set<String>> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0L to emptySet()
     return try {
       var total = 0L
+      val paths = HashSet<String>()
       val collections = listOf(
         MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
         MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
       )
       for (collection in collections) {
+        @Suppress("DEPRECATION")
+        val projection = arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATA)
         reactContext.contentResolver.query(
           collection,
-          arrayOf(MediaStore.MediaColumns.SIZE),
+          projection,
           "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME}=?",
           arrayOf(reactContext.packageName),
           null
         )?.use { cursor ->
           val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+          @Suppress("DEPRECATION")
+          val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
           while (cursor.moveToNext()) {
             total += cursor.getLong(sizeIdx)
+            if (dataIdx != -1) {
+              val rawPath = cursor.getString(dataIdx)
+              if (!rawPath.isNullOrBlank()) {
+                val canonical = try { File(rawPath).canonicalPath } catch (_: Exception) { rawPath }
+                paths.add(canonical)
+              }
+            }
           }
         }
       }
-      total
+      total to paths
     } catch (e: Exception) {
       Log.w("AppStorage", "MediaStore owned-media query failed: ${e.message}")
-      0L
+      0L to emptySet()
     }
   }
 
@@ -199,14 +227,14 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
           }
         } catch (_: Exception) {}
 
-        // 5. Public gallery-export folders the app created.
+        // 6. MediaStore entries owned by this app (API 29+).
+        val (ownedMediaStoreTotal, ownedMediaStorePaths) = queryOwnedMediaStoreInfo()
+
+        // 5. Public gallery-export folders the app created, excluding paths already counted in MediaStore.
         var customMediaTotal = 0L
         for (dir in getCustomMediaDirs()) {
-          customMediaTotal += getFolderSize(dir)
+          customMediaTotal += getFolderSizeExcluding(dir, ownedMediaStorePaths)
         }
-
-        // 6. MediaStore entries owned by this app (API 29+).
-        val ownedMediaStoreTotal = queryOwnedMediaStoreSize()
 
         val apkBytes = getApkSize()
 
@@ -256,13 +284,10 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
         var freedBytes = 0L
         var allDeleted = true
 
-        // 1. Internal cache dirs
+        // 1. Internal cache dirs (preserve noBackupFilesDir for WorkManager / internal DB state)
         freedBytes += deleteAndMeasure(reactContext.cacheDir)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
           freedBytes += deleteAndMeasure(reactContext.codeCacheDir)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-          freedBytes += deleteAndMeasure(reactContext.noBackupFilesDir)
         }
 
         // 2. External cache dirs (all volumes)
@@ -385,15 +410,22 @@ class AppStorageModule(private val reactContext: ReactApplicationContext) :
             val itemUri = resolver.insert(collection, values)
               ?: throw java.io.IOException("Failed to create record in MediaStore.Downloads")
 
-            resolver.openOutputStream(itemUri)?.use { outStream ->
-              sourceFile.inputStream().use { inStream ->
-                inStream.copyTo(outStream, bufferSize = 128 * 1024)
+            try {
+              val outStream = resolver.openOutputStream(itemUri)
+                ?: throw java.io.IOException("Failed to open MediaStore output stream for $itemUri")
+              outStream.use { os ->
+                sourceFile.inputStream().use { inStream ->
+                  inStream.copyTo(os, bufferSize = 128 * 1024)
+                }
               }
-            }
 
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(itemUri, values, null, null)
+              values.clear()
+              values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+              resolver.update(itemUri, values, null, null)
+            } catch (writeErr: Exception) {
+              try { resolver.delete(itemUri, null, null) } catch (_: Exception) {}
+              throw writeErr
+            }
 
             contentUriStr = itemUri.toString()
 

@@ -15,6 +15,7 @@ import {
   Platform,
   StatusBar,
   Animated,
+  Easing,
   InteractionManager,
   LayoutAnimation,
 } from 'react-native';
@@ -145,6 +146,21 @@ export default function AddonsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const searchInputRef = useRef(null);
+  const filterTransitionAnim = useRef(new Animated.Value(1)).current;
+  const isFirstFilterMountRef = useRef(true);
+  React.useEffect(() => {
+    if (isFirstFilterMountRef.current) {
+      isFirstFilterMountRef.current = false;
+      return;
+    }
+    filterTransitionAnim.setValue(0);
+    Animated.timing(filterTransitionAnim, {
+      toValue: 1,
+      duration: 190,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [activeFilter, filterTransitionAnim]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [installingUrls, setInstallingUrls] = useState([]);
@@ -186,6 +202,16 @@ export default function AddonsScreen() {
   const [communityAddons, setCommunityAddons] = useState([]);
   const [communityLoading, setCommunityLoading] = useState(false);
   const [communityError, setCommunityError] = useState('');
+  const isMountedRef = useRef(true);
+  const communityAbortRef = useRef(null);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      communityAbortRef.current?.abort();
+    };
+  }, []);
 
   const isInbuiltAddon = (addon) =>
     Boolean((addon?.id && typeof addon.id === 'string' && addon.id.startsWith('inapp.')) || !addon?.url);
@@ -235,14 +261,20 @@ export default function AddonsScreen() {
   };
 
   const fetchCommunityAddons = useCallback(async () => {
+    communityAbortRef.current?.abort();
+    const controller = new AbortController();
+    communityAbortRef.current = controller;
+
     setCommunityLoading(true);
     setCommunityError('');
     try {
       const res = await fetch('https://api.strem.io/addonscollection.json', {
         headers: { Accept: 'application/json' },
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
+      if (!isMountedRef.current || controller.signal.aborted) return;
       const list = [];
 
       const deriveNameFromUrl = (candidateUrl) => {
@@ -301,27 +333,48 @@ export default function AddonsScreen() {
         });
       }
 
-      setCommunityAddons(list.slice(0, 200));
+      const capped = list.slice(0, 200);
+      setCommunityAddons(capped);
 
-      // Resolve manifest logos in background
+      // Resolve manifest logos in bounded chunks with unmount/abort guard
+      const CHUNK_SIZE = 8;
       (async () => {
         try {
-          const work = list.slice(0, 200).map(async (entry) => {
-            if (!entry?.url) return entry;
-            try {
-              const manifest = await fetchAddonManifest(entry.url, 8000);
-              if (manifest?.logo) return { ...entry, logo: manifest.logo };
-            } catch (_) {}
-            return entry;
-          });
-          const resolved = await Promise.all(work);
-          setCommunityAddons(resolved.slice(0, 200));
+          const resolved = [...capped];
+          for (let i = 0; i < capped.length; i += CHUNK_SIZE) {
+            if (!isMountedRef.current || controller.signal.aborted) return;
+            const chunk = capped.slice(i, i + CHUNK_SIZE);
+            const chunkResults = await Promise.all(
+              chunk.map(async (entry) => {
+                if (!entry?.url || controller.signal.aborted || !isMountedRef.current) return entry;
+                try {
+                  const manifest = await fetchAddonManifest(entry.url, 8000);
+                  if (manifest?.logo) return { ...entry, logo: manifest.logo };
+                } catch (_) {}
+                return entry;
+              })
+            );
+            if (!isMountedRef.current || controller.signal.aborted) return;
+            let changed = false;
+            for (let j = 0; j < chunkResults.length; j += 1) {
+              if (chunkResults[j] !== resolved[i + j]) {
+                resolved[i + j] = chunkResults[j];
+                changed = true;
+              }
+            }
+            if (changed) {
+              setCommunityAddons([...resolved]);
+            }
+          }
         } catch (_) {}
       })();
     } catch (e) {
+      if (!isMountedRef.current || controller.signal.aborted) return;
       setCommunityError('Failed to load community catalog.');
     } finally {
-      setCommunityLoading(false);
+      if (isMountedRef.current && !controller.signal.aborted) {
+        setCommunityLoading(false);
+      }
     }
   }, []);
 
@@ -533,8 +586,12 @@ export default function AddonsScreen() {
             <TouchableOpacity
               style={[styles.halfActionBtn, { backgroundColor: theme.colors.cardBackground, borderColor: theme.colors.cardBorder }, theme.shadows?.sm]}
               onPress={async () => {
-                await enableAllProviders();
-                Alert.alert('Enabled', 'All installed scrapers are now active.');
+                try {
+                  await enableAllProviders();
+                  Alert.alert('Enabled', 'All installed scrapers are now active.');
+                } catch (err) {
+                  Alert.alert('Error', err?.message || 'Could not enable all scrapers.');
+                }
               }}
             >
               <Ionicons name="checkmark-done-circle-outline" size={16} color={theme.colors.success} />
@@ -653,16 +710,20 @@ export default function AddonsScreen() {
                       setInstallingUrls((prev) => [...prev, rec.url]);
                       try {
                         const result = await addAddon(rec.url);
-                        const ok = result?.success ?? result === true;
+                        const ok = result?.success === true || result === true;
                         if (ok && result?.partial) {
                           Alert.alert('Installed (Offline)', 'Addon URL saved as placeholder; will retry manifest sync.');
                         } else if (ok) {
                           Alert.alert('Addon Installed', `${rec.name} added to your catalog.`);
                         } else if (result?.reason === 'already_exists') {
                           Alert.alert('Already Installed', `${rec.name} is already in your list.`);
+                        } else if (result?.reason === 'invalid_url') {
+                          Alert.alert('Invalid URL', 'This addon has an invalid manifest URL.');
                         } else {
-                          Alert.alert('Install Failed', 'Could not fetch this addon manifest. Check your internet.');
+                          Alert.alert('Install Failed', result?.error || 'Could not fetch this addon manifest. Check your internet.');
                         }
+                      } catch (err) {
+                        Alert.alert('Install Failed', err?.message || 'Could not fetch this addon manifest. Check your internet.');
                       } finally {
                         setInstallingUrls((prev) => prev.filter((u) => u !== rec.url));
                       }
@@ -752,7 +813,7 @@ export default function AddonsScreen() {
             setIsInstallingCustom(true);
             try {
               const result = await addAddon(newAddonUrl.trim());
-              const ok = result?.success ?? result === true;
+              const ok = result?.success === true || result === true;
               if (ok && result?.partial) {
                 Alert.alert('Installed (Offline)', 'Addon URL saved as placeholder; will retry manifest sync.');
                 setNewAddonUrl('');
@@ -764,8 +825,10 @@ export default function AddonsScreen() {
               } else if (result?.reason === 'invalid_url') {
                 Alert.alert('Invalid URL', 'Please enter a valid Stremio manifest URL.');
               } else {
-                Alert.alert('Install Failed', 'Could not fetch addon manifest.');
+                Alert.alert('Install Failed', result?.error || 'Could not fetch addon manifest.');
               }
+            } catch (err) {
+              Alert.alert('Install Failed', err?.message || 'Could not fetch addon manifest.');
             } finally {
               setIsInstallingCustom(false);
             }
@@ -912,7 +975,11 @@ export default function AddonsScreen() {
                       text: 'Uninstall',
                       style: 'destructive',
                       onPress: async () => {
-                        await uninstallProvider(prov.value);
+                        try {
+                          await uninstallProvider(prov.value);
+                        } catch (err) {
+                          Alert.alert('Uninstall Failed', err?.message || `Could not uninstall ${prov.display_name}.`);
+                        }
                       },
                     },
                   ]);
@@ -1021,14 +1088,20 @@ export default function AddonsScreen() {
                   setInstallingUrls((prev) => [...prev, c.url]);
                   try {
                     const result = await addAddon(c.url);
-                    const ok = result?.success ?? result === true;
-                    if (ok) {
+                    const ok = result?.success === true || result === true;
+                    if (ok && result?.partial) {
+                      Alert.alert('Installed (Offline)', 'Addon URL saved as placeholder; will retry manifest sync.');
+                    } else if (ok) {
                       Alert.alert('Addon Installed', `${c.name || 'Addon'} added to your catalog.`);
                     } else if (result?.reason === 'already_exists') {
                       Alert.alert('Already Installed', 'This addon is already in your list.');
+                    } else if (result?.reason === 'invalid_url') {
+                      Alert.alert('Invalid URL', 'This addon has an invalid manifest URL.');
                     } else {
-                      Alert.alert('Install Failed', 'Could not install addon from this URL.');
+                      Alert.alert('Install Failed', result?.error || 'Could not install addon from this URL.');
                     }
+                  } catch (err) {
+                    Alert.alert('Install Failed', err?.message || 'Could not install addon from this URL.');
                   } finally {
                     setInstallingUrls((prev) => prev.filter((u) => u !== c.url));
                   }
@@ -1169,12 +1242,25 @@ export default function AddonsScreen() {
                 {!isBuiltin && Boolean(addon.configure || addon.configureUrl) && (
                   <TouchableOpacity
                     onPress={async () => {
-                      let url = addon.configure || addon.configureUrl;
+                      let url = String(addon.configure || addon.configureUrl || '').trim();
                       if (!url) return;
                       try {
-                        if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = `https://${url}`;
-                        const can = await Linking.canOpenURL(url);
-                        if (can) await Linking.openURL(url);
+                        if (!/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('//')) {
+                          url = `https://${url}`;
+                        }
+                        let parsed = null;
+                        try {
+                          parsed = new URL(url);
+                        } catch (_) {
+                          parsed = null;
+                        }
+                        if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+                          Alert.alert('Invalid URL', 'Only http:// and https:// configuration URLs are supported.');
+                          return;
+                        }
+                        const safeUrl = parsed.toString();
+                        const can = await Linking.canOpenURL(safeUrl);
+                        if (can) await Linking.openURL(safeUrl);
                       } catch (_) {
                         Alert.alert('Open Failed', 'Could not launch configuration URL.');
                       }
@@ -1369,6 +1455,13 @@ export default function AddonsScreen() {
           </ScrollView>
         </View>
 
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: filterTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }),
+            transform: [{ translateY: filterTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+          }}
+        >
         <FlatList
           data={listData}
           keyExtractor={(item) => item.key}
@@ -1383,6 +1476,7 @@ export default function AddonsScreen() {
           windowSize={5}
           removeClippedSubviews={false}
         />
+        </Animated.View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

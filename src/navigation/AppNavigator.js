@@ -505,6 +505,15 @@ function AppContent({ fontsReady = true }) {
     );
 }
 
+const safeDecodeUriComponent = (v) => {
+    if (typeof v !== 'string') return v;
+    try {
+        return decodeURIComponent(v);
+    } catch (_) {
+        return v;
+    }
+};
+
 const linking = {
     prefixes: ['admclone://'],
     config: {
@@ -513,8 +522,8 @@ const linking = {
             Player: {
                 path: 'player',
                 parse: {
-                    url: (v) => decodeURIComponent(v),
-                    title: (v) => decodeURIComponent(v),
+                    url: safeDecodeUriComponent,
+                    title: safeDecodeUriComponent,
                 },
             },
             DevTorrent: 'devtorrent',

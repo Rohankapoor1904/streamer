@@ -1,7 +1,20 @@
 import * as Brightness from 'expo-brightness';
-import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
+
+const getAndroidStoragePermissions = () => {
+  if (Platform.OS !== 'android') return [];
+  const apiLevel = Number(Platform.Version) || 0;
+  const perms = PermissionsAndroid?.PERMISSIONS || {};
+  if (apiLevel >= 33) {
+    return [perms.READ_MEDIA_VIDEO, perms.READ_MEDIA_AUDIO].filter(Boolean);
+  }
+  const list = [perms.READ_EXTERNAL_STORAGE];
+  if (apiLevel > 0 && apiLevel <= 28) {
+    list.push(perms.WRITE_EXTERNAL_STORAGE);
+  }
+  return list.filter(Boolean);
+};
 
 const PERMISSION_STATUS_KEY_PREFIX = '@adm_permission_';
 
@@ -39,19 +52,19 @@ export async function checkStoragePermission() {
       };
     }
 
-    // Android: Check if we can access the file system
-    // Note: Modern Android (API 30+) uses scoped storage, so this checks basic access
-    const dirInfo = await FileSystem.getInfoAsync(FileSystem.documentDirectory);
-    if (dirInfo.exists) {
+    const perms = getAndroidStoragePermissions();
+    if (perms.length === 0 || typeof PermissionsAndroid?.check !== 'function') {
       return {
-        status: 'granted',
-        granted: true,
+        status: 'undetermined',
+        granted: false,
       };
     }
 
+    const checks = await Promise.all(perms.map((p) => PermissionsAndroid.check(p)));
+    const granted = checks.every(Boolean);
     return {
-      status: 'undetermined',
-      granted: false,
+      status: granted ? 'granted' : 'denied',
+      granted,
     };
   } catch (error) {
     console.error('Error checking storage permission:', error);
@@ -105,11 +118,33 @@ export async function requestStoragePermission() {
       };
     }
 
-    // Android: For modern Android (API 30+), scoped storage is used
-    // We verify we can access the document directory
-    const dirInfo = await FileSystem.getInfoAsync(FileSystem.documentDirectory);
-    
-    if (dirInfo.exists) {
+    const perms = getAndroidStoragePermissions();
+    if (perms.length === 0) {
+      return {
+        status: 'denied',
+        granted: false,
+        error: 'Storage permission API unavailable',
+      };
+    }
+
+    let granted = false;
+    let status = 'denied';
+    if (typeof PermissionsAndroid?.requestMultiple === 'function') {
+      const results = await PermissionsAndroid.requestMultiple(perms);
+      const values = perms.map((p) => results?.[p]);
+      granted = values.every((r) => r === PermissionsAndroid.RESULTS?.GRANTED || r === 'granted');
+      if (granted) {
+        status = 'granted';
+      } else if (values.some((r) => r === PermissionsAndroid.RESULTS?.NEVER_ASK_AGAIN || r === 'never_ask_again')) {
+        status = 'never_ask_again';
+      }
+    } else if (typeof PermissionsAndroid?.request === 'function') {
+      const res = await PermissionsAndroid.request(perms[0]);
+      granted = res === PermissionsAndroid.RESULTS?.GRANTED || res === 'granted';
+      status = granted ? 'granted' : (res || 'denied');
+    }
+
+    if (granted) {
       await savePermissionStatus('storage', 'granted');
       return {
         status: 'granted',
@@ -118,9 +153,9 @@ export async function requestStoragePermission() {
     }
 
     return {
-      status: 'denied',
+      status,
       granted: false,
-      error: 'Storage access not available',
+      error: 'Storage access permission denied by user',
     };
   } catch (error) {
     console.error('Error requesting storage permission:', error);

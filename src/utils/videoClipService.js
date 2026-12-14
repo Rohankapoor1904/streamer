@@ -138,6 +138,7 @@ export const downloadVideoClip = async ({
   const destinationUri = `${clipsDir}${clipFileName}`;
 
   onProgress(2, 'Starting…');
+  let lastTrimError = null;
 
   // 1. Primary Engine: FFmpegTrimmer (High-speed LocalStreamProxy + crystal-clear AAC stereo downmixing for 5.1/7.1/DDP/AC3/Opus/AAC)
   const ffmpegTrimmer = NativeModules?.FFmpegTrimmer;
@@ -156,6 +157,8 @@ export const downloadVideoClip = async ({
       ffmpegProgressSub = null;
     }
 
+    let ffmpegTimer = null;
+    let ffmpegTimedOut = false;
     try {
       const ffmpegTimeoutMs = Math.max(120000, (validEndTime - validStartTime) * 8000);
       const ffmpegPromise = ffmpegTrimmer.trimWithFFmpeg(
@@ -168,12 +171,13 @@ export const downloadVideoClip = async ({
         Number(audioTrackIndex) || 0,
         String(audioTrackName || '')
       );
-      const ffmpegTimeout = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Trim timed out - the video source may be too slow or unsupported.')), ffmpegTimeoutMs)
-      );
+      const ffmpegTimeout = new Promise((_, reject) => {
+        ffmpegTimer = setTimeout(() => {
+          ffmpegTimedOut = true;
+          reject(new Error('Trim timed out - the video source may be too slow or unsupported.'));
+        }, ffmpegTimeoutMs);
+      });
       const ffmpegResult = await Promise.race([ffmpegPromise, ffmpegTimeout]);
-
-      if (ffmpegProgressSub) try { ffmpegProgressSub.remove(); } catch (_) {}
 
       const fileInfo = await FileSystem.getInfoAsync(destinationUri);
       if (fileInfo.exists && (fileInfo.size == null || fileInfo.size >= 5000)) {
@@ -199,9 +203,31 @@ export const downloadVideoClip = async ({
           anchorShifted: false,
         };
       }
+      // Clean up undersized/corrupt output before fallback
+      if (fileInfo.exists) {
+        await FileSystem.deleteAsync(destinationUri, { idempotent: true }).catch(() => {});
+      }
     } catch (ffmpegErr) {
-      if (ffmpegProgressSub) try { ffmpegProgressSub.remove(); } catch (_) {}
+      lastTrimError = ffmpegErr;
+      if (ffmpegTimedOut && typeof ffmpegTrimmer.cancelTrim === 'function') {
+        try {
+          await Promise.resolve(ffmpegTrimmer.cancelTrim()).catch(() => {});
+        } catch (_) {}
+      }
+      try {
+        const info = await FileSystem.getInfoAsync(destinationUri);
+        if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
+      } catch (_) {}
       console.warn('[videoClipService] FFmpegTrimmer primary failed, falling back to VideoTrimmer:', ffmpegErr?.message || ffmpegErr);
+    } finally {
+      if (ffmpegTimer) {
+        clearTimeout(ffmpegTimer);
+        ffmpegTimer = null;
+      }
+      if (ffmpegProgressSub) {
+        try { ffmpegProgressSub.remove(); } catch (_) {}
+        ffmpegProgressSub = null;
+      }
     }
   }
 
@@ -222,6 +248,8 @@ export const downloadVideoClip = async ({
       progressSub = null;
     }
 
+    let trimTimer = null;
+    let trimTimedOut = false;
     try {
       const timeoutMs = Math.max(90000, (validEndTime - validStartTime) * 6000);
       const trimPromise = trimmer.trimVideo(
@@ -234,12 +262,13 @@ export const downloadVideoClip = async ({
         Number(audioTrackIndex) || 0,
         String(audioTrackName || '')
       );
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Trim timed out - the video source may be too slow or unsupported. Please try a different server or a shorter clip.')), timeoutMs)
-      );
+      const timeoutPromise = new Promise((_, reject) => {
+        trimTimer = setTimeout(() => {
+          trimTimedOut = true;
+          reject(new Error('Trim timed out - the video source may be too slow or unsupported. Please try a different server or a shorter clip.'));
+        }, timeoutMs);
+      });
       const nativeResult = await Promise.race([trimPromise, timeoutPromise]);
-
-      if (progressSub) progressSub.remove();
 
       const hasAudio = nativeResult?.hasAudio === true;
       const fileInfoPre = await FileSystem.getInfoAsync(destinationUri);
@@ -274,7 +303,11 @@ export const downloadVideoClip = async ({
         anchorShifted,
       };
     } catch (err) {
-      if (progressSub) try { progressSub.remove(); } catch (_) {}
+      if (trimTimedOut && typeof trimmer.cancelTrim === 'function') {
+        try {
+          await Promise.resolve(trimmer.cancelTrim(requestId)).catch(() => {});
+        } catch (_) {}
+      }
       const msg = String(err?.message || '');
       if (msg.includes('HLS_NOT_SUPPORTED') || msg.includes('HLS')) {
         throw new Error('This stream is an HLS playlist and cannot be trimmed. Please choose a different server (MP4/MKV) for this movie.');
@@ -284,55 +317,31 @@ export const downloadVideoClip = async ({
         if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
       } catch (_) {}
       throw err;
+    } finally {
+      if (trimTimer) {
+        clearTimeout(trimTimer);
+        trimTimer = null;
+      }
+      if (progressSub) {
+        try { progressSub.remove(); } catch (_) {}
+        progressSub = null;
+      }
     }
   }
 
-  // 3. Fallback for non-native / iOS / test environments
-  // On Android native is expected; this fallback now actually attempts a direct download instead of dummy.
-  onProgress(30, 'Downloading segment…');
+  // 3. No untrimmed raw-file / HLS playlist download fallback: surface a clear error instead.
   try {
-    // Attempt direct byte-range download for HTTP progressive sources as fallback
-    // This is less precise than native remux but ensures a playable file vs blank.
-    const downloadResult = await FileSystem.createDownloadResumable(
-      streamUrl,
-      destinationUri,
-      { headers: headers || {} },
-      (p) => {
-        if (p.totalBytesExpectedToWrite > 0) {
-          const pct = Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 60) + 30;
-          onProgress(Math.min(90, pct), 'Downloading…');
-        }
-      }
-    ).downloadAsync();
-    if (!downloadResult || !downloadResult.uri) throw new Error('Download failed');
-    const fileInfo = await FileSystem.getInfoAsync(destinationUri);
-    if (!fileInfo.exists || (fileInfo.size != null && fileInfo.size < 5000)) {
-      throw new Error('Downloaded clip is empty');
-    }
-    let publicUri = null;
-    if (saveToGallery) publicUri = await saveClipToMediaLibrary(destinationUri, clipFileName);
-    onProgress(100, 'Done');
-    return {
-      fileUri: destinationUri,
-      publicUri,
-      filename: clipFileName,
-      clipDuration: formatTimeSec(durationSec),
-      durationSec,
-      startTimeFormatted: formatTimeSec(validStartTime),
-      endTimeFormatted: formatTimeSec(validEndTime),
-      startTime: validStartTime,
-      endTime: validEndTime,
-      size: fileInfo.size || 0,
-      hasAudio: true,
-      anchorOffsetSec: 0,
-      anchorShifted: false,
-    };
-  } catch (fallbackErr) {
-    // If fallback also fails, ensure we don't leave blank file and surface error
-    try {
-      const info = await FileSystem.getInfoAsync(destinationUri);
-      if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
-    } catch (_) {}
-    throw new Error(fallbackErr?.message || 'Trimming is not supported on this platform for this stream type.');
+    const info = await FileSystem.getInfoAsync(destinationUri);
+    if (info.exists) await FileSystem.deleteAsync(destinationUri, { idempotent: true });
+  } catch (_) {}
+  if (isHlsLikeUrl(streamUrl)) {
+    throw new Error(
+      lastTrimError?.message
+        ? `Unable to trim HLS stream: ${lastTrimError.message}`
+        : 'This stream is an HLS playlist and cannot be trimmed here. Please choose a different server (MP4/MKV).'
+    );
   }
+  throw new Error(
+    lastTrimError?.message || 'Native video trimming is not available for this platform or stream.'
+  );
 };

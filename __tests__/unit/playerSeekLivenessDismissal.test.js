@@ -5,11 +5,12 @@ describe('Player Seek Liveness Spinner Dismissal', () => {
   const src = readPlayerSource();
 
   test('onVlcProgress dismisses buffering UI on liveProgressStreakRef >= 2 without buffer-rate-recency gating', () => {
-    expect(src).toContain('overlayDismissedRef.current &&');
-    expect(src).toContain('liveProgressStreakRef.current >= 2 &&');
-    expect(src).toContain('(isBufferingRef.current || isStallBufferingRef.current || bufferingTimerRef.current)');
-    expect(src).toContain('clearBufferingUi();');
-    expect(src).not.toContain('lastBufferEventMsRef');
+    const progressBody = src.slice(src.indexOf('const onVlcProgress = useCallback'), src.indexOf('const onVlcBuffer = useCallback'));
+    expect(progressBody).toContain('overlayDismissedRef.current &&');
+    expect(progressBody).toContain('liveProgressStreakRef.current >= 2 &&');
+    expect(progressBody).toContain('(isBufferingRef.current || isStallBufferingRef.current || bufferingTimerRef.current)');
+    expect(progressBody).toContain('clearBufferingUi();');
+    expect(progressBody).not.toContain('lastBufferEventMsRef');
   });
 
   test('genuine stalls and seek jumps still reset liveProgressStreakRef to 0', () => {

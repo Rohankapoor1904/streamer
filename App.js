@@ -169,8 +169,6 @@ export default function App() {
 
   const startNodeGateway = async () => {
     try {
-    if (_nodeStarted) return;
-
     let node = null;
     try {
       // Dynamic require prevents Metro from crashing if the native module is absent.
@@ -185,9 +183,15 @@ export default function App() {
       return;
     }
 
-    // Attach channel listeners BEFORE calling start() to avoid missing early events.
+    // Always (re-)attach channel listeners on mount even if _nodeStarted is already true
+    // (cleanup removes listeners on unmount), BEFORE calling start() on cold boot.
     if (node.channel) {
       try {
+        try { readySubRef.current?.remove?.(); } catch (_) { }
+        try { errSubRef.current?.remove?.(); } catch (_) { }
+        try { statusSubRef.current?.remove?.(); } catch (_) { }
+        try { stoppedSubRef.current?.remove?.(); } catch (_) { }
+
         readySubRef.current = node.channel.addListener('gatewayReady', async (payload) => {
           const host = payload?.host || '127.0.0.1';
           const port = Number(payload?.port) || 3045;
@@ -222,44 +226,58 @@ export default function App() {
             console.log(`[Gateway] Already running — detected via gatewayStatus query at ${host}:${port}`);
           }
         });
+
+        // Listen for explicit gatewayStop messages coming from JS or native
+        const stopListener = (msg) => {
+          if (msg && msg.type === 'gatewayStopped') {
+            try {
+              if (Platform.OS === 'android' && NativeModules?.ForegroundBridge?.stopService) {
+                NativeModules.ForegroundBridge.stopService();
+              }
+            } catch (_) {}
+          }
+        };
+        stoppedSubRef.current = node.channel.addListener('gatewayStopped', stopListener);
       } catch (channelErr) {
         console.warn('[Gateway] Channel setup failed:', channelErr?.message || channelErr);
       }
     }
 
-    try {
-      // Ensure the native bridge for nodejs-mobile is present before starting.
-      if (!NativeModules || !NativeModules.RNNodeJsMobile || typeof NativeModules.RNNodeJsMobile.startNodeProject !== 'function') {
-        console.warn('[Gateway] native RNNodeJsMobile module not available; skipping embedded Node startup');
+    if (!_nodeStarted) {
+      try {
+        // Ensure the native bridge for nodejs-mobile is present before starting.
+        if (!NativeModules || !NativeModules.RNNodeJsMobile || typeof NativeModules.RNNodeJsMobile.startNodeProject !== 'function') {
+          console.warn('[Gateway] native RNNodeJsMobile module not available; skipping embedded Node startup');
+          return;
+        }
+
+        node.start('main.js');
+        _nodeStarted = true;
+        // Begin polling /api/health in the background so readiness is detected
+        // even if the 'gatewayReady' channel event fires before our listener
+        // is registered, or if Node.js starts slowly on a low-end device.
+        startGatewayHealthPolling('127.0.0.1', 3045);
+        // Start Android foreground service to keep embedded Node gateway alive
+        try {
+          if (Platform.OS === 'android' && NativeModules?.ForegroundBridge?.startService) {
+            NativeModules.ForegroundBridge.startService();
+          }
+        } catch (_) {}
+      } catch (startErr) {
+        console.warn('[Gateway] start() threw:', startErr?.message || startErr);
         return;
       }
 
-      node.start('main.js');
-      _nodeStarted = true;
-      // Begin polling /api/health in the background so readiness is detected
-      // even if the 'gatewayReady' channel event fires before our listener
-      // is registered, or if Node.js starts slowly on a low-end device.
-      startGatewayHealthPolling('127.0.0.1', 3045);
-      // Start Android foreground service to keep embedded Node gateway alive
+      // Set default gateway host if not already configured.
       try {
-        if (Platform.OS === 'android' && NativeModules?.ForegroundBridge?.startService) {
-          NativeModules.ForegroundBridge.startService();
+        const existing = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
+        if (!existing || !existing.trim()) {
+          await AsyncStorage.setItem(GATEWAY_HOST_KEY, EMBEDDED_GATEWAY_HOST);
         }
-      } catch (_) {}
-    } catch (startErr) {
-      console.warn('[Gateway] start() threw:', startErr?.message || startErr);
-      return;
+      } catch (_) { }
     }
 
-    // Set default gateway host if not already configured.
-    try {
-      const existing = await AsyncStorage.getItem(GATEWAY_HOST_KEY);
-      if (!existing || !existing.trim()) {
-        await AsyncStorage.setItem(GATEWAY_HOST_KEY, EMBEDDED_GATEWAY_HOST);
-      }
-    } catch (_) { }
-
-    // Ask gateway for its current state (triggers gatewayReady if already running).
+    // Ask gateway for its current state (triggers gatewayReady/gatewayStatus if already running).
     if (node.channel) {
       try { node.channel.send(JSON.stringify({ type: 'gatewayStatus' })); } catch (_) { }
     }
@@ -271,21 +289,6 @@ export default function App() {
         const uploadLimitKBps = await readSavedUploadLimit();
         node.channel.send(JSON.stringify({ type: 'setDeviceConfig', isTV: Boolean(Platform.isTV), uploadLimitKBps }));
       } catch (_) { }
-    }
-    // Listen for explicit gatewayStop messages coming from JS or native
-    if (node.channel) {
-      try {
-        const stopListener = (msg) => {
-          if (msg && msg.type === 'gatewayStopped') {
-            try {
-              if (Platform.OS === 'android' && NativeModules?.ForegroundBridge?.stopService) {
-                NativeModules.ForegroundBridge.stopService();
-              }
-            } catch (_) {}
-          }
-        };
-        stoppedSubRef.current = node.channel.addListener('gatewayStopped', stopListener);
-      } catch (_) {}
     }
     } catch (outerErr) {
       // Safety net: prevent any unexpected error from becoming an unhandled

@@ -102,15 +102,21 @@ const patchConsoleMethod = (original, logFn) => function patchedConsole(...args)
   if (capturing) return;
   if (shouldSkip(logFn === logError ? 'error' : 'warn', args)) return;
   const errorArg = firstErrorArg(args);
+  let pending;
   capturing = true;
-  Promise.resolve(
-    logFn(buildMessage(args), {
-      source: 'console',
-      stack: errorArg?.stack || undefined,
-    }),
-  )
-    .catch(() => {})
-    .finally(() => { capturing = false; });
+  try {
+    pending = Promise.resolve(
+      logFn(buildMessage(args), {
+        source: 'console',
+        stack: errorArg?.stack || undefined,
+      }),
+    );
+  } finally {
+    // Release synchronous re-entrancy guard immediately so concurrent console
+    // logs during async storage writes are never dropped.
+    capturing = false;
+  }
+  pending.catch(() => {});
 };
 
 const patchConsole = () => {

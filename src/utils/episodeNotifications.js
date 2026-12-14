@@ -66,80 +66,118 @@ export const isEpisodeNewer = (candidate, previous) => {
   return false;
 };
 
+const EP_CURSOR_KEY = '@adm_episode_check_cursor_v1';
+const ONBOARDING_KEY = '@adm_onboarding_completed';
+let inFlightCheckPromise = null;
+
 /**
  * Checks liked series for new episodes. Safe to call in background/startup:
  * respects `settings.episodeAlerts`, enforces a 6h cooldown unless `force`,
  * seeds newly liked shows silently, and alerts only when a newer episode airs.
  */
 export const checkNewEpisodesForLikedSeries = async ({ force = false, nowMs = Date.now() } = {}) => {
-  try {
-    const rawSettings = await AsyncStorage.getItem(SETTINGS_KEY);
-    if (rawSettings) {
-      const parsed = JSON.parse(rawSettings);
-      if (parsed && parsed.episodeAlerts === false) {
-        return { checked: 0, notified: 0, skipped: 'disabled' };
-      }
-    }
-
-    if (!force) {
-      const rawLast = await AsyncStorage.getItem(LAST_CHECK_KEY);
-      const lastTs = rawLast ? Number(rawLast) : 0;
-      if (Number.isFinite(lastTs) && nowMs - lastTs < CHECK_COOLDOWN_MS) {
-        return { checked: 0, notified: 0, skipped: 'cooldown' };
-      }
-    }
-
-    const rawLikes = await AsyncStorage.getItem(LIKES_KEY);
-    const likes = rawLikes ? JSON.parse(rawLikes) : [];
-    const seriesList = Array.isArray(likes)
-      ? likes.filter((x) => x && x.type === 'series' && x.id).slice(0, MAX_SERIES_PER_PASS)
-      : [];
-
-    if (seriesList.length === 0) {
-      await AsyncStorage.setItem(LAST_CHECK_KEY, String(nowMs)).catch(() => {});
-      return { checked: 0, notified: 0 };
-    }
-
-    const rawState = await AsyncStorage.getItem(EP_STATE_KEY);
-    const state = rawState ? JSON.parse(rawState) : {};
-    const nextState = state && typeof state === 'object' ? { ...state } : {};
-
-    let notified = 0;
-    let checked = 0;
-    for (let i = 0; i < seriesList.length; i++) {
-      const show = seriesList[i];
-      const meta = await fetchMetaDetail('series', show.id);
-      if (!meta || !Array.isArray(meta.videos)) continue;
-      checked += 1;
-      const latest = getLatestAiredEpisode(meta.videos, nowMs);
-      if (!latest) continue;
-
-      const prev = nextState[show.id];
-      if (prev && isEpisodeNewer(latest, prev)) {
-        try {
-          await ensureChannel();
-          await notifee.requestPermission().catch(() => {});
-          await notifee.displayNotification({
-            id: `adm-ep-${show.id}-s${latest.season}e${latest.episode}`,
-            title: `New episode: ${show.name || meta.name || 'Series'}`,
-            body: `S${latest.season}E${latest.episode}${latest.title ? ` — ${latest.title}` : ''} is now available`,
-            android: {
-              channelId: CHANNEL_ID,
-              smallIcon: 'ic_launcher',
-              autoCancel: true,
-            },
-          });
-          notified += 1;
-        } catch (_) {}
-      }
-      nextState[show.id] = { season: latest.season, episode: latest.episode };
-    }
-
-    await AsyncStorage.setItem(EP_STATE_KEY, JSON.stringify(nextState)).catch(() => {});
-    await AsyncStorage.setItem(LAST_CHECK_KEY, String(nowMs)).catch(() => {});
-    return { checked, notified };
-  } catch (err) {
-    console.warn('[episodeNotifications] check failed:', err?.message || err);
-    return { checked: 0, notified: 0, error: err?.message || 'failed' };
+  if (inFlightCheckPromise) {
+    return inFlightCheckPromise;
   }
+  inFlightCheckPromise = (async () => {
+    try {
+      const [rawSettings, rawOnboarding] = await Promise.all([
+        AsyncStorage.getItem(SETTINGS_KEY),
+        AsyncStorage.getItem(ONBOARDING_KEY),
+      ]);
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        if (parsed && parsed.episodeAlerts === false) {
+          return { checked: 0, notified: 0, skipped: 'disabled' };
+        }
+      }
+
+      if (!force) {
+        const rawLast = await AsyncStorage.getItem(LAST_CHECK_KEY);
+        const lastTs = rawLast ? Number(rawLast) : 0;
+        if (Number.isFinite(lastTs) && nowMs - lastTs < CHECK_COOLDOWN_MS) {
+          return { checked: 0, notified: 0, skipped: 'cooldown' };
+        }
+      }
+
+      const rawLikes = await AsyncStorage.getItem(LIKES_KEY);
+      const likes = rawLikes ? JSON.parse(rawLikes) : [];
+      const allSeries = Array.isArray(likes)
+        ? likes.filter((x) => x && x.type === 'series' && x.id)
+        : [];
+
+      if (allSeries.length === 0) {
+        await AsyncStorage.setItem(LAST_CHECK_KEY, String(nowMs)).catch(() => {});
+        return { checked: 0, notified: 0 };
+      }
+
+      // Rotate across liked series in batches of MAX_SERIES_PER_PASS so #13+ are not starved
+      let startIdx = 0;
+      if (allSeries.length > MAX_SERIES_PER_PASS) {
+        const rawCursor = await AsyncStorage.getItem(EP_CURSOR_KEY);
+        const parsedCursor = rawCursor ? Number(rawCursor) : 0;
+        if (Number.isInteger(parsedCursor) && parsedCursor >= 0) {
+          startIdx = parsedCursor % allSeries.length;
+        }
+      }
+      const seriesList = [];
+      for (let i = 0; i < Math.min(allSeries.length, MAX_SERIES_PER_PASS); i++) {
+        seriesList.push(allSeries[(startIdx + i) % allSeries.length]);
+      }
+      if (allSeries.length > MAX_SERIES_PER_PASS) {
+        const nextCursor = (startIdx + seriesList.length) % allSeries.length;
+        await AsyncStorage.setItem(EP_CURSOR_KEY, String(nextCursor)).catch(() => {});
+      }
+
+      const rawState = await AsyncStorage.getItem(EP_STATE_KEY);
+      const state = rawState ? JSON.parse(rawState) : {};
+      const nextState = state && typeof state === 'object' ? { ...state } : {};
+
+      // Stamp cooldown before async network fetches to avoid concurrent duplicate runs
+      await AsyncStorage.setItem(LAST_CHECK_KEY, String(nowMs)).catch(() => {});
+
+      const onboardingDone = rawOnboarding === 'true';
+      let notified = 0;
+      let checked = 0;
+      for (let i = 0; i < seriesList.length; i++) {
+        const show = seriesList[i];
+        const meta = await fetchMetaDetail('series', show.id);
+        if (!meta || !Array.isArray(meta.videos)) continue;
+        checked += 1;
+        const latest = getLatestAiredEpisode(meta.videos, nowMs);
+        if (!latest) continue;
+
+        const prev = nextState[show.id];
+        if (prev && isEpisodeNewer(latest, prev)) {
+          try {
+            await ensureChannel();
+            if (onboardingDone) {
+              await notifee.requestPermission().catch(() => {});
+            }
+            await notifee.displayNotification({
+              id: `adm-ep-${show.id}-s${latest.season}e${latest.episode}`,
+              title: `New episode: ${show.name || meta.name || 'Series'}`,
+              body: `S${latest.season}E${latest.episode}${latest.title ? ` — ${latest.title}` : ''} is now available`,
+              android: {
+                channelId: CHANNEL_ID,
+                smallIcon: 'ic_launcher',
+                autoCancel: true,
+              },
+            });
+            notified += 1;
+          } catch (_) {}
+        }
+        nextState[show.id] = { season: latest.season, episode: latest.episode };
+      }
+
+      await AsyncStorage.setItem(EP_STATE_KEY, JSON.stringify(nextState)).catch(() => {});
+      return { checked, notified };
+    } catch (err) {
+      console.warn('[episodeNotifications] check failed:', err?.message || err);
+      return { checked: 0, notified: 0, error: err?.message || 'failed' };
+    }
+  })().finally(() => {
+    inFlightCheckPromise = null;
+  });
+  return inFlightCheckPromise;
 };

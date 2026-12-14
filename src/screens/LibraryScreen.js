@@ -1,6 +1,8 @@
-import React, { useMemo, useState, useCallback, memo } from 'react';
+import React, { useMemo, useState, useCallback, memo, useRef } from 'react';
 import {
   Alert,
+  Animated,
+  Easing,
   LayoutAnimation,
   Platform,
   UIManager,
@@ -137,24 +139,47 @@ export default function LibraryScreen() {
   const [likedFilter, setLikedFilter] = useState('all'); // 'all', 'movie', 'series'
   const [downloadFilter, setDownloadFilter] = useState('all'); // 'all', 'video', 'clip'
   const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const segmentAnim = useRef(new Animated.Value(1)).current;
+  const segmentDirRef = useRef(1);
+  const filterFadeAnim = useRef(new Animated.Value(1)).current;
+
+  const triggerFilterFade = useCallback(() => {
+    filterFadeAnim.setValue(0);
+    Animated.timing(filterFadeAnim, {
+      toValue: 1,
+      duration: 170,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [filterFadeAnim]);
 
   const switchSegment = useCallback((seg) => {
     if (seg === activeSegment) return;
+    segmentDirRef.current = seg === 'downloaded' ? 1 : -1;
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setActiveSegment(seg);
-  }, [activeSegment]);
+    segmentAnim.setValue(0);
+    Animated.timing(segmentAnim, {
+      toValue: 1,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [activeSegment, segmentAnim]);
 
   const changeLikedFilter = useCallback((f) => {
     if (f === likedFilter) return;
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setLikedFilter(f);
-  }, [likedFilter]);
+    triggerFilterFade();
+  }, [likedFilter, triggerFilterFade]);
 
   const changeDownloadFilter = useCallback((f) => {
     if (f === downloadFilter) return;
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setDownloadFilter(f);
-  }, [downloadFilter]);
+    triggerFilterFade();
+  }, [downloadFilter, triggerFilterFade]);
 
   const completedDownloads = useMemo(
     () => (downloads || []).filter((d) => d && d.status === 'Completed'),
@@ -238,21 +263,41 @@ export default function LibraryScreen() {
     );
   }, []);
 
-  const handleShare = useCallback(async (fileUri) => {
-    if (!fileUri) return;
-    if (!(await Sharing.isAvailableAsync())) {
-      Alert.alert('Unavailable', 'Sharing is not available on this platform.');
+  const handleShare = useCallback(async (itemOrUri) => {
+    const fileUri = typeof itemOrUri === 'string' ? itemOrUri : (itemOrUri?.contentUri || itemOrUri?.fileUri);
+    if (!fileUri) {
+      Alert.alert('Unavailable', 'Could not locate the file to share.');
       return;
     }
-    await Sharing.shareAsync(fileUri);
+    try {
+      if (!(await Sharing.isAvailableAsync())) {
+        Alert.alert('Unavailable', 'Sharing is not supported on this platform.');
+        return;
+      }
+      await Sharing.shareAsync(fileUri);
+    } catch (e) {
+      const altUri = typeof itemOrUri === 'object' && itemOrUri
+        ? (fileUri === itemOrUri.contentUri ? itemOrUri.fileUri : itemOrUri.contentUri)
+        : null;
+      if (altUri) {
+        try {
+          await Sharing.shareAsync(altUri);
+          return;
+        } catch (_) {}
+      }
+      Alert.alert('Share Failed', e?.message || 'Could not share this file.');
+    }
   }, []);
 
   const handlePlay = useCallback((item) => {
-    if (item?.fileUri) {
+    const playUri = item?.fileUri || item?.contentUri;
+    if (playUri) {
       navigation.navigate('Player', {
-        url: item.fileUri,
-        title: item.filename || 'Video',
-        mediaTitle: item.filename || 'Video',
+        url: playUri,
+        contentUri: item?.contentUri || null,
+        fileUri: item?.fileUri || null,
+        title: item?.filename || 'Video',
+        mediaTitle: item?.filename || 'Video',
         isLocalFile: true,
       });
     } else {
@@ -393,7 +438,7 @@ export default function LibraryScreen() {
 
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
-            onPress={() => handleShare(item.fileUri)}
+            onPress={() => handleShare(item)}
           >
             <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
             <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>Share</Text>
@@ -617,7 +662,31 @@ export default function LibraryScreen() {
       </View>
 
       {/* Main Content Area */}
-      <View style={styles.contentWrap}>
+      <Animated.View
+        style={[
+          styles.contentWrap,
+          {
+            opacity: Animated.multiply(
+              segmentAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }),
+              filterFadeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] })
+            ),
+            transform: [
+              {
+                translateX: segmentAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [segmentDirRef.current * 18, 0],
+                }),
+              },
+              {
+                translateY: filterFadeAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [6, 0],
+                }),
+              },
+            ],
+          },
+        ]}
+      >
         {activeSegment === 'liked' ? (
           <FlashList
             key="liked-grid-list"
@@ -680,7 +749,7 @@ export default function LibraryScreen() {
             }
           />
         )}
-      </View>
+      </Animated.View>
     </SafeAreaView>
   );
 }

@@ -40,11 +40,12 @@ describe('Android TV Provider Resilience & In-Process Fallback', () => {
     expect(htmlSource).toContain("child-src blob: data: self *");
     expect(htmlSource).toContain("worker-src blob: data: self *");
 
-    // Verify onShouldStartLoadWithRequest allows sandbox origin and about:blank
+    // Verify onShouldStartLoadWithRequest allows sandbox origin and about:blank, and blocks data: CSP bypass navigations
     const shouldLoad = webView.props.onShouldStartLoadWithRequest;
     expect(shouldLoad({ url: 'about:blank' })).toBe(true);
     expect(shouldLoad({ url: 'https://provider-sandbox.invalid/' })).toBe(true);
-    expect(shouldLoad({ url: 'data:text/html;charset=utf-8,<html></html>' })).toBe(true);
+    expect(shouldLoad({ url: 'https://provider-sandbox.invalid.evil.com/' })).toBe(false);
+    expect(shouldLoad({ url: 'data:text/html;charset=utf-8,<html></html>' })).toBe(false);
   });
 
   test('ProviderManager executeModule falls back to in-process runner when sandbox fails', async () => {

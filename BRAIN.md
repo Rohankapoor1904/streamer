@@ -2,6 +2,29 @@
 
 ---
 
+## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-08 (Mid-Play Buffering Loop & Vega Parity Fix)
+
+**Type:** Player Buffering Stability, libVLC Read-Ahead Caching, Proxy Read-Ahead & Dead-Socket Recovery (No APK Build/Deploy)
+**Focus:**
+1. **libVLC Caching & Reconnect Tuning (`src/screens/player/playerHelpers.js`)**:
+   - Upgraded remote HTTP/HLS caching from `3000ms` to `--network-caching=8000`, `--live-caching=8000`, and `--file-caching=3000` (matching Vega's `minBufferMs: 8000` cushion) while keeping `--http-reconnect` enabled and avoiding `--drop-late-frames` / `--skip-frames` / `--clock-jitter`.
+   - Tuned loopback/local-proxy caching to `3000`–`5000` ms (`4000ms` mobile / `5000ms` TV for `isLocalProxy`, `3000ms` mobile / `3500ms` TV for local gateway, `--file-caching=1500`–`2500`, `--prefetch-buffer-size=16384`, `--prefetch-read-size=1048576`).
+   - Increased `BUFFERING_DEBOUNCE_MS` to `1500` and `POST_SEEK_STALL_COOLDOWN_MS` to `12000`, added `MINOR_BUFFER_DIP_THRESHOLD = 90` to `shouldShowMidPlayBuffering` so 90–99% jitter while playback is live does not flicker spinners, and added Vega-parity `PLAYBACK_RETRY_RESET_MS = 60000`, `markVlcStreamLoaded`, and `decideVlcPlaybackRecovery`.
+2. **Proxy Read-Ahead & Transparent Upstream Reconnect (`android/app/src/main/java/com/rohan/admclone/LocalStreamProxyModule.kt`)**:
+   - Added `streamSingleWithReadAhead` with a bounded 16 MB (`128 * 128 KB`) producer-consumer queue on `connectionExecutor` so upstream continues reading smoothly when VLC pauses reads briefly, and throughput measurement tracks actual `stream.read()` time instead of VLC playback backpressure (eliminating false-positive parallel downgrades).
+   - Added transparent upstream `Range: bytes=pos-end` reconnects (up to `MAX_UPSTREAM_RECONNECTS = 5`) on mid-stream EOF/socket drops in `streamSingleWithReadAhead` and `streamSingleRangeFallback`, `readTimeout(45s)` + HTTP/2 `pingInterval(20s)` on `httpClient`, and `MAX_CHUNK_ATTEMPTS = 4` with backoff in `fetchChunkBytes`.
+3. **Stall Watchdog, `onVlcBuffer` & `<VlcPlayer>` Stability (`src/screens/PlayerScreen.js`)**:
+   - Removed the destructive soft seek nudge (`vlcPlayerRef.current.seek(ratio)`) from `handleResumeStall`.
+   - Added `lastBufferEventMsRef` (updated in `onVlcBuffer` whenever `bufferRate` increases, transitions into buffering from 100%, or hits 100%) and `playbackRetryRef`. `stallInterval` and `handleResumeStall` treat the stream as alive while buffer refill is active, only triggering recovery when BOTH playback progress and buffer refill stay frozen for `16000ms` (mobile) / `20000ms` (TV) (`6000ms` local file).
+   - Wired `decideVlcPlaybackRecovery` so genuinely dead streams perform at most one controlled remount at `seekPositionRef.current` per 60s of stable playback before escalating to `startErrorDebounce`.
+   - Suppressed rapid `isBuffering` toggling in `onVlcBuffer` on `>= 90%` dips while `lastProgressRealTimeMsRef` is fresh, memoized `vlcSource` in `useMemo` before early returns, and removed `duration` / `savedPosition` / `getEffectiveDuration` state churn from `onVlcProgress`, `onVlcLoad`, and `onVlcEnd`.
+4. **Verification**:
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `cd android && .\gradlew.bat compileDebugKotlin`: `BUILD SUCCESSFUL` (`LocalStreamProxyModule.kt` compiled cleanly).
+   - `npm test` (`jest --forceExit`): `99/99` test suites passed, `972/972` tests passed (including new `__tests__/unit/playerMidPlayBufferingVegaParity.test.js` and updated assertions in the 7 legacy unit test files affected by the new caching/stall thresholds).
+
+---
+
 ## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-06 (Phase 2: Player Audit)
 
 **Type:** Player Render-Storm Elimination, Seek/Proxy Tuning & Episode-Switching Reliability (No APK Build/Deploy)

@@ -110,11 +110,12 @@ export const searchOnlineSubtitles = async ({
   episode = null,
   lang = 'eng',
 } = {}) => {
-  const cleanImdb = typeof imdbId === 'string' && /^tt\d+/i.test(imdbId.trim()) ? imdbId.trim() : '';
+  const imdbMatch = typeof imdbId === 'string' ? imdbId.trim().match(/^(tt\d+)/i) : null;
+  const cleanImdb = imdbMatch ? imdbMatch[1] : '';
   const cleanQuery = typeof query === 'string' ? query.trim() : '';
 
-  // 1. Prefer Stremio OpenSubtitles v3 when an IMDb ID is known and user didn't override with a different text query.
-  if (cleanImdb && (!cleanQuery || cleanQuery === cleanImdb)) {
+  // 1. Prefer Stremio OpenSubtitles v3 whenever a valid IMDb ID is known (even if query is pre-filled with the media title).
+  if (cleanImdb) {
     try {
       const targetId = isSeries && season && episode
         ? `${cleanImdb}:${Number(season)}:${Number(episode)}`
@@ -157,7 +158,12 @@ export const downloadSubtitleToCache = async (subtitleItem) => {
   const localPath = `${cacheDir}adm_sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
   const result = await FileSystem.downloadAsync(url, localPath);
   if (!result || !result.uri) {
+    await FileSystem.deleteAsync(localPath, { idempotent: true }).catch(() => {});
     throw new Error('Subtitle download failed');
+  }
+  if (!(result.status >= 200 && result.status < 300)) {
+    await FileSystem.deleteAsync(result.uri, { idempotent: true }).catch(() => {});
+    throw new Error(`Subtitle download failed (HTTP ${result.status ?? 'unknown'})`);
   }
   const info = await FileSystem.getInfoAsync(result.uri).catch(() => null);
   if (!info?.exists || !info.size || info.size > MAX_SUBTITLE_BYTES) {

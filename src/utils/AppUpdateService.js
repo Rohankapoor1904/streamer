@@ -41,9 +41,14 @@ export const isSafeUpdateUrl = (url) => {
     if (!authority || authority.includes('@') || authority.startsWith(':')) return false;
     const host = authority.toLowerCase().replace(/:\d+$/, '');
     const pathPart = sepIdx === -1 ? '/' : rest.slice(sepIdx);
+    const pathOnly = pathPart.split(/[?#]/)[0];
+    // Reject dot-segments, backslashes, or encoded dot traversal in path.
+    if (/(?:^|\/|\\)\.\.?(?:\/|\\|$)|%2e/i.test(pathOnly) || pathOnly.includes('\\')) {
+        return false;
+    }
     return UPDATE_HOST_RULES.some((rule) => (
         (host === rule.host || (rule.subdomains && host.endsWith(`.${rule.host}`)))
-        && (!rule.pathPrefix || pathPart.toLowerCase().startsWith(rule.pathPrefix))
+        && (!rule.pathPrefix || pathOnly.toLowerCase().startsWith(rule.pathPrefix))
     ));
 };
 
@@ -161,15 +166,19 @@ export const checkForAppUpdates = async ({ force = false } = {}) => {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 12000);
 
-        const response = await fetch(url, {
-            method: 'GET',
-            headers: {
-                Accept: 'application/json',
-                'User-Agent': `Streamer/${currentVer} (Android; ${abi})`,
-            },
-            signal: controller.signal,
-        });
-        clearTimeout(timeout);
+        let response;
+        try {
+            response = await fetch(url, {
+                method: 'GET',
+                headers: {
+                    Accept: 'application/json',
+                    'User-Agent': `Streamer/${currentVer} (Android; ${abi})`,
+                },
+                signal: controller.signal,
+            });
+        } finally {
+            clearTimeout(timeout);
+        }
 
         await AsyncStorage.setItem(LAST_CHECK_KEY, String(now));
 
@@ -273,8 +282,8 @@ export const verifyDownloadedApk = async (localFileUri, updateInfo = {}) => {
     if (expectedMd5 && String(info.md5 || '').toLowerCase() !== expectedMd5) {
         await fail('Update checksum (MD5) mismatch — file may be corrupted or tampered');
     }
-    if (!expectedMd5 && !normalizeHex(updateInfo.sha256)) {
-        console.warn('[AppUpdateService] Update server sent no checksum; relying on size + Android signature check');
+    if (!expectedMd5) {
+        console.warn('[AppUpdateService] Update server sent no verifiable MD5 checksum; relying on size + Android signature check');
     }
     return true;
 };
@@ -284,6 +293,9 @@ export const verifyDownloadedApk = async (localFileUri, updateInfo = {}) => {
  */
 export const installApk = async (localFileUri) => {
     if (Platform.OS !== 'android') return;
+    if (!IntentLauncher || typeof IntentLauncher.startActivityAsync !== 'function') {
+        throw new Error('Android installer module (expo-intent-launcher) is unavailable');
+    }
     try {
         const contentUri = await FileSystem.getContentUriAsync(localFileUri);
         await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
@@ -314,8 +326,13 @@ export const downloadAndInstallUpdate = async (updateInfo, onProgress) => {
         await FileSystem.makeDirectoryAsync(otaDir, { intermediates: true });
     }
 
-    const targetVersion = updateInfo.version || 'latest';
-    const localApkUri = `${otaDir}streamer_update_${targetVersion}_${updateInfo.abi || 'all'}.apk`;
+    const sanitizePathSegment = (val, fallback) => {
+        const clean = String(val || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.+/g, '.').replace(/^\.+|\.+$/g, '');
+        return clean && clean !== '.' && clean !== '..' ? clean : fallback;
+    };
+    const targetVersion = sanitizePathSegment(updateInfo.version, 'latest');
+    const safeAbi = sanitizePathSegment(updateInfo.abi, 'all');
+    const localApkUri = `${otaDir}streamer_update_${targetVersion}_${safeAbi}.apk`;
 
     // Fast-path: check if file is already fully downloaded
     const existing = await FileSystem.getInfoAsync(localApkUri);

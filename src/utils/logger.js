@@ -109,17 +109,25 @@ const createLogEntry = (level, message, metadata = {}) => {
  * cache is authoritative (and works even when storage is broken).
  * @returns {Promise<Array>} Array of log entries
  */
+let inflightGetLogsPromise = null;
+
 const getLogs = async () => {
   if (cachedLogs) return cachedLogs;
-  try {
-    const logsJson = await AsyncStorage.getItem(LOGS_KEY);
-    const logs = logsJson ? JSON.parse(logsJson) : [];
-    cachedLogs = Array.isArray(logs) ? logs : [];
-  } catch (error) {
-    platformConsole.error('Failed to retrieve logs', error);
-    cachedLogs = [];
-  }
-  return cachedLogs;
+  if (inflightGetLogsPromise) return inflightGetLogsPromise;
+  inflightGetLogsPromise = (async () => {
+    try {
+      const logsJson = await AsyncStorage.getItem(LOGS_KEY);
+      const logs = logsJson ? JSON.parse(logsJson) : [];
+      cachedLogs = Array.isArray(logs) ? logs : [];
+    } catch (error) {
+      platformConsole.error('Failed to retrieve logs', error);
+      cachedLogs = [];
+    } finally {
+      inflightGetLogsPromise = null;
+    }
+    return cachedLogs;
+  })();
+  return inflightGetLogsPromise;
 };
 
 /**
@@ -201,8 +209,7 @@ const schedulePersistLogs = (logs, immediate = false) => {
       clearTimeout(persistDebounceTimer);
       persistDebounceTimer = null;
     }
-    persistSnapshot();
-    return;
+    return persistSnapshot();
   }
   if (!persistDebounceTimer) {
     persistDebounceTimer = setTimeout(() => {
@@ -210,6 +217,7 @@ const schedulePersistLogs = (logs, immediate = false) => {
       persistSnapshot();
     }, 800);
   }
+  return Promise.resolve();
 };
 
 /**
@@ -226,19 +234,24 @@ const addLog = async (level, message, metadata = {}) => {
     if (logs.length > MAX_LOG_ENTRIES) {
       logs.splice(0, logs.length - MAX_LOG_ENTRIES);
     }
-    // Batch disk & AsyncStorage I/O to prevent freezing the UI on repeated warnings
+    // Batch disk & AsyncStorage I/O to prevent freezing the UI on repeated warnings,
+    // but await persistence on ERROR so fatal crash writes flush before teardown.
     const isFatal = level === LogLevel.ERROR;
-    schedulePersistLogs(logs, isFatal);
+    const persistPromise = schedulePersistLogs(logs, isFatal);
+    if (isFatal) {
+      await persistPromise;
+    }
 
     // Also log to console for development (skip if already originated from console)
     if (metadata?.source !== 'console') {
-      const consoleMessage = `[${level}] ${message}`;
+      const consoleMessage = `[${level}] ${entry.message}`;
+      const safeMeta = entry.metadata;
       if (level === LogLevel.ERROR) {
-        platformConsole.error(consoleMessage, metadata);
+        platformConsole.error(consoleMessage, safeMeta);
       } else if (level === LogLevel.WARNING) {
-        platformConsole.warn(consoleMessage, metadata);
+        platformConsole.warn(consoleMessage, safeMeta);
       } else {
-        platformConsole.log(consoleMessage, metadata);
+        platformConsole.log(consoleMessage, safeMeta);
       }
     }
   } catch (error) {

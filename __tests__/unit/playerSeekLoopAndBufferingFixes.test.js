@@ -205,9 +205,9 @@ describe('Player Seek Loop & Sticky Buffering Regression Suite', () => {
             expect(playerSrc).toContain('source={vlcSource}');
         });
 
-        test('soft stall nudge tracks actual lastProgressTimeRef and verifies genuine stall before remount', () => {
+        test('stall recovery tracks actual lastProgressTimeRef and verifies genuine stall before remount', () => {
             expect(playerSrc).toContain('const baselinePos = lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : seekPositionRef.current;');
-            expect(playerSrc).toContain('if (hasAdvanced) {');
+            expect(playerSrc).toContain('if (hasAdvanced || checkSinceProgressMs < 2500) {');
         });
     });
 });

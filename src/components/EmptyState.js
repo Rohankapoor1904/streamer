@@ -1,5 +1,5 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, Easing, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 
 /**
@@ -21,8 +21,44 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
   const chipBorder = colors.badgeBorder || colors.glassBorder || 'rgba(255, 255, 255, 0.12)';
   const actionText = colors.onPrimary || '#FFFFFF';
 
+  const enterAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    enterAnim.setValue(0);
+    const anim = Animated.parallel([
+      Animated.timing(enterAnim, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [enterAnim]);
+
   return (
-    <View style={styles.wrap}>
+    <Animated.View
+      style={[
+        styles.wrap,
+        {
+          opacity: enterAnim,
+          transform: [
+            {
+              translateY: enterAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [10, 0],
+              }),
+            },
+            {
+              scale: enterAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.97, 1],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
       <View style={[styles.iconWrap, { backgroundColor: chipBg, borderColor: chipBorder }]}>
         <Ionicons name={icon} size={30} color={primary} />
       </View>
@@ -31,17 +67,17 @@ const EmptyState = ({ icon = 'cube-outline', title, subtitle, action, colors = {
         <Text style={[styles.subtitle, { color: muted }]}>{subtitle}</Text>
       ) : null}
       {action?.label ? (
-        <Text
-          style={[
-            styles.actionBtn,
-            { color: actionText, backgroundColor: primary },
-          ]}
+        <TouchableOpacity
+          activeOpacity={0.82}
           onPress={action.onPress}
+          style={[styles.actionBtnWrap, { backgroundColor: primary }]}
         >
-          {action.label}
-        </Text>
+          <Text style={[styles.actionBtn, { color: actionText }]}>
+            {action.label}
+          </Text>
+        </TouchableOpacity>
       ) : null}
-    </View>
+    </Animated.View>
   );
 };
 
@@ -77,14 +113,16 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     textAlign: 'center',
   },
-  actionBtn: {
+  actionBtnWrap: {
     marginTop: 18,
     borderRadius: 999,
     borderCurve: 'continuous',
     paddingHorizontal: 20,
     paddingVertical: 10,
+    overflow: 'hidden',
+  },
+  actionBtn: {
     fontSize: 13,
     fontWeight: '600',
-    overflow: 'hidden',
   },
 });

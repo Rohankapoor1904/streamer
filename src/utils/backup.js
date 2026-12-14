@@ -36,6 +36,8 @@ export const BACKUP_KEY_INFO = {
   '@adm_tmdb_api_key_v1': { label: 'TMDB API key', json: false },
 };
 
+const hasOwnKey = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
 export const BACKUP_KEYS = Object.keys(BACKUP_KEY_INFO);
 
 /** Collects the allow-listed keys into a backup object. */
@@ -88,7 +90,7 @@ export const parseBackup = (text) => {
   const entries = [];
   const skipped = [];
   Object.keys(data).forEach((key) => {
-    const info = BACKUP_KEY_INFO[key];
+    const info = hasOwnKey(BACKUP_KEY_INFO, key) ? BACKUP_KEY_INFO[key] : null;
     const value = data[key];
     if (!info || typeof value !== 'string') {
       skipped.push(key);
@@ -120,7 +122,7 @@ export const parseBackup = (text) => {
 export const describeBackup = (parsedBackup) => {
   const labels = [];
   (parsedBackup?.entries || []).forEach(([key]) => {
-    const label = BACKUP_KEY_INFO[key]?.label;
+    const label = hasOwnKey(BACKUP_KEY_INFO, key) ? BACKUP_KEY_INFO[key]?.label : null;
     if (label && !labels.includes(label)) labels.push(label);
   });
   return labels.join(', ');
@@ -179,17 +181,28 @@ export const pickBackupFile = async () => {
   if (!asset || !asset.uri) {
     throw new Error('Could not open the selected file.');
   }
-  if (Number(asset.size) > MAX_BACKUP_BYTES) {
+  let fileSize = asset.size !== undefined && asset.size !== null ? Number(asset.size) : NaN;
+  if (asset.size !== undefined && asset.size !== null && (!Number.isFinite(fileSize) || fileSize < 0)) {
+    throw new Error('The selected backup file size could not be verified.');
+  }
+  if (!Number.isFinite(fileSize) || fileSize < 0) {
+    const info = await FileSystem.getInfoAsync(asset.uri, { size: true }).catch(() => null);
+    fileSize = Number(info?.size);
+  }
+  if (!Number.isFinite(fileSize) || fileSize < 0 || fileSize > MAX_BACKUP_BYTES) {
     throw new Error('The selected file is too large to be a Streamer backup.');
   }
   const text = await FileSystem.readAsStringAsync(asset.uri);
+  if (typeof text === 'string' && text.length > MAX_BACKUP_BYTES) {
+    throw new Error('The selected file is too large to be a Streamer backup.');
+  }
   return { canceled: false, text, name: asset.name || '' };
 };
 
 /** Writes validated entries back to storage. The app must restart to load them. */
 export const restoreBackupEntries = async (entries) => {
   const safe = (entries || []).filter(
-    ([key, value]) => Boolean(BACKUP_KEY_INFO[key]) && typeof value === 'string',
+    ([key, value]) => hasOwnKey(BACKUP_KEY_INFO, key) && typeof value === 'string',
   );
   if (safe.length === 0) return 0;
   await AsyncStorage.multiSet(safe);

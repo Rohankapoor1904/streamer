@@ -1,7 +1,5 @@
 const express = require('express');
-const WebTorrent = require('webtorrent');
 const RangeParser = require('range-parser');
-const mime = require('mime');
 const path = require('path');
 const fs = require('fs');
 
@@ -23,21 +21,177 @@ const DEFAULT_TRACKERS = [
   'wss://tracker.openwebtorrent.com',
 ];
 
+const FALLBACK_MIME_TYPES = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.ts': 'video/mp2t',
+  '.m3u8': 'application/vnd.apple.mpegurl',
+  '.mp3': 'audio/mpeg',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.srt': 'application/x-subrip',
+  '.vtt': 'text/vtt',
+};
+
 try {
   fs.mkdirSync(DOWNLOAD_PATH, { recursive: true });
 } catch (_) { }
 
-const client = new WebTorrent({
-  maxConns: 100,
-  dht: true,
-  tracker: true,
-  utp: true,
-});
+let WebTorrentCtor = null;
+let mimeModule = null;
+let client = null;
+let clientPromise = null;
+let mimePromise = null;
+
+const importWebTorrent = async () => {
+  try {
+    return await import('webtorrent');
+  } catch (err) {
+    if (
+      err?.code === 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING' ||
+      String(err?.message || '').includes('experimental-vm-modules')
+    ) {
+      return require('webtorrent');
+    }
+    throw err;
+  }
+};
+
+const importMime = async () => {
+  try {
+    return await import('mime');
+  } catch (err) {
+    if (
+      err?.code === 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING' ||
+      String(err?.message || '').includes('experimental-vm-modules')
+    ) {
+      return require('mime');
+    }
+    throw err;
+  }
+};
+
+const ensureMime = async () => {
+  if (mimeModule) return mimeModule;
+  if (!mimePromise) {
+    mimePromise = importMime()
+      .then((mod) => {
+        mimeModule = mod || null;
+        return mimeModule;
+      })
+      .catch((err) => {
+        mimePromise = null;
+        throw err;
+      });
+  }
+  return mimePromise;
+};
+
+const getMimeType = (filename) => {
+  try {
+    if (typeof mimeModule?.getType === 'function') {
+      const resolved = mimeModule.getType(filename);
+      if (resolved) return resolved;
+    }
+    if (typeof mimeModule?.default?.getType === 'function') {
+      const resolved = mimeModule.default.getType(filename);
+      if (resolved) return resolved;
+    }
+  } catch (_) { }
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  return FALLBACK_MIME_TYPES[ext] || 'application/octet-stream';
+};
+
+const ensureClient = async () => {
+  if (client) return client;
+  if (!clientPromise) {
+    clientPromise = (async () => {
+      const [wtMod] = await Promise.all([
+        importWebTorrent(),
+        ensureMime().catch(() => null),
+      ]);
+      const resolvedCtor = wtMod?.default?.default || wtMod?.default || wtMod;
+      if (typeof resolvedCtor !== 'function') {
+        throw new Error('Failed to load WebTorrent ESM constructor');
+      }
+      WebTorrentCtor = resolvedCtor;
+      client = new WebTorrentCtor({
+        maxConns: 100,
+        dht: true,
+        tracker: true,
+        utp: true,
+      });
+      return client;
+    })().catch((err) => {
+      clientPromise = null;
+      throw err;
+    });
+  }
+  return clientPromise;
+};
+
 const app = express();
 app.disable('x-powered-by');
 
+const ALLOW_LAN = process.env.ADM_GATEWAY_ALLOW_LAN === '1';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+const hostnameOf = (value) => {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    return end > 0 ? raw.slice(0, end + 1) : raw;
+  }
+  return raw.split(':')[0];
+};
+
+const isLoopbackOrigin = (origin) => {
+  if (!origin || origin === 'null') return false;
+  try {
+    const parsed = new URL(origin);
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch (_) {
+    return false;
+  }
+};
+
+// Block DNS-rebinding (non-loopback Host) and browser CSRF (non-loopback Origin / cross-site Sec-Fetch-Site)
+app.use((req, res, next) => {
+  if (ALLOW_LAN) {
+    next();
+    return;
+  }
+  const headers = req.headers || {};
+  const host = hostnameOf(headers.host);
+  if (host && !LOOPBACK_HOSTS.has(host)) {
+    res.status(403).send('Forbidden Host');
+    return;
+  }
+  const origin = headers.origin;
+  if (origin && !isLoopbackOrigin(origin)) {
+    res.status(403).send('Forbidden Origin');
+    return;
+  }
+  const fetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite === 'cross-site' && !isLoopbackOrigin(origin)) {
+    res.status(403).send('Forbidden Cross-Site Request');
+    return;
+  }
+  if (isLoopbackOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  next();
+});
+
 const activeTorrents = new Map();
 const inflightCreates = new Map();
+const pendingDeletionTimers = new Map();
 
 const normalizeInfoHash = (rawValue) => {
   if (!rawValue) return '';
@@ -237,7 +391,15 @@ const prioritizeStreamRange = (managed, file, rangeStart, rangeEnd) => {
   return win;
 };
 
-const deleteTorrentFiles = (torrent) => {
+const cancelPendingDeletions = (infoHash) => {
+  if (!infoHash) return;
+  const timers = pendingDeletionTimers.get(infoHash);
+  if (!timers) return;
+  timers.forEach((t) => clearTimeout(t));
+  pendingDeletionTimers.delete(infoHash);
+};
+
+const deleteTorrentFiles = (torrent, infoHash = '') => {
   if (!torrent || !Array.isArray(torrent.files)) return;
 
   const filesToDelete = [];
@@ -255,6 +417,9 @@ const deleteTorrentFiles = (torrent) => {
   });
 
   const attemptDeletion = () => {
+    if (infoHash && (activeTorrents.has(infoHash) || inflightCreates.has(infoHash))) {
+      return;
+    }
     filesToDelete.forEach((filePath) => {
       fs.unlink(filePath, (err) => {
         if (!err) console.log(`[Streamer] manually deleted file: ${filePath}`);
@@ -270,9 +435,18 @@ const deleteTorrentFiles = (torrent) => {
   };
 
   attemptDeletion();
-  // Retries to ensure locks are released
-  setTimeout(attemptDeletion, 1000);
-  setTimeout(attemptDeletion, 4000);
+  // Retries to ensure locks are released; cancelled if session is reopened
+  cancelPendingDeletions(infoHash);
+  const t1 = setTimeout(attemptDeletion, 1000);
+  const t2 = setTimeout(() => {
+    if (infoHash) pendingDeletionTimers.delete(infoHash);
+    attemptDeletion();
+  }, 4000);
+  if (typeof t1.unref === 'function') t1.unref();
+  if (typeof t2.unref === 'function') t2.unref();
+  if (infoHash) {
+    pendingDeletionTimers.set(infoHash, [t1, t2]);
+  }
 };
 
 const destroyManagedTorrent = (key) => {
@@ -285,7 +459,11 @@ const destroyManagedTorrent = (key) => {
   };
 
   try {
-    client.remove(managed.torrent, { destroyStore: true });
+    if (client && typeof client.remove === 'function') {
+      client.remove(managed.torrent, { destroyStore: true });
+    } else if (typeof managed.torrent?.destroy === 'function') {
+      managed.torrent.destroy();
+    }
   } catch (_) {
     try {
       managed.torrent.destroy();
@@ -293,10 +471,11 @@ const destroyManagedTorrent = (key) => {
   }
   activeTorrents.delete(key);
 
-  deleteTorrentFiles(torrentBackup);
+  deleteTorrentFiles(torrentBackup, key);
 };
 
 const getOrCreateManaged = async (infoHash, trackers = []) => {
+  cancelPendingDeletions(infoHash);
   const existing = activeTorrents.get(infoHash);
   if (existing) {
     existing.lastAccess = Date.now();
@@ -308,12 +487,13 @@ const getOrCreateManaged = async (infoHash, trackers = []) => {
   }
 
   const createPromise = (async () => {
+    const activeClient = await ensureClient();
     evictIdleTorrents(infoHash);
 
-    let torrent = client.get(infoHash);
+    let torrent = activeClient.get(infoHash);
     if (!torrent) {
       const magnet = buildMagnet(infoHash, trackers);
-      torrent = client.add(magnet, {
+      torrent = activeClient.add(magnet, {
         path: DOWNLOAD_PATH,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
         strategy: 'sequential',
@@ -332,6 +512,7 @@ const getOrCreateManaged = async (infoHash, trackers = []) => {
       _selectedFile: null,
       _headTailFile: null,
     };
+    managed.readyPromise.catch(() => {});
 
     torrent.on('done', () => {
       console.log(`Torrent ${infoHash} done`);
@@ -367,6 +548,7 @@ app.get('/api/stream', async (req, res) => {
   let managed;
   let countedPrepare = false;
   try {
+    await ensureMime().catch(() => null);
     managed = await getOrCreateManaged(infoHash, trackers);
     managed.lastAccess = Date.now();
     managed.pendingPrepares = (managed.pendingPrepares || 0) + 1;
@@ -449,7 +631,7 @@ app.get('/api/stream', async (req, res) => {
   const writeHeaders = (statusCode, extra = {}) => {
     res.status(statusCode);
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Type', mime.getType(file.name) || 'application/octet-stream');
+    res.setHeader('Content-Type', getMimeType(file.name));
     Object.entries(extra).forEach(([key, value]) => {
       res.setHeader(key, value);
     });
@@ -582,7 +764,9 @@ app.get('/api/destroy', (req, res) => {
   res.json({ ok: true, destroyed: true });
 });
 
-if (require.main === module) {
+const startServer = async () => {
+  await ensureClient();
+
   const idleTimer = setInterval(() => {
     const current = Date.now();
     for (const [key, managed] of activeTorrents.entries()) {
@@ -594,15 +778,31 @@ if (require.main === module) {
   }, 1000 * 60);
   if (typeof idleTimer.unref === 'function') idleTimer.unref();
 
-  app.listen(PORT, '127.0.0.1', () => {
-    console.log(`Torrent streamer listening on http://127.0.0.1:${PORT}`);
-    console.log('Stream endpoint: /api/stream?infoHash=<infoHash>&fileIdx=0&tr=tracker1&tr=tracker2');
+  return new Promise((resolve, reject) => {
+    const server = app.listen(PORT, ALLOW_LAN ? '0.0.0.0' : '127.0.0.1', () => {
+      console.log(`Torrent streamer listening on http://${ALLOW_LAN ? '0.0.0.0' : '127.0.0.1'}:${PORT}`);
+      console.log('Stream endpoint: /api/stream?infoHash=<infoHash>&fileIdx=0&tr=tracker1&tr=tracker2');
+      resolve(server);
+    });
+    server.on('error', (error) => {
+      clearInterval(idleTimer);
+      reject(error);
+    });
+  });
+};
+
+if (require.main === module) {
+  startServer().catch((err) => {
+    console.error('Failed to start torrent streamer:', err?.message || err);
+    process.exit(1);
   });
 }
 
 module.exports = {
   app,
-  client,
+  get client() {
+    return client;
+  },
   activeTorrents,
   STORE_CACHE_SLOTS,
   normalizeInfoHash,
@@ -612,4 +812,8 @@ module.exports = {
   prioritizeStreamRange,
   getOrCreateManaged,
   destroyManagedTorrent,
+  ensureClient,
+  ensureMime,
+  getMimeType,
+  startServer,
 };

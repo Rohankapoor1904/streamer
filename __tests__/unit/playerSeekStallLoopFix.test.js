@@ -70,16 +70,12 @@ describe('Seek stall loop: gateway read-ahead window', () => {
 describe('Seek stall loop: player recovery & spinner', () => {
   const src = readPlayerSource();
 
-  test('torrent gateway stalls wait for data instead of seek-nudging', () => {
+  test('handleResumeStall removes soft seek-nudging for all streams and escalates dead streams to remount', () => {
     const start = src.indexOf('const handleResumeStall = useCallback');
     const body = src.slice(start, src.indexOf('const startResumeStallWatchdog', start));
-    const gatewayBranch = body.indexOf('if (!forceFullRemount && isGatewayStream)');
-    const nudgeBranch = body.indexOf('// Step 1: Soft seek nudge');
-    expect(gatewayBranch).toBeGreaterThan(-1);
-    expect(nudgeBranch).toBeGreaterThan(gatewayBranch);
-    const gatewaySlice = body.slice(gatewayBranch, nudgeBranch);
-    expect(gatewaySlice).not.toContain('.seek(');
-    expect(gatewaySlice).toContain('handleResumeStall(true)');
+    expect(body).not.toContain('.seek(');
+    expect(body).toContain('handleResumeStall(true)');
+    expect(body).toContain('decideVlcPlaybackRecovery(');
   });
 
   test('gateway /api/resume is only pinged on a paused -> playing transition', () => {
@@ -98,9 +94,10 @@ describe('Seek stall loop: player recovery & spinner', () => {
     expect(liveness).toBeLessThan(seekingReturn);
   });
 
-  test('post-seek cooldown blocks recovery but not the stall spinner', () => {
+  test('post-seek cooldown blocks recovery and requires both progress and buffer refill to freeze for 16s-20s', () => {
     expect(src).toContain('const inPostSeekCooldown = shouldSuppressStallRecovery(');
-    expect(src).toContain('if (!inPostSeekCooldown && stalledDurationMs >= 4500 && !resumeStallWatchdogRef.current)');
+    expect(src).toContain('stalledDurationMs >= recoveryThresholdMs');
+    expect(src).toContain('bufferFrozenMs >= recoveryThresholdMs');
   });
 });
 

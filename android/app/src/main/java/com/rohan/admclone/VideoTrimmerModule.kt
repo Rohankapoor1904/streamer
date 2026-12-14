@@ -15,7 +15,9 @@ import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.Collections
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Trims a video by remuxing (stream-copy for video, copy/transcode for audio)
@@ -35,7 +37,10 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
   private val executor = Executors.newSingleThreadExecutor()
 
-  @Volatile private var cancelled = false
+  private val jobGeneration = AtomicLong(0L)
+  private val cancelledGeneration = AtomicLong(0L)
+  private val cancelledRequestIds = Collections.synchronizedSet(LinkedHashSet<String>())
+  @Volatile private var latestJobRequestId: String? = null
 
   private class TrimResult(
     val durationUs: Long,
@@ -46,8 +51,14 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
   private class TrimCancelledException : Exception("Cancelled")
 
-  private fun throwIfCancelled() {
-    if (cancelled) throw TrimCancelledException()
+  private fun isJobCancelled(jobGen: Long, requestId: String?): Boolean {
+    if (cancelledGeneration.get() >= jobGen) return true
+    if (!requestId.isNullOrEmpty() && cancelledRequestIds.contains(requestId)) return true
+    return false
+  }
+
+  private fun throwIfCancelled(isCancelled: () -> Boolean) {
+    if (isCancelled()) throw TrimCancelledException()
   }
 
   private fun emitProgress(requestId: String?, percent: Int, phase: String) {
@@ -66,7 +77,23 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun cancelTrim(requestId: String?) {
-    cancelled = true
+    if (requestId.isNullOrBlank()) {
+      cancelledGeneration.updateAndGet { prev -> Math.max(prev, jobGeneration.get()) }
+    } else {
+      synchronized(cancelledRequestIds) {
+        if (cancelledRequestIds.size >= 64) {
+          val it = cancelledRequestIds.iterator()
+          if (it.hasNext()) {
+            it.next()
+            it.remove()
+          }
+        }
+        cancelledRequestIds.add(requestId)
+      }
+      if (latestJobRequestId == null) {
+        cancelledGeneration.updateAndGet { prev -> Math.max(prev, jobGeneration.get()) }
+      }
+    }
   }
 
   @ReactMethod
@@ -92,11 +119,14 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     audioTrackName: String?,
     promise: Promise
   ) {
+    val jobGen = jobGeneration.incrementAndGet()
+    latestJobRequestId = requestId
+    val isCancelled: () -> Boolean = { isJobCancelled(jobGen, requestId) }
+
     executor.execute {
       var tmpFile: File? = null
-      cancelled = false
       try {
-        throwIfCancelled()
+        throwIfCancelled(isCancelled)
 
         // HLS streams cannot be remuxed via MediaExtractor - they are segmented playlists, not progressive containers.
         // Reject early with a clear message so JS can show a user-friendly prompt to pick a progressive MP4 server instead.
@@ -118,15 +148,14 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
         val destFile = File(cleanPath(destPath))
         destFile.parentFile?.mkdirs()
-        if (destFile.exists()) destFile.delete()
 
         tmpFile = File("${destFile.absolutePath}.tmp_mux")
         if (tmpFile.exists()) tmpFile.delete()
 
         Log.i("VideoTrimmer", "trimVideo starting: sourceUrl=$sourceUrl, startMs=$startMs, endMs=$endMs, destPath=$destPath, audioTrackIndex=$audioTrackIndex, audioTrackName=$audioTrackName")
         emitProgress(requestId, 4, "Opening source…")
-        val result = remuxClip(sourceUrl, tmpFile, startMs.toLong(), endMs.toLong(), headers, requestId, audioTrackIndex, audioTrackName)
-        throwIfCancelled()
+        val result = remuxClip(sourceUrl, tmpFile, startMs.toLong(), endMs.toLong(), headers, requestId, audioTrackIndex, audioTrackName, isCancelled)
+        throwIfCancelled(isCancelled)
 
         Log.i("VideoTrimmer", "remuxClip finished: durationUs=${result.durationUs}, hasAudio=${result.hasAudio}, anchorOffsetUs=${result.anchorOffsetUs}, error=${result.error}")
 
@@ -142,10 +171,12 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         }
 
         emitProgress(requestId, 96, "Finalizing clip…")
+        if (destFile.exists()) destFile.delete()
         val finalized = tmpFile.renameTo(destFile) || run {
           try {
             tmpFile!!.copyTo(destFile, overwrite = true)
             tmpFile!!.delete()
+            true
           } catch (e: Exception) {
             false
           }
@@ -184,18 +215,29 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
    * Random-access HTTP DataSource with a 1MB read-ahead sliding memory cache.
    * Optimized for torrent-gateway progressive streams and CDN progressive MP4/MKV.
    * - Handles HTTP redirects (301/302/307/308) with header forwarding.
-   * - Detects servers that ignore Range (return 200 full content) and slices correctly.
-   * - Shorter timeouts (8s/10s) to avoid 12s + 15s lag per seek on slow swarms.
-   * - Probe tries Range:bytes=0-0 first, then HEAD, then len from Content-Length.
+   * - Streams bounded windows on 206 Partial Content and maintains a sequential
+   *   stream cursor with bounded skip/read on 200 OK servers (never loads entire file into RAM).
+   * - Uses 64-bit Long offset math safely for files > 2 GiB.
+   * - Always closes streams and disconnects HttpURLConnection in try/finally blocks.
    */
-  private class HttpMediaDataSource(
+  private inner class HttpMediaDataSource(
     private val sourceUrl: String,
-    private val headers: ReadableMap?
+    private val headers: ReadableMap?,
+    private val isCancelled: () -> Boolean
   ) : android.media.MediaDataSource() {
+    private val chunkWindowBytes = 1024L * 1024L
+    private val maxWindowBytes = 4L * 1024L * 1024L
+    private val streamIoBufferBytes = 64 * 1024
+
     private var contentLength: Long = -1L
     private var cachePos: Long = -1L
     private var cacheData: ByteArray? = null
     private var isGatewayHost: Boolean = sourceUrl.contains("127.0.0.1") || sourceUrl.contains("localhost") || sourceUrl.contains("/api/stream")
+
+    // Persistent sequential stream cursor when upstream ignores Range and returns 200 OK
+    private var activeStreamConn: java.net.HttpURLConnection? = null
+    private var activeStreamInput: java.io.InputStream? = null
+    private var activeStreamPos: Long = -1L
 
     init {
       try {
@@ -204,13 +246,15 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         var probedLen: Long = -1L
         // Try Range probe with redirect following (up to 3 hops)
         while (attempts < 3) {
+          var conn: java.net.HttpURLConnection? = null
           try {
             val url = java.net.URL(probeUrl)
-            val conn = url.openConnection() as java.net.HttpURLConnection
-            conn.instanceFollowRedirects = false
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
+            conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+              instanceFollowRedirects = false
+              requestMethod = "GET"
+              connectTimeout = 8000
+              readTimeout = 8000
+            }
             applyHeaders(conn)
             conn.setRequestProperty("Range", "bytes=0-0")
             conn.connect()
@@ -218,9 +262,8 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
             // Handle redirect
             if (code in 301..308) {
               val loc = conn.getHeaderField("Location")
-              if (loc != null && loc.isNotEmpty()) {
-                probeUrl = if (loc.startsWith("http")) loc else url.protocol + "://" + url.host + (if (url.port != -1) ":${url.port}" else "") + loc
-                conn.disconnect()
+              if (!loc.isNullOrEmpty()) {
+                probeUrl = java.net.URL(url, loc).toString()
                 attempts++
                 continue
               }
@@ -229,54 +272,61 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
             if (cr != null && cr.contains("/")) {
               probedLen = cr.substringAfter("/").trim().toLongOrNull() ?: -1L
             }
-            if (probedLen <= 0) {
+            if (probedLen <= 0L) {
               val len = conn.contentLengthLong
-              if (len > 0 && code == java.net.HttpURLConnection.HTTP_OK) {
-                // Server returned 200 full content for Range 0-0 -> it doesn't support Range, but len is total.
-                probedLen = len
-              } else if (len > 0) {
+              if (len > 0L) {
                 probedLen = len
               }
             }
             // For gateway, Content-Range may be absent but we can try HEAD
-            if (probedLen <= 0 && isGatewayHost) {
+            if (probedLen <= 0L && isGatewayHost) {
               conn.disconnect()
+              conn = null
+              var headConn: java.net.HttpURLConnection? = null
               try {
-                val headConn = java.net.URL(probeUrl).openConnection() as java.net.HttpURLConnection
-                headConn.requestMethod = "HEAD"
-                headConn.connectTimeout = 5000
-                headConn.readTimeout = 5000
+                headConn = (java.net.URL(probeUrl).openConnection() as java.net.HttpURLConnection).apply {
+                  requestMethod = "HEAD"
+                  connectTimeout = 5000
+                  readTimeout = 5000
+                }
                 applyHeaders(headConn)
                 headConn.connect()
                 val hLen = headConn.getHeaderField("Content-Length")?.toLongOrNull() ?: headConn.contentLengthLong
-                if (hLen > 0) probedLen = hLen
-                headConn.disconnect()
-              } catch (_: Exception) {}
+                if (hLen > 0L) probedLen = hLen
+              } catch (_: Exception) {
+              } finally {
+                try { headConn?.disconnect() } catch (_: Exception) {}
+              }
             }
-            conn.disconnect()
             break
           } catch (e: Exception) {
             Log.w("VideoTrimmer", "HttpMediaDataSource probe attempt $attempts failed: ${e.message}")
             attempts++
             if (attempts >= 3) throw e
+          } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
           }
         }
         contentLength = probedLen
         // For gateway progressive streams, length may be unknown (-1) if torrent not fully ready - keep -1 so extractor can still probe moov via range fetches.
-        if (contentLength <= 0 && !isGatewayHost) {
+        if (contentLength <= 0L && !isGatewayHost) {
           // Try one more HEAD for non-gateway to get length
+          var headConn: java.net.HttpURLConnection? = null
           try {
-            val url = java.net.URL(sourceUrl)
-            val conn = url.openConnection() as java.net.HttpURLConnection
-            conn.requestMethod = "HEAD"
-            conn.connectTimeout = 6000
-            conn.readTimeout = 6000
-            applyHeaders(conn)
-            conn.connect()
-            val hLen = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: conn.contentLengthLong
-            if (hLen > 0) contentLength = hLen
-            conn.disconnect()
-          } catch (_: Exception) {}
+            val url = java.net.URL(probeUrl)
+            headConn = (url.openConnection() as java.net.HttpURLConnection).apply {
+              requestMethod = "HEAD"
+              connectTimeout = 6000
+              readTimeout = 6000
+            }
+            applyHeaders(headConn)
+            headConn.connect()
+            val hLen = headConn.getHeaderField("Content-Length")?.toLongOrNull() ?: headConn.contentLengthLong
+            if (hLen > 0L) contentLength = hLen
+          } catch (_: Exception) {
+          } finally {
+            try { headConn?.disconnect() } catch (_: Exception) {}
+          }
         }
       } catch (e: Exception) {
         Log.w("VideoTrimmer", "HttpMediaDataSource probe failed: ${e.message}")
@@ -299,90 +349,195 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       }
     }
 
+    private fun closeActiveStream() {
+      try { activeStreamInput?.close() } catch (_: Exception) {}
+      try { activeStreamConn?.disconnect() } catch (_: Exception) {}
+      activeStreamInput = null
+      activeStreamConn = null
+      activeStreamPos = -1L
+    }
+
+    private fun readBoundedChunk(inStream: java.io.InputStream, maxBytes: Int): ByteArray {
+      if (maxBytes <= 0) return ByteArray(0)
+      val bufSize = Math.min(maxBytes, streamIoBufferBytes)
+      val out = java.io.ByteArrayOutputStream(bufSize)
+      val scratch = ByteArray(bufSize)
+      var totalRead = 0
+      while (totalRead < maxBytes) {
+        if (isCancelled()) break
+        val toRead = Math.min(scratch.size, maxBytes - totalRead)
+        val n = inStream.read(scratch, 0, toRead)
+        if (n <= 0) break
+        out.write(scratch, 0, n)
+        totalRead += n
+      }
+      return out.toByteArray()
+    }
+
+    private fun skipStreamBytes(inStream: java.io.InputStream, bytesToSkip: Long): Boolean {
+      if (bytesToSkip <= 0L) return true
+      var remaining = bytesToSkip
+      val scratch = ByteArray(streamIoBufferBytes)
+      while (remaining > 0L) {
+        if (isCancelled()) return false
+        val skipped = try {
+          inStream.skip(remaining)
+        } catch (_: Exception) {
+          0L
+        }
+        if (skipped > 0L) {
+          remaining -= skipped
+          continue
+        }
+        val toRead = Math.min(scratch.size.toLong(), remaining).toInt()
+        val n = inStream.read(scratch, 0, toRead)
+        if (n <= 0) return false
+        remaining -= n.toLong()
+      }
+      return true
+    }
+
     override fun getSize(): Long = contentLength
 
     @Synchronized
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-      if (size <= 0) return 0
-      if (position >= contentLength && contentLength > 0) return -1
+      if (position < 0L || offset < 0 || size < 0 || offset + size > buffer.size) return -1
+      if (size == 0) return 0
+      if (contentLength > 0L && position >= contentLength) return -1
 
-      // 1. Hit memory cache if within current window
+      // 1. Hit memory cache if within current window (64-bit Long arithmetic)
       val currentCache = cacheData
-      if (currentCache != null && position >= cachePos && position < cachePos + currentCache.size) {
-        val available = (cachePos + currentCache.size - position).toInt()
-        val toCopy = Math.min(size, available)
-        val cacheOffset = (position - cachePos).toInt()
-        System.arraycopy(currentCache, cacheOffset, buffer, offset, toCopy)
+      if (currentCache != null && position >= cachePos && position < cachePos + currentCache.size.toLong()) {
+        val cacheOffsetLong = position - cachePos
+        val availableLong = currentCache.size.toLong() - cacheOffsetLong
+        val toCopy = Math.min(size.toLong(), availableLong).toInt()
+        System.arraycopy(currentCache, cacheOffsetLong.toInt(), buffer, offset, toCopy)
         return toCopy
       }
 
-      // 2. Fetch a 1MB window (reduced from 2MB for lower lag per seek on torrent swarms)
-      val fetchSize = Math.max(size.toLong(), 1L * 1024 * 1024)
-      val endPos = if (contentLength > 0) Math.min(position + fetchSize - 1, contentLength - 1) else (position + fetchSize - 1)
+      // 2. Compute bounded fetch window (1MB..4MB)
+      val desiredWindow = Math.max(size.toLong(), chunkWindowBytes)
+      val boundedWindow = Math.min(desiredWindow, maxWindowBytes)
+      val fetchSizeInt = if (contentLength > 0L) {
+        Math.min(boundedWindow, contentLength - position).toInt()
+      } else {
+        boundedWindow.toInt()
+      }
+      if (fetchSizeInt <= 0) return -1
+
+      // 3. Reuse open sequential 200 OK stream if target position is at or ahead of cursor
+      val existingStream = activeStreamInput
+      if (existingStream != null && activeStreamPos >= 0L) {
+        if (position >= activeStreamPos) {
+          try {
+            val delta = position - activeStreamPos
+            if (delta > 0L) {
+              if (!skipStreamBytes(existingStream, delta)) {
+                closeActiveStream()
+                return -1
+              }
+              activeStreamPos = position
+            }
+            val bytes = readBoundedChunk(existingStream, fetchSizeInt)
+            if (bytes.isEmpty()) {
+              closeActiveStream()
+              return -1
+            }
+            activeStreamPos += bytes.size.toLong()
+            if (bytes.size < fetchSizeInt || (contentLength > 0L && activeStreamPos >= contentLength)) {
+              closeActiveStream()
+            }
+            cachePos = position
+            cacheData = bytes
+            val toCopy = Math.min(size, bytes.size)
+            System.arraycopy(bytes, 0, buffer, offset, toCopy)
+            return toCopy
+          } catch (e: Exception) {
+            Log.w("VideoTrimmer", "Active sequential stream read failed at $position, reconnecting: ${e.message}")
+            closeActiveStream()
+          }
+        } else {
+          // Backward seek on a non-Range (200 OK) server: close old stream and reopen from 0
+          closeActiveStream()
+        }
+      }
+
+      // 4. Open bounded Range request (with safe streaming fallback if server returns 200 OK)
+      val endPos = position + fetchSizeInt.toLong() - 1L
 
       return try {
         var fetchUrl = sourceUrl
         var redirectCount = 0
-        var lastBytes: ByteArray? = null
-        var lastRespCode = -1
-        var effectivePos = position
+        var resultBytes: ByteArray? = null
+
         // Handle up to 3 redirects
         while (redirectCount < 3) {
-          val url = java.net.URL(fetchUrl)
-          val conn = url.openConnection() as java.net.HttpURLConnection
-          conn.instanceFollowRedirects = false
-          conn.requestMethod = "GET"
-          conn.connectTimeout = 8000
-          conn.readTimeout = 10000
-          applyHeaders(conn)
-          conn.setRequestProperty("Range", "bytes=$position-$endPos")
-          conn.connect()
+          var conn: java.net.HttpURLConnection? = null
+          var inStream: java.io.InputStream? = null
+          var handoffToActiveStream = false
+          try {
+            val url = java.net.URL(fetchUrl)
+            conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+              instanceFollowRedirects = false
+              requestMethod = "GET"
+              connectTimeout = 8000
+              readTimeout = 10000
+            }
+            applyHeaders(conn)
+            conn.setRequestProperty("Range", "bytes=$position-$endPos")
+            conn.connect()
 
-          val respCode = conn.responseCode
-          lastRespCode = respCode
-          if (respCode in 301..308) {
-            val loc = conn.getHeaderField("Location")
-            conn.disconnect()
-            if (loc != null) {
-              fetchUrl = if (loc.startsWith("http")) loc else url.protocol + "://" + url.host + (if (url.port != -1) ":${url.port}" else "") + loc
-              redirectCount++
-              continue
-            } else {
+            val respCode = conn.responseCode
+            if (respCode in 301..308) {
+              val loc = conn.getHeaderField("Location")
+              if (!loc.isNullOrEmpty()) {
+                fetchUrl = java.net.URL(url, loc).toString()
+                redirectCount++
+                continue
+              } else {
+                return -1
+              }
+            }
+            if (respCode != java.net.HttpURLConnection.HTTP_PARTIAL && respCode != java.net.HttpURLConnection.HTTP_OK) {
               return -1
             }
+
+            inStream = conn.inputStream
+            if (respCode == java.net.HttpURLConnection.HTTP_OK) {
+              // Server ignored Range and returned full stream from byte 0.
+              // Skip to requested position with bounded memory & 64-bit Long math, then read bounded window.
+              if (position > 0L && !skipStreamBytes(inStream, position)) {
+                return -1
+              }
+              val bytes = readBoundedChunk(inStream, fetchSizeInt)
+              if (bytes.isEmpty()) return -1
+
+              val nextStreamPos = position + bytes.size.toLong()
+              val moreDataPossible = bytes.size == fetchSizeInt && (contentLength <= 0L || nextStreamPos < contentLength)
+              if (moreDataPossible) {
+                activeStreamConn = conn
+                activeStreamInput = inStream
+                activeStreamPos = nextStreamPos
+                handoffToActiveStream = true
+              }
+              resultBytes = bytes
+              break
+            } else {
+              // Normal 206 Partial Content: read strictly bounded window
+              val bytes = readBoundedChunk(inStream, fetchSizeInt)
+              if (bytes.isEmpty()) return -1
+              resultBytes = bytes
+              break
+            }
+          } finally {
+            if (!handoffToActiveStream) {
+              try { inStream?.close() } catch (_: Exception) {}
+              try { conn?.disconnect() } catch (_: Exception) {}
+            }
           }
-          if (respCode != java.net.HttpURLConnection.HTTP_PARTIAL && respCode != java.net.HttpURLConnection.HTTP_OK) {
-            conn.disconnect()
-            return -1
-          }
-
-          // If server returned 200 for a non-zero position, it ignored Range -> we got full file from 0.
-          // Slice the requested window from it instead of treating as error.
-          val isFullContent = respCode == java.net.HttpURLConnection.HTTP_OK && position != 0L
-          val inStream = conn.inputStream
-          val bytes = inStream.readBytes()
-          inStream.close()
-          conn.disconnect()
-
-          if (bytes.isEmpty()) return -1
-
-          if (isFullContent) {
-            // Server ignored Range, bytes is whole file from 0. Extract requested slice.
-            if (position >= bytes.size) return -1
-            val available = bytes.size - position.toInt()
-            val toCopy = Math.min(size, available)
-            System.arraycopy(bytes, position.toInt(), buffer, offset, toCopy)
-            // Cache the slice for next read (store from position onwards)
-            cachePos = position
-            cacheData = bytes.copyOfRange(position.toInt(), Math.min(bytes.size, position.toInt() + fetchSize.toInt()))
-            return toCopy
-          }
-
-          // Normal 206 partial content
-          lastBytes = bytes
-          break
         }
-        val bytes = lastBytes ?: return -1
+
+        val bytes = resultBytes ?: return -1
         if (bytes.isEmpty()) return -1
 
         cachePos = position
@@ -397,8 +552,11 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       }
     }
 
+    @Synchronized
     override fun close() {
       cacheData = null
+      cachePos = -1L
+      closeActiveStream()
     }
   }
 
@@ -410,23 +568,25 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     headers: ReadableMap?,
     requestId: String?,
     audioTrackIndex: Double? = null,
-    audioTrackName: String? = null
+    audioTrackName: String? = null,
+    isCancelled: () -> Boolean
   ): TrimResult {
     val extractor = MediaExtractor()
     var httpDataSource: HttpMediaDataSource? = null
     var muxer: MediaMuxer? = null
     var muxerStarted = false
     var audioTranscoder: AudioTranscoder? = null
+    var loopTick = 0
 
     try {
       Log.i("VideoTrimmer", "Setting dataSource: $sourceUrl")
       if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
-        httpDataSource = HttpMediaDataSource(sourceUrl, headers)
+        httpDataSource = HttpMediaDataSource(sourceUrl, headers, isCancelled)
         extractor.setDataSource(httpDataSource)
       } else {
         setExtractorDataSource(extractor, sourceUrl, headers)
       }
-      throwIfCancelled()
+      throwIfCancelled(isCancelled)
 
       var videoTrackIdx = -1
       var videoFormat: MediaFormat? = null
@@ -562,31 +722,50 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       var firstSampleTimeUs = 0L
 
       if (!hasValidCsd0 && (videoMime.equals("video/hevc", true) || videoMime.equals("video/avc", true))) {
-        val readSz = extractor.readSampleData(initialBuffer, 0)
-        if (readSz > 0) {
-          firstSamplePending = true
-          firstSampleSize = readSz
-          firstSampleFlags = extractor.sampleFlags
-          firstSampleTimeUs = extractor.sampleTime
-          if (videoMime.equals("video/hevc", true)) {
-            val extracted = extractHevcCsd0(initialBuffer, readSz)
-            if (extracted != null) {
-              videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extracted))
-              Log.i("VideoTrimmer", "Injected extracted HEVC csd-0 parameter sets (${extracted.size} bytes)")
-            } else {
-              Log.w("VideoTrimmer", "HEVC csd-0 extraction failed, will try mux anyway (may be blank)")
+        var scannedCount = 0
+        var scannedForward = false
+        while (extractor.sampleTrackIndex >= 0 && extractor.sampleTrackIndex != videoTrackIdx && scannedCount < 100) {
+          extractor.advance()
+          scannedCount++
+          scannedForward = true
+        }
+        if (extractor.sampleTrackIndex == videoTrackIdx) {
+          initialBuffer.clear()
+          val readSz = extractor.readSampleData(initialBuffer, 0)
+          if (readSz > 0) {
+            val videoSampleTime = extractor.sampleTime
+            if (scannedForward && videoSampleTime >= 0 && videoSampleTime <= startUs) {
+              anchorUs = videoSampleTime
             }
-          } else {
-            val extractedAvc = extractAvcCsd0(initialBuffer, readSz)
-            if (extractedAvc != null) {
-              // AVC csd-0 = SPS + PPS as Annex-B; also need csd-1 for PPS? Some devices expect csd-0=SPS, csd-1=PPS.
-              // We pack both as csd-0 for compatibility; MediaMuxer will parse.
-              videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extractedAvc))
-              Log.i("VideoTrimmer", "Injected extracted AVC csd-0 parameter sets (${extractedAvc.size} bytes)")
+            if (!scannedForward) {
+              firstSamplePending = true
+              firstSampleSize = readSz
+              firstSampleFlags = extractor.sampleFlags
+              firstSampleTimeUs = videoSampleTime
+            }
+            if (videoMime.equals("video/hevc", true)) {
+              val extracted = extractHevcCsd0(initialBuffer, readSz)
+              if (extracted != null) {
+                videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extracted))
+                Log.i("VideoTrimmer", "Injected extracted HEVC csd-0 parameter sets (${extracted.size} bytes)")
+              } else {
+                Log.w("VideoTrimmer", "HEVC csd-0 extraction failed, will try mux anyway (may be blank)")
+              }
             } else {
-              Log.w("VideoTrimmer", "AVC csd-0 extraction failed (maybe sps already in-band)")
+              val extractedAvc = extractAvcCsd0(initialBuffer, readSz)
+              if (extractedAvc != null) {
+                // AVC csd-0 = SPS + PPS as Annex-B; also need csd-1 for PPS? Some devices expect csd-0=SPS, csd-1=PPS.
+                // We pack both as csd-0 for compatibility; MediaMuxer will parse.
+                videoFormat.setByteBuffer("csd-0", ByteBuffer.wrap(extractedAvc))
+                Log.i("VideoTrimmer", "Injected extracted AVC csd-0 parameter sets (${extractedAvc.size} bytes)")
+              } else {
+                Log.w("VideoTrimmer", "AVC csd-0 extraction failed (maybe sps already in-band)")
+              }
             }
           }
+        }
+        if (scannedForward) {
+          extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         }
       }
 
@@ -632,7 +811,7 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       muxer.start()
       muxerStarted = true
       emitProgress(requestId, 8, "Preparing tracks…")
-      throwIfCancelled()
+      throwIfCancelled(isCancelled)
 
       if (anchorUs < 0 || anchorUs > startUs) {
         anchorUs = Math.max(0L, startUs)
@@ -670,17 +849,20 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
 
       // If the first keyframe sample was read during HEVC csd-0 extraction, write it as sample 0
       if (firstSamplePending && firstSampleSize > 0) {
+        initialBuffer.position(0)
+        initialBuffer.limit(firstSampleSize)
+        val firstOutTs = if (firstSampleTimeUs >= anchorUs) firstSampleTimeUs - anchorUs else 0L
         info.offset = 0
         info.size = firstSampleSize
-        info.flags = firstSampleFlags
-        info.presentationTimeUs = 0L
+        info.flags = MediaCodec.BUFFER_FLAG_KEY_FRAME
+        info.presentationTimeUs = firstOutTs
         try {
           muxer.writeSampleData(videoMuxTrack, initialBuffer, info)
-          lastVideoTsUs = 0L
+          lastVideoTsUs = firstOutTs
           wroteFirstVideoKeyFrame = true
           totalSamplesProcessed++
           totalBytesProcessed += firstSampleSize
-          Log.i("VideoTrimmer", "Wrote initial HEVC keyframe sample ($firstSampleSize bytes)")
+          Log.i("VideoTrimmer", "Wrote initial video keyframe sample ($firstSampleSize bytes, pts=$firstOutTs)")
         } catch (e: Exception) {
           Log.w("VideoTrimmer", "Error writing initial keyframe: ${e.message}")
         }
@@ -826,12 +1008,17 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
         }
 
         extractor.advance()
-        if (guardLoopCancelled()) throwIfCancelled()
+        loopTick = (loopTick + 1) % 16
+        if (loopTick == 0) throwIfCancelled(isCancelled)
       }
 
       // Flush remaining transcoded audio buffers if applicable
       if (audioTranscoder != null) {
-        try { audioTranscoder.drain(endOfStream = true) } catch (_: Exception) {}
+        try {
+          audioTranscoder.drain(endOfStream = true)
+        } catch (e: Exception) {
+          Log.w("VideoTrimmer", "AudioTranscoder final drain error: ${e.message}")
+        }
       }
 
       if (lastVideoTsUs < 0) {
@@ -861,12 +1048,6 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       try { extractor.release() } catch (_: Exception) {}
       try { httpDataSource?.close() } catch (_: Exception) {}
     }
-  }
-
-  private var loopTick = 0
-  private fun guardLoopCancelled(): Boolean {
-    loopTick = (loopTick + 1) % 16
-    return loopTick == 0
   }
 
   private fun isMuxableVideo(mime: String, fmt: MediaFormat): Boolean {
@@ -1120,32 +1301,37 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     private val encBufferInfo = MediaCodec.BufferInfo()
 
     init {
-      val inputMime = srcFormat.getString(MediaFormat.KEY_MIME) ?: "audio/mp4a-latm"
-      val sampleRate = if (srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
-      val channelCount = if (srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
-      val outChannels = Math.min(channelCount, 2)
+      try {
+        val inputMime = srcFormat.getString(MediaFormat.KEY_MIME) ?: "audio/mp4a-latm"
+        val sampleRate = if (srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+        val channelCount = if (srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+        val outChannels = Math.min(channelCount, 2)
 
-      val outputFormat = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, outChannels).apply {
-        setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        setInteger(MediaFormat.KEY_BIT_RATE, 128000)
-        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
-        // Generate and set required AAC AudioSpecificConfig csd-0 header so MediaMuxer accepts track synchronously
-        val csd0 = generateAacCsd0(sampleRate, outChannels)
-        setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
+        val outputFormat = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, outChannels).apply {
+          setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+          setInteger(MediaFormat.KEY_BIT_RATE, 128000)
+          setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+          // Generate and set required AAC AudioSpecificConfig csd-0 header so MediaMuxer accepts track synchronously
+          val csd0 = generateAacCsd0(sampleRate, outChannels)
+          setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
+        }
+
+        val dec = MediaCodec.createDecoderByType(inputMime)
+        decoder = dec
+        dec.configure(srcFormat, null, null, 0)
+        dec.start()
+
+        val enc = MediaCodec.createEncoderByType("audio/mp4a-latm")
+        encoder = enc
+        enc.configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        enc.start()
+
+        // Add AAC track to muxer with valid csd-0 header
+        muxTrackIndex = muxer.addTrack(outputFormat)
+      } catch (e: Exception) {
+        release()
+        throw e
       }
-
-      decoder = MediaCodec.createDecoderByType(inputMime).apply {
-        configure(srcFormat, null, null, 0)
-        start()
-      }
-
-      encoder = MediaCodec.createEncoderByType("audio/mp4a-latm").apply {
-        configure(outputFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        start()
-      }
-
-      // Add AAC track to muxer with valid csd-0 header
-      muxTrackIndex = muxer.addTrack(outputFormat)
     }
 
     private fun generateAacCsd0(sampleRate: Int, channelCount: Int): ByteArray {
@@ -1174,7 +1360,11 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
     fun processInputSample(srcBuffer: ByteBuffer, size: Int, ptsUs: Long) {
       val dec = decoder ?: return
       if (size <= 0) return
-      val inIndex = dec.dequeueInputBuffer(2000)
+      var inIndex = dec.dequeueInputBuffer(2000)
+      if (inIndex < 0) {
+        drain(endOfStream = false)
+        inIndex = dec.dequeueInputBuffer(2000)
+      }
       if (inIndex >= 0) {
         val inBuf = dec.getInputBuffer(inIndex)
         if (inBuf != null) {
@@ -1189,58 +1379,159 @@ class VideoTrimmerModule(private val reactContext: ReactApplicationContext) :
       drain(endOfStream = false)
     }
 
-    fun drain(endOfStream: Boolean) {
-      val dec = decoder ?: return
-      val enc = encoder ?: return
-
-      if (endOfStream) {
-        val inIndex = dec.dequeueInputBuffer(2000)
-        if (inIndex >= 0) {
-          dec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-        }
-      }
-
-      // Drain decoder -> Feed encoder
+    private fun drainEncoder(enc: MediaCodec, expectEos: Boolean) {
+      var tryAgainCount = 0
+      val maxTryAgain = 50
+      val timeoutUs = if (expectEos) 10_000L else 0L
       while (true) {
-        val decOutIndex = dec.dequeueOutputBuffer(decBufferInfo, 0)
-        if (decOutIndex < 0) break
-
-        val pcmBuffer = dec.getOutputBuffer(decOutIndex)
-        if (pcmBuffer != null && decBufferInfo.size > 0) {
-          val encInIndex = enc.dequeueInputBuffer(2000)
-          if (encInIndex >= 0) {
-            val encInBuf = enc.getInputBuffer(encInIndex)
-            if (encInBuf != null) {
-              encInBuf.clear()
-              val copySize = Math.min(decBufferInfo.size, encInBuf.capacity())
-              pcmBuffer.position(decBufferInfo.offset)
-              pcmBuffer.limit(decBufferInfo.offset + copySize)
-              encInBuf.put(pcmBuffer)
-              enc.queueInputBuffer(encInIndex, 0, copySize, decBufferInfo.presentationTimeUs, 0)
-            }
-          }
-        }
-        dec.releaseOutputBuffer(decOutIndex, false)
-        if ((decBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
-      }
-
-      // Drain encoder -> Write to MediaMuxer
-      while (true) {
-        val encOutIndex = enc.dequeueOutputBuffer(encBufferInfo, 0)
+        val encOutIndex = enc.dequeueOutputBuffer(encBufferInfo, timeoutUs)
         if (encOutIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
           continue
         }
-        if (encOutIndex < 0) break
+        if (encOutIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+          if (!expectEos) break
+          if (++tryAgainCount >= maxTryAgain) break
+          continue
+        }
+        if (encOutIndex < 0) {
+          if (!expectEos) break else continue
+        }
 
+        tryAgainCount = 0
         val encBuf = enc.getOutputBuffer(encOutIndex)
-        if (encBuf != null && encBufferInfo.size > 0 && muxTrackIndex >= 0) {
+        val isCodecConfig = (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+        if (encBuf != null && encBufferInfo.size > 0 && muxTrackIndex >= 0 && !isCodecConfig) {
           encBuf.position(encBufferInfo.offset)
           encBuf.limit(encBufferInfo.offset + encBufferInfo.size)
           muxer.writeSampleData(muxTrackIndex, encBuf, encBufferInfo)
         }
+        val isEos = (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
         enc.releaseOutputBuffer(encOutIndex, false)
-        if ((encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+        if (isEos) break
       }
+    }
+
+    private fun feedEncoderPcm(
+      enc: MediaCodec,
+      pcmBuffer: ByteBuffer,
+      offset: Int,
+      size: Int,
+      ptsUs: Long,
+      blocking: Boolean
+    ) {
+      var remaining = size
+      var curOffset = offset
+      var attempts = 0
+      val maxAttempts = if (blocking) 25 else 3
+      while (remaining > 0 && attempts < maxAttempts) {
+        val encInIndex = enc.dequeueInputBuffer(if (blocking) 10_000L else 2_000L)
+        if (encInIndex < 0) {
+          drainEncoder(enc, expectEos = false)
+          attempts++
+          continue
+        }
+        val encInBuf = enc.getInputBuffer(encInIndex)
+        if (encInBuf == null) {
+          enc.queueInputBuffer(encInIndex, 0, 0, ptsUs, 0)
+          break
+        }
+        encInBuf.clear()
+        val copySize = Math.min(remaining, encInBuf.capacity())
+        pcmBuffer.position(curOffset)
+        pcmBuffer.limit(curOffset + copySize)
+        encInBuf.put(pcmBuffer)
+        enc.queueInputBuffer(encInIndex, 0, copySize, ptsUs, 0)
+        curOffset += copySize
+        remaining -= copySize
+        drainEncoder(enc, expectEos = false)
+      }
+    }
+
+    fun drain(endOfStream: Boolean) {
+      val dec = decoder ?: return
+      val enc = encoder ?: return
+
+      var decEosQueued = false
+      var decEosReached = false
+      if (endOfStream) {
+        for (attempt in 0 until 20) {
+          val inIndex = dec.dequeueInputBuffer(5_000L)
+          if (inIndex >= 0) {
+            dec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            decEosQueued = true
+            break
+          }
+          val outIdx = dec.dequeueOutputBuffer(decBufferInfo, 0L)
+          if (outIdx >= 0) {
+            val pcmBuffer = dec.getOutputBuffer(outIdx)
+            if (pcmBuffer != null && decBufferInfo.size > 0) {
+              feedEncoderPcm(enc, pcmBuffer, decBufferInfo.offset, decBufferInfo.size, decBufferInfo.presentationTimeUs, blocking = true)
+            }
+            val isDecEos = (decBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+            dec.releaseOutputBuffer(outIdx, false)
+            if (isDecEos) {
+              decEosQueued = true
+              decEosReached = true
+              break
+            }
+          } else {
+            drainEncoder(enc, expectEos = false)
+          }
+        }
+      }
+
+      // Drain decoder -> Feed encoder
+      var decTryAgainCount = 0
+      val maxDecTryAgain = 50
+      val decTimeoutUs = if (endOfStream) 10_000L else 0L
+      while (!decEosReached) {
+        val decOutIndex = dec.dequeueOutputBuffer(decBufferInfo, decTimeoutUs)
+        if (decOutIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          continue
+        }
+        if (decOutIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+          if (!endOfStream) break
+          if (!decEosQueued) {
+            val inIndex = dec.dequeueInputBuffer(2_000L)
+            if (inIndex >= 0) {
+              dec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+              decEosQueued = true
+            }
+          }
+          drainEncoder(enc, expectEos = false)
+          if (++decTryAgainCount >= maxDecTryAgain) break
+          continue
+        }
+        if (decOutIndex < 0) {
+          if (!endOfStream) break else continue
+        }
+
+        decTryAgainCount = 0
+        val pcmBuffer = dec.getOutputBuffer(decOutIndex)
+        if (pcmBuffer != null && decBufferInfo.size > 0) {
+          feedEncoderPcm(enc, pcmBuffer, decBufferInfo.offset, decBufferInfo.size, decBufferInfo.presentationTimeUs, blocking = endOfStream)
+        }
+        val isDecEos = (decBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+        dec.releaseOutputBuffer(decOutIndex, false)
+        if (isDecEos) {
+          decEosReached = true
+          break
+        }
+      }
+
+      if (endOfStream) {
+        for (attempt in 0 until 20) {
+          val encInIndex = enc.dequeueInputBuffer(10_000L)
+          if (encInIndex >= 0) {
+            enc.queueInputBuffer(encInIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            break
+          }
+          drainEncoder(enc, expectEos = false)
+        }
+      }
+
+      // Drain encoder -> Write to MediaMuxer
+      drainEncoder(enc, expectEos = endOfStream)
     }
 
     fun release() {

@@ -15,13 +15,9 @@ class ForegroundBridgeModule(private val reactContext: ReactApplicationContext) 
   fun startService() {
     val intent = Intent(reactContext, ForegroundService::class.java)
     try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        reactContext.startForegroundService(intent)
-      } else {
-        reactContext.startService(intent)
-      }
-    } catch (_: Exception) {
-      // ignore
+      ContextCompat.startForegroundService(reactContext, intent)
+    } catch (_: Throwable) {
+      // Android 12+ throws ForegroundServiceStartNotAllowedException when backgrounded; ignore safely
     }
   }
 

@@ -162,6 +162,11 @@ const resolveSafeDownloadDir = (requested) => {
 };
 
 const sendJson = (res, status, payload, reqOrigin = '') => {
+  if (!res || res.writableEnded || res.destroyed) return;
+  if (res.headersSent) {
+    try { res.destroy(); } catch (_) {}
+    return;
+  }
   const body = JSON.stringify(payload);
   res.writeHead(
     status,
@@ -296,7 +301,17 @@ const touchSession = (session) => {
   session.lastAccessAt = now();
 };
 
-const deleteTorrentFiles = (torrent) => {
+const pendingDeleteTimers = new Map();
+
+const cancelPendingDeleteTimers = (infoHash) => {
+  if (!infoHash) return;
+  const timers = pendingDeleteTimers.get(infoHash);
+  if (!timers) return;
+  timers.forEach((t) => clearTimeout(t));
+  pendingDeleteTimers.delete(infoHash);
+};
+
+const deleteTorrentFiles = (torrent, infoHash = '') => {
   if (!torrent || !Array.isArray(torrent.files)) return;
 
   const filesToDelete = [];
@@ -314,6 +329,9 @@ const deleteTorrentFiles = (torrent) => {
   });
 
   const attemptDeletion = async () => {
+    if (infoHash && (sessions.has(infoHash) || inflightCreates.has(infoHash))) {
+      return;
+    }
     for (const filePath of filesToDelete) {
       try {
         await fs.promises.unlink(filePath);
@@ -334,9 +352,16 @@ const deleteTorrentFiles = (torrent) => {
   };
 
   void attemptDeletion();
-  // Retries to ensure locks are released
-  setTimeout(() => { void attemptDeletion(); }, 1000);
-  setTimeout(() => { void attemptDeletion(); }, 4000);
+  // Retries to ensure locks are released; cancelled if session is reopened
+  cancelPendingDeleteTimers(infoHash);
+  const t1 = setTimeout(() => { void attemptDeletion(); }, 1000);
+  const t2 = setTimeout(() => {
+    if (infoHash) pendingDeleteTimers.delete(infoHash);
+    void attemptDeletion();
+  }, 4000);
+  if (infoHash) {
+    pendingDeleteTimers.set(infoHash, [t1, t2]);
+  }
 };
 
 const removeSession = async (infoHash, reason = 'evict', force = false) => {
@@ -354,7 +379,7 @@ const removeSession = async (infoHash, reason = 'evict', force = false) => {
           files: (zombie.files || []).map((f) => ({ path: f.path })),
         };
         try { client.remove(zombie, { destroyStore: true }); } catch (_) { }
-        deleteTorrentFiles(torrentBackup);
+        deleteTorrentFiles(torrentBackup, infoHash);
         return true;
       }
     }
@@ -380,13 +405,14 @@ const removeSession = async (infoHash, reason = 'evict', force = false) => {
     client.remove(session.torrent, { destroyStore: true });
   } catch (_) { }
 
-  deleteTorrentFiles(torrentBackup);
+  deleteTorrentFiles(torrentBackup, infoHash);
 
   log(`[Gateway] removed mapped session ${infoHash} (${reason})`);
   return true;
 };
 
 const getOrCreateSession = async (infoHash, trackers) => {
+  cancelPendingDeleteTimers(infoHash);
   const existing = sessions.get(infoHash);
   if (existing) {
     touchSession(existing);
@@ -618,6 +644,12 @@ const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
   touchSession(session);
   session.totalRequests += 1;
   session.activeStreams += 1;
+  let streamFinished = false;
+  const finishStream = () => {
+    if (streamFinished) return;
+    streamFinished = true;
+    cleanupStreamSession(session);
+  };
   session.lastFile = file;
   session.lastFileIdx = fileIdx;
   session.isPaused = false;
@@ -628,163 +660,180 @@ const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
     session._evictTimer = null;
   }
 
-  const commonHeaders = withCors({
-    'Accept-Ranges': 'bytes',
-    'Content-Type': guessContentType(file.name),
-    'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
-    'X-Accel-Buffering': 'no',
-    'Connection': 'keep-alive',
-    'Keep-Alive': 'timeout=600',
-  }, reqOrigin);
-
-  const total = Number(file.length || 0);
-  const range = req.headers.range;
-
-  let start = 0;
-  let end = total - 1;
-
-  if (range) {
-    const clean = String(range).replace(/bytes=/i, '');
-    const [rawStart, rawEnd] = clean.split('-');
-
-    start = rawStart ? parseInt(rawStart, 10) : 0;
-    end = rawEnd ? parseInt(rawEnd, 10) : total - 1;
-
-    if (isNaN(start) || start < 0) start = 0;
-    if (isNaN(end) || end >= total) end = total - 1;
-
-    if (start > end || start >= total) {
-      res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }, reqOrigin));
-      res.end();
-      cleanupStreamSession(session);
-      return;
-    }
-  }
-
-  // Mark the first needed piece as critical so the engine fetches it ASAP.
-  // Clear prior critical pieces first so rapid seeks don't accumulate stale blocks.
-  const globalStart = file.offset + start;
-  const firstPiece = pieceLength ? Math.floor(globalStart / pieceLength) : 0;
-  const fileEndPiece = pieceLength && file.length > 0
-    ? Math.max(firstPiece, Math.ceil((file.offset + file.length) / pieceLength) - 1)
-    : firstPiece;
-  // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
-  // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
-  const numCritical = pieceLength ? Math.min(IS_TV_DEVICE ? 6 : 8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
-  const critEnd = Math.min(fileEndPiece, firstPiece + numCritical);
-  clearCriticalRange(session);
   try {
-    session.torrent.critical(firstPiece, critEnd);
-    session._criticalRange = { from: firstPiece, to: critEnd };
-  } catch (_) { }
-  if (pieceLength) {
-    const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
-    // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
-    // so consecutive playback buffer pieces arrive cleanly in sequence.
-    const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 25 : 64));
-    setReadAheadWindow(session, firstPiece, forwardWindow);
-    session._lastRangeStartPiece = firstPiece;
-  }
+    const commonHeaders = withCors({
+      'Accept-Ranges': 'bytes',
+      'Content-Type': guessContentType(file.name),
+      'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
+      'X-Accel-Buffering': 'no',
+      'Connection': 'keep-alive',
+      'Keep-Alive': 'timeout=600',
+    }, reqOrigin);
 
-  // Send HTTP response headers IMMEDIATELY so the media player (VLC, etc.) does
-  // not timeout waiting for a response and trigger a playback error.  The socket
-  // stays open while we wait for the first verified piece; the player will simply
-  // buffer until data starts flowing.
-  if (range) {
-    const chunkSize = end - start + 1;
-    log(`[Gateway] serving range start=${start} end=${end} chunk=${chunkSize}`);
-    res.writeHead(206, withCors({
-      ...commonHeaders,
-      'Content-Range': `bytes ${start}-${end}/${total}`,
-      'Content-Length': chunkSize,
-    }, reqOrigin));
-  } else {
-    log('[Gateway] serving full file');
-    res.writeHead(200, withCors({
-      ...commonHeaders,
-      'Content-Length': total,
-    }, reqOrigin));
-  }
+    const total = Number(file.length || 0);
+    const range = req.headers.range;
 
-  // Wait up to 12 s for the first piece to be verified AND present on disk.
-  // Resolves immediately if the client aborts/closes the Range request.
-  await new Promise((resolve) => {
-    const WAIT_MS = 12000;
-    const deadline = Date.now() + WAIT_MS;
-    const isLargeFile = file.length > 2 * 1024 * 1024 * 1024;
-    const POLL_INTERVAL = (IS_TV_DEVICE || isLargeFile) ? 300 : 120;
-    let timer = null;
-    let settled = false;
+    let start = 0;
+    let end = total - 1;
 
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
+    if (range) {
+      const clean = String(range).replace(/bytes=/i, '').split(',')[0].trim();
+      const dashIdx = clean.indexOf('-');
+      const rawStart = dashIdx >= 0 ? clean.slice(0, dashIdx).trim() : clean;
+      const rawEnd = dashIdx >= 0 ? clean.slice(dashIdx + 1).trim() : '';
+
+      if (dashIdx < 0 || (rawStart === '' && rawEnd === '')) {
+        res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }, reqOrigin));
+        res.end();
+        finishStream();
+        return;
       }
-      req.removeListener('aborted', finish);
-      req.removeListener('close', finish);
-      res.removeListener('close', finish);
-      resolve();
-    };
 
-    req.once('aborted', finish);
-    req.once('close', finish);
-    res.once('close', finish);
-
-    const check = () => {
-      if (settled || req.destroyed || res.destroyed || req.aborted) { finish(); return; }
-      try {
-        const bf = session.torrent && session.torrent.bitfield;
-        if (bf && typeof bf.get === 'function' && bf.get(firstPiece)) {
-          finish();
+      if (rawStart === '' && rawEnd !== '') {
+        // Suffix byte range: bytes=-N requests the last N bytes
+        const suffix = parseInt(rawEnd, 10);
+        if (isNaN(suffix) || suffix <= 0 || total <= 0) {
+          res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }, reqOrigin));
+          res.end();
+          finishStream();
           return;
         }
-      } catch (_) { /* bitfield not ready yet */ }
-      if (Date.now() >= deadline) { finish(); return; }
-      timer = setTimeout(check, POLL_INTERVAL);
-    };
-    check();
-  });
-
-  if (req.destroyed || res.destroyed || req.aborted) {
-    cleanupStreamSession(session);
-    return;
-  }
-
-  const destroyReadStream = (stream) => {
-    try {
-      if (stream && typeof stream.destroy === 'function' && !stream.destroyed) {
-        stream.destroy();
+        start = Math.max(0, total - suffix);
+        end = total - 1;
+      } else {
+        start = parseInt(rawStart, 10);
+        end = rawEnd ? parseInt(rawEnd, 10) : total - 1;
+        if (isNaN(start) || start < 0 || (rawEnd && (isNaN(end) || end < 0))) {
+          res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }, reqOrigin));
+          res.end();
+          finishStream();
+          return;
+        }
+        if (end >= total) end = total - 1;
       }
-    } catch (_) { }
-  };
 
-  if (range) {
-    const stream = file.createReadStream({ start, end });
+      if (start > end || start >= total) {
+        res.writeHead(416, withCors({ 'Content-Range': `bytes */${total}` }, reqOrigin));
+        res.end();
+        finishStream();
+        return;
+      }
+    }
+
+    // Mark the first needed piece as critical so the engine fetches it ASAP.
+    // Clear prior critical pieces first so rapid seeks don't accumulate stale blocks.
+    const globalStart = file.offset + start;
+    const firstPiece = pieceLength ? Math.floor(globalStart / pieceLength) : 0;
+    const fileEndPiece = pieceLength && file.length > 0
+      ? Math.max(firstPiece, Math.ceil((file.offset + file.length) / pieceLength) - 1)
+      : firstPiece;
+    // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
+    // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
+    const numCritical = pieceLength ? Math.min(IS_TV_DEVICE ? 6 : 8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
+    const critEnd = Math.min(fileEndPiece, firstPiece + numCritical);
+    clearCriticalRange(session);
+    try {
+      session.torrent.critical(firstPiece, critEnd);
+      session._criticalRange = { from: firstPiece, to: critEnd };
+    } catch (_) { }
+    if (pieceLength) {
+      const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
+      // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
+      // so consecutive playback buffer pieces arrive cleanly in sequence.
+      const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 25 : 64));
+      setReadAheadWindow(session, firstPiece, forwardWindow);
+      session._lastRangeStartPiece = firstPiece;
+    }
+
+    // Send HTTP response headers IMMEDIATELY so the media player (VLC, etc.) does
+    // not timeout waiting for a response and trigger a playback error.  The socket
+    // stays open while we wait for the first verified piece; the player will simply
+    // buffer until data starts flowing.
+    if (range) {
+      const chunkSize = end - start + 1;
+      log(`[Gateway] serving range start=${start} end=${end} chunk=${chunkSize}`);
+      res.writeHead(206, withCors({
+        ...commonHeaders,
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Content-Length': chunkSize,
+      }, reqOrigin));
+    } else {
+      log('[Gateway] serving full file');
+      res.writeHead(200, withCors({
+        ...commonHeaders,
+        'Content-Length': total,
+      }, reqOrigin));
+    }
+
+    // Wait up to 12 s for the first piece to be verified AND present on disk.
+    // Resolves immediately if the client aborts/closes the Range request.
+    await new Promise((resolve) => {
+      const WAIT_MS = 12000;
+      const deadline = Date.now() + WAIT_MS;
+      const isLargeFile = file.length > 2 * 1024 * 1024 * 1024;
+      const POLL_INTERVAL = (IS_TV_DEVICE || isLargeFile) ? 300 : 120;
+      let timer = null;
+      let settled = false;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        req.removeListener('aborted', finish);
+        req.removeListener('close', finish);
+        res.removeListener('close', finish);
+        resolve();
+      };
+
+      req.once('aborted', finish);
+      req.once('close', finish);
+      res.once('close', finish);
+
+      const check = () => {
+        if (settled || req.destroyed || res.destroyed || req.aborted) { finish(); return; }
+        try {
+          const bf = session.torrent && session.torrent.bitfield;
+          if (bf && typeof bf.get === 'function' && bf.get(firstPiece)) {
+            finish();
+            return;
+          }
+        } catch (_) { /* bitfield not ready yet */ }
+        if (Date.now() >= deadline) { finish(); return; }
+        timer = setTimeout(check, POLL_INTERVAL);
+      };
+      check();
+    });
+
+    if (req.destroyed || res.destroyed || req.aborted) {
+      finishStream();
+      return;
+    }
+
+    const destroyReadStream = (stream) => {
+      try {
+        if (stream && typeof stream.destroy === 'function' && !stream.destroyed) {
+          stream.destroy();
+        }
+      } catch (_) { }
+    };
+
+    const stream = range ? file.createReadStream({ start, end }) : file.createReadStream();
     req.once('aborted', () => destroyReadStream(stream));
     req.once('close', () => destroyReadStream(stream));
     res.once('close', () => destroyReadStream(stream));
     pump(stream, res, (error) => {
       if (error && error.message !== 'premature close') {
-        log(`[Gateway] stream pump error (range): ${(error && error.message) || error}`);
+        log(`[Gateway] stream pump error (${range ? 'range' : 'full'}): ${(error && error.message) || error}`);
       }
-      cleanupStreamSession(session);
+      finishStream();
     });
-    return;
+  } catch (streamErr) {
+    finishStream();
+    throw streamErr;
   }
-
-  const stream = file.createReadStream();
-  req.once('aborted', () => destroyReadStream(stream));
-  req.once('close', () => destroyReadStream(stream));
-  res.once('close', () => destroyReadStream(stream));
-  pump(stream, res, (error) => {
-    if (error && error.message !== 'premature close') {
-      log(`[Gateway] stream pump error (full): ${(error && error.message) || error}`);
-    }
-    cleanupStreamSession(session);
-  });
 };
 
 const handleStreamRequest = async (req, res, urlObj, pathInfoHash = '', reqOrigin = '') => {
@@ -1324,9 +1373,22 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
     const basePort = serverPort;
     let attemptPort = basePort;
 
+    const startReaper = () => {
+      if (reaper) clearInterval(reaper);
+      reaper = setInterval(() => {
+        const cutoff = now() - IDLE_TTL_MS;
+        for (const session of sessions.values()) {
+          if (session.activeStreams > 0) continue;
+          if (session.lastAccessAt > cutoff) continue;
+          removeSession(session.infoHash, 'idle', false);
+        }
+      }, REAPER_INTERVAL_MS);
+    };
+
     const tryListen = (port) => {
       server.listen(port, bindHost, () => {
         serverPort = port;
+        startReaper();
         log(`[Gateway] listening on http://${bindHost}:${serverPort}`);
         resolve({ host: serverHost, port: serverPort });
       });
@@ -1339,6 +1401,10 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
         tryListen(attemptPort);
       } else {
         log(`[Gateway] server error: ${(error && error.message) || error}`);
+        if (reaper) {
+          clearInterval(reaper);
+          reaper = null;
+        }
         // Reject so main.js boot() can catch this and retry
         try { server.close(); } catch (_) { }
         server = null;
@@ -1347,15 +1413,6 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
     });
 
     tryListen(attemptPort);
-
-    reaper = setInterval(() => {
-      const cutoff = now() - IDLE_TTL_MS;
-      for (const session of sessions.values()) {
-        if (session.activeStreams > 0) continue;
-        if (session.lastAccessAt > cutoff) continue;
-        removeSession(session.infoHash, 'idle', false);
-      }
-    }, REAPER_INTERVAL_MS);
   });
 
 const stopGateway = async () => {

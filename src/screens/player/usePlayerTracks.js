@@ -12,7 +12,7 @@ export const matchPreferredAudioTrackId = (tracks, preferredLang) => {
     if (!preferredLang || preferredLang === 'None') return -1;
     const targetLang = String(preferredLang).toLowerCase();
     const matched = tracks.find((t) => {
-        if (!t || t.id === undefined) return false;
+        if (!t || t.id === undefined || t.id === -1) return false;
         const name = String(t.name || '').toLowerCase();
         if (name.includes(targetLang)) return true;
         if (targetLang === 'english' && (name.includes('eng') || name.includes('en'))) return true;
@@ -59,18 +59,33 @@ export const usePlayerTracks = ({
     });
 
     const preferredAudioLangRef = useRef(null);
+    const userChoseDefaultAudioRef = useRef(false);
+    const nonDefaultAudioActiveRef = useRef(false);
     const [selectedVlcAudioTrack, setSelectedVlcAudioTrack] = useState(-1);
+    if (selectedVlcAudioTrack !== -1) {
+        nonDefaultAudioActiveRef.current = true;
+    }
     const [availableAudioTracks, setAvailableAudioTracks] = useState([]);
     const [selectedAudioIndex, setSelectedAudioIndex] = useState(0);
 
     const rememberAudioTrack = useCallback((track) => {
         if (!track) return;
+        userChoseDefaultAudioRef.current = false;
+        nonDefaultAudioActiveRef.current = true;
         AsyncStorage.setItem('@adm_last_audio_track_id', String(track.id));
         const langCode = extractLangCode(track.name || '');
         if (langCode) {
             AsyncStorage.setItem('@adm_last_audio_lang', langCode);
             preferredAudioLangRef.current = langCode;
         }
+    }, []);
+
+    const selectDefaultAudioTrack = useCallback(() => {
+        userChoseDefaultAudioRef.current = true;
+        preferredAudioLangRef.current = null;
+        AsyncStorage.removeItem('@adm_last_audio_lang').catch(() => {});
+        AsyncStorage.removeItem('@adm_last_audio_track_id').catch(() => {});
+        setSelectedVlcAudioTrack(-1);
     }, []);
 
     useEffect(() => {
@@ -125,29 +140,50 @@ export const usePlayerTracks = ({
             subtitles.syncLoadedTextTracks(meta.textTracks);
         }
         if (meta?.audioTracks && Array.isArray(meta.audioTracks)) {
-            const realTracks = meta.audioTracks.filter(t => t && t.id !== undefined);
+            const realTracks = meta.audioTracks.filter(t => t && t.id !== undefined && t.id !== -1);
             setAvailableAudioTracks(realTracks);
             setSelectedVlcAudioTrack((current) => {
                 if (current !== -1 && realTracks.some(t => t.id === current)) {
                     return current;
                 }
+                if (userChoseDefaultAudioRef.current) {
+                    return -1;
+                }
                 const preferredLang = audioLanguageSetting || preferredAudioLangRef.current;
-                return matchPreferredAudioTrackId(realTracks, preferredLang);
+                const matchedId = matchPreferredAudioTrackId(realTracks, preferredLang);
+                if (matchedId !== -1) {
+                    nonDefaultAudioActiveRef.current = true;
+                }
+                return matchedId;
             });
         }
     }, [subtitles.syncLoadedTextTracks, audioLanguageSetting]);
 
     const resetTracksForStreamSwitch = useCallback(() => {
         subtitles.resetSubtitlesForStreamSwitch();
+        userChoseDefaultAudioRef.current = false;
+        nonDefaultAudioActiveRef.current = false;
         setAvailableAudioTracks([]);
         setSelectedVlcAudioTrack(-1);
     }, [subtitles.resetSubtitlesForStreamSwitch]);
+
+    // ReactVlcPlayerView.setAudioTrack ignores track < 0, so once a non-default
+    // track has been active we pass the first valid track ID to restore Default.
+    const defaultVlcAudioTrackId = useMemo(() => {
+        const firstReal = availableAudioTracks.find(t => typeof t?.id === 'number' && t.id >= 0);
+        return firstReal ? firstReal.id : undefined;
+    }, [availableAudioTracks]);
+
+    const vlcAudioTrackProp = availableAudioTracks.length > 0 && selectedVlcAudioTrack !== -1
+        ? selectedVlcAudioTrack
+        : (nonDefaultAudioActiveRef.current && defaultVlcAudioTrackId !== undefined ? defaultVlcAudioTrackId : undefined);
 
     return {
         ...subtitles,
         preferredAudioLangRef,
         selectedVlcAudioTrack,
         setSelectedVlcAudioTrack,
+        vlcAudioTrackProp,
         availableAudioTracks,
         setAvailableAudioTracks,
         selectedAudioIndex,
@@ -155,6 +191,7 @@ export const usePlayerTracks = ({
         audioLanguages,
         audioUrl,
         rememberAudioTrack,
+        selectDefaultAudioTrack,
         syncLoadedTracks,
         resetTracksForStreamSwitch,
     };

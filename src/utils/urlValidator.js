@@ -1,7 +1,9 @@
-﻿/**
+/**
  * URL Validator - SSRF Prevention
  * Validates streaming URLs to prevent Server-Side Request Forgery attacks
  */
+
+import { isPrivateHostname } from '../lib/sandbox/urlGuard';
 
 // Whitelist of known-safe streaming domains
 const ALLOWED_DOMAINS = [
@@ -32,42 +34,37 @@ const ALLOWED_DOMAINS = [
   '::1',
 ];
 
-// Private IP ranges to block (except localhost)
-const PRIVATE_IP_PATTERNS = [
-  /^10\./,                          // 10.0.0.0/8
-  /^192\.168\./,                    // 192.168.0.0/16
-  /^172\.(1[6-9]|2\d|3[0-1])\./,   // 172.16.0.0/12
-  /^169\.254\./,                    // 169.254.0.0/16 (link-local)
-  /^fc00:/,                         // IPv6 private
-  /^fd00:/,                         // IPv6 private
-];
-
-// Localhost patterns (allowed)
+// Localhost patterns (used only for requireHTTPS localhost exemption when allowPrivateIPs is true)
 const LOCALHOST_PATTERNS = [
   /^localhost$/i,
   /^127\.0\.0\.1$/,
   /^::1$/,
+  /^0:0:0:0:0:0:0:1$/,
   /^0\.0\.0\.0$/,
 ];
+
+const normalizeHost = (hostname) =>
+  String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
 
 /**
  * Check if hostname is localhost
  */
 const isLocalhost = (hostname) => {
-  return LOCALHOST_PATTERNS.some(pattern => pattern.test(hostname));
+  const normalized = normalizeHost(hostname);
+  return (
+    LOCALHOST_PATTERNS.some(pattern => pattern.test(normalized)) ||
+    normalized.endsWith('.localhost')
+  );
 };
 
 /**
- * Check if hostname is a private IP address
+ * Check if hostname is a private/loopback/reserved IP or host
  */
-const isPrivateIP = (hostname) => {
-  // Allow localhost
-  if (isLocalhost(hostname)) {
-    return false;
-  }
-  
-  return PRIVATE_IP_PATTERNS.some(pattern => pattern.test(hostname));
-};
+const isPrivateIP = (hostname) => isPrivateHostname(hostname);
 
 /**
  * Check if domain is in whitelist or subdomain of whitelisted domain
@@ -133,7 +130,7 @@ export const validateStreamUrl = (url, options = {}) => {
     }
     
     // Check HTTPS requirement
-    if (requireHTTPS && protocol !== 'https:' && !isLocalhost(parsedUrl.hostname)) {
+    if (requireHTTPS && protocol !== 'https:' && !(allowPrivateIPs && isLocalhost(parsedUrl.hostname))) {
       return { valid: false, error: 'HTTPS required for non-localhost URLs', sanitizedUrl: null };
     }
     

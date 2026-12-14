@@ -83,7 +83,7 @@ const ProviderSandboxHost = () => {
         javaScriptEnabled={true}
         domStorageEnabled={true}
         androidLayerType="software"
-        allowFileAccess={true}
+        allowFileAccess={false}
         allowFileAccessFromFileURLs={false}
         allowUniversalAccessFromFileURLs={false}
         allowsFullscreenVideo={false}
@@ -99,8 +99,8 @@ const ProviderSandboxHost = () => {
           const url = request?.url || '';
           return (
             url === 'about:blank' ||
-            url.startsWith('https://provider-sandbox.invalid') ||
-            url.startsWith('data:')
+            url === 'https://provider-sandbox.invalid' ||
+            url.startsWith(SANDBOX_ORIGIN)
           );
         }}
         onError={syntheticEvent => {

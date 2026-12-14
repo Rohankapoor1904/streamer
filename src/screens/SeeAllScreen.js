@@ -3,13 +3,13 @@ import {
     ActivityIndicator,
     DeviceEventEmitter,
     Dimensions,
-    Modal,
     Platform,
     StyleSheet,
     Text,
     TouchableOpacity,
     View,
 } from 'react-native';
+import AnimatedSheetModal from '../components/AnimatedSheetModal';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -226,20 +226,15 @@ const SeeAllScreen = ({ navigation }) => {
     function renderCwMenuModal() {
         if (!selectedItem) return null;
 
-        const isSeries = selectedItem?.mediaType ? selectedItem.mediaType === 'series' : selectedItem.id.split(':').length > 1;
+        const isSeries = selectedItem?.mediaType ? selectedItem.mediaType === 'series' : String(selectedItem?.id || '').split(':').length > 1;
 
         return (
-            <Modal
+            <AnimatedSheetModal
                 visible={!!selectedItem}
-                transparent={true}
-                animationType="slide"
+                variant="sheet"
+                backdropColor={theme.colors.modalOverlay || 'rgba(0,0,0,0.65)'}
                 onRequestClose={() => setSelectedItem(null)}
             >
-                <TouchableOpacity
-                    style={[styles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}
-                    activeOpacity={1}
-                    onPress={() => setSelectedItem(null)}
-                >
                     <View style={[
                         styles.modalContent,
                         {
@@ -341,8 +336,7 @@ const SeeAllScreen = ({ navigation }) => {
                             <Text style={[styles.menuOptionText, { color: '#ff4d4d' }]}>Remove from Continue Watching</Text>
                         </TouchableOpacity>
                     </View>
-                </TouchableOpacity>
-            </Modal>
+            </AnimatedSheetModal>
         );
     }
 };

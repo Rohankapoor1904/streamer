@@ -34,6 +34,8 @@ export const setSystemVolume = async (volume, showUI = false) => {
   return volume;
 };
 
+let activeVolumeListenerCount = 0;
+
 /**
  * Listen to hardware volume button presses or system volume changes
  * @param {(volume: number) => void} callback
@@ -43,8 +45,14 @@ export const addVolumeListener = (callback) => {
   if (Platform.OS !== 'android' || !SystemVolumeModule || !eventEmitter) {
     return () => {};
   }
+  let removed = false;
+  let counted = false;
   try {
-    SystemVolumeModule.startListening();
+    if (activeVolumeListenerCount === 0) {
+      SystemVolumeModule.startListening();
+    }
+    activeVolumeListenerCount += 1;
+    counted = true;
     const subscription = eventEmitter.addListener('onSystemVolumeChanged', (volume) => {
       if (typeof callback === 'function' && typeof volume === 'number') {
         callback(Math.max(0, Math.min(1, volume)));
@@ -52,14 +60,29 @@ export const addVolumeListener = (callback) => {
     });
 
     return () => {
+      if (removed) return;
+      removed = true;
       try {
         subscription.remove();
       } catch (_) {}
-      try {
-        SystemVolumeModule.stopListening();
-      } catch (_) {}
+      if (counted) {
+        activeVolumeListenerCount = Math.max(0, activeVolumeListenerCount - 1);
+        if (activeVolumeListenerCount === 0) {
+          try {
+            SystemVolumeModule.stopListening();
+          } catch (_) {}
+        }
+      }
     };
   } catch (_) {
+    if (counted) {
+      activeVolumeListenerCount = Math.max(0, activeVolumeListenerCount - 1);
+      if (activeVolumeListenerCount === 0) {
+        try {
+          SystemVolumeModule.stopListening();
+        } catch (__) {}
+      }
+    }
     return () => {};
   }
 };

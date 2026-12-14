@@ -665,9 +665,8 @@ export class ExtensionManager {
     this.inFlightPrefetches.clear();
     this.patchedStreamSources.clear();
     this.deadProviderCache.clear();
-    // Downloads already in flight may still settle; let them finish and write
-    // their bundles rather than orphaning the promises.
-    this.inFlightModules.clear();
+    // Keep this.inFlightModules intact so concurrent callers coalesce onto
+    // active module downloads instead of starting duplicate network requests.
   }
 
   _normalizeProviderValue(providerValue) {
@@ -986,22 +985,50 @@ export class ExtensionManager {
         const storedPreferred = await AsyncStorage.getItem('@adm_preferred_provider_v1');
         if (storedPreferred) this.preferredProvider = storedPreferred;
       } catch (_) {}
-      const [storedSource, storedProviders, storedDisabled, storedOverrides] = await Promise.all([
+      const [storedSource, storedSources, storedProviders, storedDisabled, storedOverrides] = await Promise.all([
         AsyncStorage.getItem(ACTIVE_SOURCE_KEY),
+        AsyncStorage.getItem(PROVIDER_SOURCES_KEY),
         AsyncStorage.getItem(PROVIDERS_KEY),
         AsyncStorage.getItem(DISABLED_PROVIDERS_KEY),
         AsyncStorage.getItem(USER_PROVIDER_OVERRIDES_KEY),
       ]);
 
+      if (storedSources) {
+        try {
+          const parsedSources = JSON.parse(storedSources);
+          if (Array.isArray(parsedSources)) {
+            const cleaned = parsedSources
+              .filter(s => s && typeof s.author === 'string' && s.author.trim() && typeof s.url === 'string' && s.url.trim())
+              .map(s => ({ ...s, author: s.author.trim(), url: String(s.url).trim().replace(/\/+$/, '') }));
+            const hasDefault = cleaned.some(s => s.author === DEFAULT_SOURCE.author && s.url === DEFAULT_SOURCE.url);
+            this.sources = hasDefault ? cleaned : [{ ...DEFAULT_SOURCE }, ...cleaned];
+          }
+        } catch (_) {
+          this.sources = [{ ...DEFAULT_SOURCE }];
+          await AsyncStorage.removeItem(PROVIDER_SOURCES_KEY).catch(() => {});
+        }
+      }
+
       if (storedSource) {
         try {
-          this.activeSource = JSON.parse(storedSource);
+          const parsedActive = JSON.parse(storedSource);
+          if (parsedActive && typeof parsedActive.author === 'string' && parsedActive.author.trim() && typeof parsedActive.url === 'string' && parsedActive.url.trim()) {
+            this.activeSource = {
+              ...parsedActive,
+              author: parsedActive.author.trim(),
+              url: String(parsedActive.url).trim().replace(/\/+$/, ''),
+            };
+          } else {
+            this.activeSource = { ...DEFAULT_SOURCE };
+            await AsyncStorage.removeItem(ACTIVE_SOURCE_KEY).catch(() => {});
+          }
         } catch (_) {
-          // Corrupt/legacy value: drop it so the next launch starts clean instead
-          // of re-throwing and resetting ALL provider state.
-          this.activeSource = null;
+          // Corrupt/legacy value: fall back cleanly to DEFAULT_SOURCE instead of null.
+          this.activeSource = { ...DEFAULT_SOURCE };
           await AsyncStorage.removeItem(ACTIVE_SOURCE_KEY).catch(() => {});
         }
+      } else {
+        this.activeSource = { ...DEFAULT_SOURCE };
       }
       if (storedDisabled) {
         try {
@@ -1184,9 +1211,11 @@ export class ExtensionManager {
     if (!source || typeof source.author !== 'string' || !source.author.trim()) {
       throw new Error('Provider source author is required');
     }
-    validateProviderUrl(String(source.url || '').replace(/\/+$/, ''));
-    this.activeSource = source;
-    await AsyncStorage.setItem(ACTIVE_SOURCE_KEY, JSON.stringify(source));
+    const cleanUrl = String(source.url || '').trim().replace(/\/+$/, '');
+    validateProviderUrl(cleanUrl);
+    const normalizedSource = { ...source, author: source.author.trim(), url: cleanUrl };
+    this.activeSource = normalizedSource;
+    await AsyncStorage.setItem(ACTIVE_SOURCE_KEY, JSON.stringify(normalizedSource));
     await this.fetchManifest(true);
   }
 
@@ -1194,11 +1223,13 @@ export class ExtensionManager {
     if (!author || typeof author !== 'string' || !author.trim()) {
       throw new Error('Provider source author is required');
     }
-    validateProviderUrl(String(url || '').replace(/\/+$/, ''));
-    if (this.sources.some(s => s.author === author || s.url === url)) {
+    const cleanAuthor = author.trim();
+    const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
+    validateProviderUrl(cleanUrl);
+    if (this.sources.some(s => s.author === cleanAuthor || String(s.url || '').trim().replace(/\/+$/, '') === cleanUrl)) {
       throw new Error('Source already exists');
     }
-    const newSource = { author, url };
+    const newSource = { author: cleanAuthor, url: cleanUrl };
     this.sources.push(newSource);
     await AsyncStorage.setItem(PROVIDER_SOURCES_KEY, JSON.stringify(this.sources));
   }
@@ -1207,7 +1238,7 @@ export class ExtensionManager {
     if (author === 'vega-org') throw new Error('Cannot delete default source');
     this.sources = this.sources.filter(s => s.author !== author);
     await AsyncStorage.setItem(PROVIDER_SOURCES_KEY, JSON.stringify(this.sources));
-    if (this.activeSource.author === author) {
+    if (this.activeSource?.author === author) {
       await this.setActiveSource(DEFAULT_SOURCE);
     }
   }
@@ -1225,8 +1256,8 @@ export class ExtensionManager {
 
     // Pre-download modules
     try {
-      const src = provider.source?.url || this.activeSource.url;
-      const author = provider.source?.author || this.activeSource.author;
+      const src = provider.source?.url || this.activeSource?.url || DEFAULT_SOURCE.url;
+      const author = provider.source?.author || this.activeSource?.author || DEFAULT_SOURCE.author;
       await this.downloadProviderModules(src, author, provider.value, provider.version);
     } catch (_) {}
   }
@@ -1251,15 +1282,20 @@ export class ExtensionManager {
    */
   async updateProvider(provider) {
     if (!provider || !provider.value) return false;
-    const src = provider.source?.url || this.activeSource.url;
-    const author = provider.source?.author || this.activeSource.author;
+    const src = provider.source?.url || this.activeSource?.url || DEFAULT_SOURCE.url;
+    const author = provider.source?.author || this.activeSource?.author || DEFAULT_SOURCE.author;
     await this.downloadProviderModules(src, author, provider.value, provider.version);
 
     const existingIndex = this.installedProviders.findIndex(p => p.value === provider.value);
     if (existingIndex >= 0) {
-      this.installedProviders[existingIndex] = { ...this.installedProviders[existingIndex], ...provider, installed: true };
+      this.installedProviders[existingIndex] = {
+        ...this.installedProviders[existingIndex],
+        ...provider,
+        latestVersion: provider.version,
+        installed: true,
+      };
     } else {
-      this.installedProviders.push({ ...provider, installed: true });
+      this.installedProviders.push({ ...provider, latestVersion: provider.version, installed: true });
     }
     await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
     this._notifyProvidersUpdated();
@@ -1272,15 +1308,17 @@ export class ExtensionManager {
 
   async fetchManifest(_force = false) {
     await this.initialize();
+    const activeSource = this.activeSource?.url ? this.activeSource : DEFAULT_SOURCE;
     try {
-      const manifestUrl = `${this.activeSource.url}/manifest.json?t=${Date.now()}`;
+      const baseUrl = String(activeSource.url || DEFAULT_SOURCE.url).trim().replace(/\/+$/, '');
+      const manifestUrl = `${baseUrl}/manifest.json?t=${Date.now()}`;
       const response = await axios.get(manifestUrl, { timeout: 10000 });
       if (Array.isArray(response.data)) {
         const manifestProviders = response.data.map(item => ({
           value: item.value,
           display_name: item.display_name,
           disabled: item.disabled || false,
-          source: this.activeSource,
+          source: activeSource,
           version: item.version,
           icon: item.icon || '',
           type: item.type || 'global',
@@ -1294,15 +1332,22 @@ export class ExtensionManager {
         const providers = manifestProviders.map(provider => {
           const key = String(provider.value || '').toLowerCase();
           const existing = installedByValue.get(key);
+          // Preserve existing installed version until updateProvider() downloads the new modules,
+          // so failed auto-updates remain detectable and retryable on subsequent checks.
+          const preservedVersion = existing?.version && existing.version !== provider.version
+            ? existing.version
+            : provider.version;
           return {
             ...(existing || {}),
             ...provider,
+            version: preservedVersion,
+            latestVersion: provider.version,
             installed: existing ? existing.installed !== false : true,
           };
         });
         this.installedProviders = providers.length > 0
           ? providers
-          : DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: this.activeSource }));
+          : DEFAULT_MANIFEST.map(p => ({ ...p, installed: true, source: activeSource }));
         await AsyncStorage.setItem(PROVIDERS_KEY, JSON.stringify(this.installedProviders));
         // Sync disabled state from upstream while preserving explicit user toggles.
         for (const p of manifestProviders) {
@@ -1418,10 +1463,14 @@ export class ExtensionManager {
     const customRelPath = typeof providerRecord?.path === 'string'
       ? providerRecord.path.trim().replace(/^\/+|\/+$/g, '')
       : '';
+    const isSafeRelPath = Boolean(customRelPath) &&
+      !customRelPath.includes('://') &&
+      !customRelPath.includes('\\') &&
+      customRelPath.split('/').every((seg) => seg && seg !== '.' && seg !== '..' && !/%2e/i.test(seg));
     const baseRepoUrl = validatedSourceUrl.toString().replace(/\/+$/, '');
-    const filesBaseUrl = customRelPath && !customRelPath.includes('..')
+    const filesBaseUrl = isSafeRelPath
       ? `${baseRepoUrl}/${customRelPath}`
-      : `${baseRepoUrl}/dist/${providerValue}`;
+      : `${baseRepoUrl}/dist/${encodeURIComponent(providerValue)}`;
 
     const downloadPromises = allFiles.map(async fileName => {
       try {
@@ -1432,23 +1481,24 @@ export class ExtensionManager {
           maxContentLength: 2 * 1024 * 1024,
           maxBodyLength: 2 * 1024 * 1024,
         });
-        if (response.data) {
-          const expectedIntegrity = providerRecord?.integrity?.[fileName]
-            || providerRecord?.integrity?.[`${fileName}.js`]
-            || (typeof providerRecord?.integrity === 'string' ? providerRecord.integrity : null);
-          if (expectedIntegrity) {
-            const digest = await Crypto.digestStringAsync(
-              Crypto.CryptoDigestAlgorithm.SHA256,
-              response.data,
-            );
-            const normalizedExpected = String(expectedIntegrity)
-              .replace(/^sha256[-:]/i, '')
-              .trim()
-              .toLowerCase();
-            if (digest.toLowerCase() !== normalizedExpected) {
-              throw new Error(`Integrity verification failed for provider module: ${fileName}`);
-            }
+        const expectedIntegrity = providerRecord?.integrity?.[fileName]
+          || providerRecord?.integrity?.[`${fileName}.js`]
+          || (typeof providerRecord?.integrity === 'string' ? providerRecord.integrity : null);
+        if (expectedIntegrity) {
+          const payload = typeof response.data === 'string' ? response.data : '';
+          const digest = await Crypto.digestStringAsync(
+            Crypto.CryptoDigestAlgorithm.SHA256,
+            payload,
+          );
+          const normalizedExpected = String(expectedIntegrity)
+            .replace(/^sha256[-:]/i, '')
+            .trim()
+            .toLowerCase();
+          if (digest.toLowerCase() !== normalizedExpected) {
+            throw new Error(`Integrity verification failed for provider module: ${fileName}`);
           }
+        }
+        if (typeof response.data === 'string' && response.data.length > 0) {
           modules[fileName] = response.data;
         }
       } catch (error) {
@@ -1504,7 +1554,7 @@ export class ExtensionManager {
       const versionByValue = new Map(
         (this.installedProviders || [])
           .filter(p => p?.value)
-          .map(p => [p.value, p.version]),
+          .map(p => [p.value, p.latestVersion || p.version]),
       );
 
       for (const [providerValue, bundle] of [...this.cachedModules.entries()]) {
@@ -2048,6 +2098,11 @@ export class ExtensionManager {
         primaryLink = match.postLink;
         if (Array.isArray(match.altPostLinks)) {
           alts.push(...match.altPostLinks);
+        }
+        const resolvedCache = this.getCachedStreams(provider.value, primaryLink, season, episode);
+        if (resolvedCache && resolvedCache.length > 0) {
+          if (onStreamFound && !abortSignal?.aborted) onStreamFound(resolvedCache);
+          return resolvedCache;
         }
       }
     }

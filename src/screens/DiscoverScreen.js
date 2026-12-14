@@ -5,6 +5,7 @@ import {
     Animated,
     DeviceEventEmitter,
     Dimensions,
+    Easing,
     FlatList,
     RefreshControl,
     ScrollView,
@@ -15,10 +16,10 @@ import {
     View,
     KeyboardAvoidingView,
     Platform,
-    Modal,
     useWindowDimensions,
     InteractionManager,
 } from 'react-native';
+import AnimatedSheetModal from '../components/AnimatedSheetModal';
 import SegmentedControl from '../components/SegmentedControl';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -548,6 +549,14 @@ const DiscoverScreen = ({ navigation }) => {
         return (getCachedListSync(`coming_soon:movie:${tomorrowIso}`) || []).slice(0, 15);
     });
     const [activeCategory, setActiveCategory] = useState('trending'); // 'trending' | 'new' | 'popular'
+
+    // GPU-native transition drivers (zero Android LayoutAnimation jank on FlashList)
+    const catalogTransitionAnim = useRef(new Animated.Value(1)).current;
+    const isFirstCatalogMountRef = useRef(true);
+    const heroRevealAnim = useRef(new Animated.Value(1)).current;
+    const isFirstHeroMountRef = useRef(true);
+    const heroLogoOpacity = useRef(new Animated.Value(0)).current;
+    const searchHistoryAnim = useRef(new Animated.Value(0)).current;
     const activeCategoryRef = useRef('trending');
 
     const safeFetchTrending = typeof fetchTrending === 'function' ? fetchTrending : fetchPopular;
@@ -777,6 +786,7 @@ const DiscoverScreen = ({ navigation }) => {
             hasMoreRef.current = true;
             setHasMore(true);
             isFetchingRef.current = false;
+            skipNextTabLoadRef.current = `${tabKey}:All`;
             loadCarousels(tabKey, false);
             loadCatalogPage(0, true, tabKey, 'All', activeCategoryRef.current, false);
         }
@@ -905,7 +915,9 @@ const DiscoverScreen = ({ navigation }) => {
         } catch (e) {
             console.warn('[DiscoverScreen] handleSearch error:', e);
         } finally {
-            setIsFetching(false);
+            if (seq === searchSeqRef.current) {
+                setIsFetching(false);
+            }
         }
     }, []);
 
@@ -914,6 +926,7 @@ const DiscoverScreen = ({ navigation }) => {
         if (!trimmed) {
             if (!hasSearchedRef.current) return undefined;
             searchSeqRef.current += 1;
+            setIsFetching(false);
             setSearchMovies([]);
             setSearchSeries([]);
             return undefined;
@@ -942,10 +955,17 @@ const DiscoverScreen = ({ navigation }) => {
     // On initial mount, wait for splash/navigation interactions to settle so
     // carousel/catalog fetches and 50-card grid mounts don't stutter the handoff.
     const isInitialCatalogLoadRef = useRef(true);
+    const skipNextTabLoadRef = useRef(null);
     useEffect(() => {
         activeTabRef.current = activeTab;
         activeGenreRef.current = activeGenre;
         if (!query.trim()) {
+            const tabGenreKey = `${activeTab}:${activeGenre}`;
+            if (skipNextTabLoadRef.current === tabGenreKey) {
+                skipNextTabLoadRef.current = null;
+                return undefined;
+            }
+            skipNextTabLoadRef.current = null;
             const cached = tabCacheRef.current[activeTab];
             if (activeGenre === 'All' && cached && cached.catalog && cached.catalog.length > 0) {
                 // Cached tab data exists: skip network reset to prevent flicker
@@ -1059,8 +1079,64 @@ const DiscoverScreen = ({ navigation }) => {
             setHeroImgError(false);
             setHeroLogoError(false);
             setHeroLogoLoaded(false);
+            heroLogoOpacity.setValue(0);
         }
-    }, [currentFeaturedId]);
+    }, [currentFeaturedId, heroLogoOpacity]);
+
+    useEffect(() => {
+        if (heroLogoLoaded) {
+            Animated.timing(heroLogoOpacity, {
+                toValue: 1,
+                duration: 200,
+                easing: Easing.out(Easing.cubic),
+                useNativeDriver: true,
+            }).start();
+        }
+    }, [heroLogoLoaded, heroLogoOpacity]);
+
+    useEffect(() => {
+        if (isFirstHeroMountRef.current) {
+            isFirstHeroMountRef.current = false;
+            return;
+        }
+        heroRevealAnim.setValue(0);
+        Animated.timing(heroRevealAnim, {
+            toValue: 1,
+            duration: 220,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+        }).start();
+    }, [currentFeaturedId, activeTab, heroRevealAnim]);
+
+    useEffect(() => {
+        const showHist = isSearchFocused && !query.trim() && searchHistory.length > 0;
+        if (!showHist) {
+            searchHistoryAnim.setValue(0);
+            return;
+        }
+        searchHistoryAnim.setValue(0);
+        Animated.timing(searchHistoryAnim, {
+            toValue: 1,
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+        }).start();
+    }, [isSearchFocused, query, searchHistory.length, searchHistoryAnim]);
+
+    const isSearching = query.trim().length > 0;
+    useEffect(() => {
+        if (isFirstCatalogMountRef.current) {
+            isFirstCatalogMountRef.current = false;
+            return;
+        }
+        catalogTransitionAnim.setValue(0);
+        Animated.timing(catalogTransitionAnim, {
+            toValue: 1,
+            duration: 200,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+        }).start();
+    }, [activeTab, activeGenre, activeCategory, isSearching, catalogTransitionAnim]);
 
     const handleItemPress = useCallback((item, type) => {
         if (!item) return;
@@ -1085,7 +1161,17 @@ const DiscoverScreen = ({ navigation }) => {
         const isHeroUnreleased = Boolean(featuredReleaseInfo?.isUnreleased);
 
         return (
-            <View style={[styles.heroBanner, { borderColor: theme.colors.glassBorder }]} onLayout={signalDiscoverReady}>
+            <Animated.View
+                style={[
+                    styles.heroBanner,
+                    {
+                        borderColor: theme.colors.glassBorder,
+                        opacity: heroRevealAnim.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] }),
+                        transform: [{ scale: heroRevealAnim.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1] }) }],
+                    },
+                ]}
+                onLayout={signalDiscoverReady}
+            >
                 {/* Tap target for whole banner image & backdrop */}
                 <TouchableOpacity
                     style={StyleSheet.absoluteFill}
@@ -1169,19 +1255,24 @@ const DiscoverScreen = ({ navigation }) => {
                                             {featuredItem.name}
                                         </Text>
                                     )}
-                                    <Image
-                                        source={{ uri: secureLogo }}
-                                        style={[
-                                            styles.heroTitleLogo,
-                                            !heroLogoLoaded && { position: 'absolute', opacity: 0 },
-                                        ]}
-                                        contentFit="contain"
-                                        cachePolicy="memory-disk"
-                                        priority="high"
-                                        transition={0}
-                                        onLoad={() => setHeroLogoLoaded(true)}
-                                        onError={() => setHeroLogoError(true)}
-                                    />
+                                    <Animated.View
+                                        style={
+                                            !heroLogoLoaded
+                                                ? { position: 'absolute', opacity: 0 }
+                                                : { opacity: heroLogoOpacity }
+                                        }
+                                    >
+                                        <Image
+                                            source={{ uri: secureLogo }}
+                                            style={styles.heroTitleLogo}
+                                            contentFit="contain"
+                                            cachePolicy="memory-disk"
+                                            priority="high"
+                                            transition={0}
+                                            onLoad={() => setHeroLogoLoaded(true)}
+                                            onError={() => setHeroLogoError(true)}
+                                        />
+                                    </Animated.View>
                                 </View>
                             );
                         }
@@ -1225,7 +1316,7 @@ const DiscoverScreen = ({ navigation }) => {
 
                     {/* Action Buttons */}
                     <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
-                        <TouchableOpacity
+                        <AnimatedCard
                             activeOpacity={0.88}
                             onPress={() => handleItemPress(featuredItem, activeTab)}
                             style={[styles.heroPrimaryBtnContainer, !isHeroUnreleased && theme.shadows?.accentGlow]}
@@ -1241,9 +1332,9 @@ const DiscoverScreen = ({ navigation }) => {
                                     {isHeroUnreleased ? 'Coming Soon' : 'Stream Now'}
                                 </Text>
                             </LinearGradient>
-                        </TouchableOpacity>
+                        </AnimatedCard>
 
-                        <TouchableOpacity
+                        <AnimatedCard
                             style={[
                                 styles.heroSecondaryBtn,
                                 {
@@ -1256,10 +1347,10 @@ const DiscoverScreen = ({ navigation }) => {
                         >
                             <Ionicons name="information-circle-outline" size={17} color={theme.dark ? '#FFFFFF' : theme.colors.text} />
                             <Text style={[styles.heroSecondaryBtnText, { color: theme.dark ? '#FFFFFF' : theme.colors.text }]}>Details</Text>
-                        </TouchableOpacity>
+                        </AnimatedCard>
                     </View>
                 </View>
-            </View>
+            </Animated.View>
         );
     };
 
@@ -1381,7 +1472,6 @@ const DiscoverScreen = ({ navigation }) => {
         );
     }, [navigation, theme, handleShowCwMenu]);
 
-    const isSearching = query.trim().length > 0;
     const hasSearchResults = searchMovies.length > 0 || searchSeries.length > 0;
 
     const renderFooter = useCallback(() => {
@@ -1776,7 +1866,19 @@ const DiscoverScreen = ({ navigation }) => {
 
                     {/* Recent Search History Chips (Phase 5) */}
                     {isSearchFocused && !query.trim() && searchHistory.length > 0 && (
-                        <View style={{ marginHorizontal: 0, marginBottom: 2, padding: 14, borderRadius: 16, backgroundColor: theme.colors.surfaceTinted || theme.colors.surfaceElevated, borderWidth: 1, borderColor: theme.colors.cardBorder || theme.colors.glassBorder }}>
+                        <Animated.View
+                            style={{
+                                marginHorizontal: 0,
+                                marginBottom: 2,
+                                padding: 14,
+                                borderRadius: 16,
+                                backgroundColor: theme.colors.surfaceTinted || theme.colors.surfaceElevated,
+                                borderWidth: 1,
+                                borderColor: theme.colors.cardBorder || theme.colors.glassBorder,
+                                opacity: searchHistoryAnim,
+                                transform: [{ translateY: searchHistoryAnim.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) }],
+                            }}
+                        >
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                     <Ionicons name="time-outline" size={14} color={theme.colors.textSecondary} />
@@ -1797,7 +1899,7 @@ const DiscoverScreen = ({ navigation }) => {
                                     </TouchableOpacity>
                                 ))}
                             </View>
-                        </View>
+                        </Animated.View>
                     )}
 
                     {/* Segmented Tab Switcher (Movies vs Series) */}
@@ -1870,6 +1972,13 @@ const DiscoverScreen = ({ navigation }) => {
                 )}
 
                 {/* Content Area */}
+                <Animated.View
+                    style={{
+                        flex: 1,
+                        opacity: catalogTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [0.86, 1] }),
+                        transform: [{ translateY: catalogTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
+                    }}
+                >
                 {isSearching ? (
                     isFetching && !hasSearchResults ? (
                         <DiscoverSkeleton theme={theme} activeGenre={activeGenre} activeTab={activeTab} isSearch />
@@ -1942,6 +2051,7 @@ const DiscoverScreen = ({ navigation }) => {
                         />
                     )
                 )}
+                </Animated.View>
             </KeyboardAvoidingView>
 
             {renderFilterModal()}
@@ -1951,20 +2061,15 @@ const DiscoverScreen = ({ navigation }) => {
 
     function renderCwMenuModal() {
         if (!selectedCwItem) return null;
-        const isSeries = selectedCwItem.id.split(':').length > 1;
+        const isSeries = selectedCwItem?.mediaType ? selectedCwItem.mediaType === 'series' : String(selectedCwItem?.id || '').split(':').length > 1;
 
         return (
-            <Modal
+            <AnimatedSheetModal
                 visible={!!selectedCwItem}
-                transparent={true}
-                animationType="slide"
+                variant="sheet"
+                backdropColor="rgba(0,0,0,0.5)"
                 onRequestClose={() => setSelectedCwItem(null)}
             >
-                <TouchableOpacity
-                    style={styles.modalOverlay}
-                    activeOpacity={1}
-                    onPress={() => setSelectedCwItem(null)}
-                >
                     <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
                         <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
 
@@ -2075,24 +2180,18 @@ const DiscoverScreen = ({ navigation }) => {
                             <Text style={[styles.cwMenuOptionText, { color: theme.colors.error || '#ff4d4d' }]}>Remove from Continue Watching</Text>
                         </TouchableOpacity>
                     </View>
-                </TouchableOpacity>
-            </Modal>
+            </AnimatedSheetModal>
         );
     }
 
     function renderFilterModal() {
         return (
-            <Modal
+            <AnimatedSheetModal
                 visible={isFilterModalVisible}
-                transparent={true}
-                animationType="slide"
+                variant="sheet"
+                backdropColor="rgba(0,0,0,0.5)"
                 onRequestClose={() => setIsFilterModalVisible(false)}
             >
-                <TouchableOpacity
-                    style={styles.modalOverlay}
-                    activeOpacity={1}
-                    onPress={() => setIsFilterModalVisible(false)}
-                >
                     <View style={[
                         styles.modalContent,
                         theme.shadows?.elevated,
@@ -2268,8 +2367,7 @@ const DiscoverScreen = ({ navigation }) => {
                             </View>
                         </ScrollView>
                     </View>
-                </TouchableOpacity>
-            </Modal>
+            </AnimatedSheetModal>
         );
     }
 };

@@ -97,11 +97,23 @@ export const cache = new Map();
 const revalidating = new Set();
 
 subscribeTmdbApiKey(() => {
+  const prefixes = ['now_playing:', 'coming_soon:', 'search:', 'meta:'];
   for (const k of Array.from(cache.keys())) {
-    if (k.startsWith('now_playing:') || k.startsWith('coming_soon:') || k.startsWith('search:') || k.startsWith('meta:')) {
+    if (prefixes.some(p => k.startsWith(p))) {
       cache.delete(k);
     }
   }
+  AsyncStorage.getAllKeys()
+    .then((allKeys) => {
+      const staleKeys = (allKeys || []).filter((sk) =>
+        prefixes.some((p) => sk.startsWith(`@cinemeta_${p}`))
+      );
+      if (staleKeys.length > 0) {
+        return AsyncStorage.multiRemove(staleKeys);
+      }
+      return undefined;
+    })
+    .catch(() => {});
 });
 
 export const getCached = (key) => {
@@ -156,7 +168,8 @@ export const prefetchStartupCatalog = (type = 'movie') => {
           const parsed = JSON.parse(raw);
           if (parsed && parsed.data) {
             const k = storageKey.replace(/^@cinemeta_/, '');
-            setCache(k, parsed.data);
+            const preservedTs = typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) ? parsed.ts : 0;
+            setCache(k, parsed.data, preservedTs);
           }
         } catch (_) {}
       });
@@ -168,14 +181,14 @@ export const prefetchStartupCatalog = (type = 'movie') => {
   return _prefetchPromise;
 };
 
-export const setCache = (key, data) => {
+export const setCache = (key, data, ts = Date.now()) => {
   if (cache.has(key)) {
     cache.delete(key);
   } else if (cache.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey) cache.delete(oldestKey);
   }
-  cache.set(key, { data, ts: Date.now() });
+  cache.set(key, { data, ts });
 };
 
 const fetchWithTimeout = async (url, timeoutMs = FETCH_TIMEOUT_MS, options = {}) => {
@@ -229,8 +242,9 @@ const swrFetch = async (key, fetcher, forceRefresh = false) => {
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed && parsed.data) {
-          setCache(key, parsed.data);
-          entry = { data: parsed.data, ts: parsed.ts || now };
+          const preservedTs = typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) ? parsed.ts : 0;
+          setCache(key, parsed.data, preservedTs);
+          entry = { data: parsed.data, ts: preservedTs };
         }
       }
     } catch (_) {}
@@ -275,6 +289,7 @@ export const fetchPopular = async (type = 'movie', skip = 0, forceRefresh = fals
   const key = `popular:${type}:${skip}`;
   const result = await swrFetch(key, async () => {
     const response = await fetchWithRetry(`${BASE_URL}/catalog/${type}/top/skip=${skip}.json`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     return (data.metas || []).map(sanitizeMetaImages);
   }, forceRefresh);
@@ -286,6 +301,7 @@ export const fetchTrending = async (type = 'movie', skip = 0, forceRefresh = fal
   const result = await swrFetch(key, async () => {
     const url = `${BASE_URL}/catalog/${type}/imdbRating${skip > 0 ? `/skip=${skip}` : ''}.json`;
     const response = await fetchWithRetry(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     return (data.metas || []).map(sanitizeMetaImages);
   }, forceRefresh);
@@ -298,6 +314,7 @@ export const fetchNewReleases = async (type = 'movie', skip = 0, forceRefresh = 
   const result = await swrFetch(key, async () => {
     const url = `${BASE_URL}/catalog/${type}/year/genre=${currentYear}${skip > 0 ? `&skip=${skip}` : ''}.json`;
     const response = await fetchWithRetry(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     let metas = (data.metas || []).map(sanitizeMetaImages);
 
@@ -306,12 +323,14 @@ export const fetchNewReleases = async (type = 'movie', skip = 0, forceRefresh = 
       try {
         const prevUrl = `${BASE_URL}/catalog/${type}/year/genre=${currentYear - 1}.json`;
         const prevRes = await fetchWithRetry(prevUrl);
-        const prevData = await prevRes.json();
-        const prevMetas = (prevData.metas || []).map(sanitizeMetaImages);
-        const existingIds = new Set(metas.map(m => m.id));
-        prevMetas.forEach(pm => {
-          if (!existingIds.has(pm.id)) metas.push(pm);
-        });
+        if (prevRes.ok) {
+          const prevData = await prevRes.json();
+          const prevMetas = (prevData.metas || []).map(sanitizeMetaImages);
+          const existingIds = new Set(metas.map(m => m.id));
+          prevMetas.forEach(pm => {
+            if (!existingIds.has(pm.id)) metas.push(pm);
+          });
+        }
       } catch (_) {}
     }
     return metas;
@@ -432,6 +451,7 @@ export const fetchCatalog = async (type = 'movie', catalogId = 'top', genre = nu
     }
     url += '.json';
     const response = await fetchWithRetry(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     return (data.metas || []).map(sanitizeMetaImages);
   }, forceRefresh);

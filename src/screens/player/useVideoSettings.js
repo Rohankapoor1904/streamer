@@ -12,6 +12,8 @@ export const useVideoSettings = ({
     onBeforeContentFitChange,
 } = {}) => {
     const [contentFit, setContentFit] = useState(initialContentFit);
+    const contentFitRef = useRef(contentFit);
+    contentFitRef.current = contentFit;
     const [speedIndex, setSpeedIndex] = useState(initialSpeedIndex);
     const speedIndexRef = useRef(speedIndex);
     speedIndexRef.current = speedIndex;
@@ -25,12 +27,13 @@ export const useVideoSettings = ({
             contentFitRestorePosRef.current = { pos: livePos, expiresAt: Date.now() + 4000 };
         }
         onBeforeContentFitChange?.();
-        const nextIdx = (CONTENT_FIT_MODES.indexOf(contentFit) + 1) % CONTENT_FIT_MODES.length;
+        const nextIdx = (CONTENT_FIT_MODES.indexOf(contentFitRef.current) + 1) % CONTENT_FIT_MODES.length;
         const nextMode = CONTENT_FIT_MODES[nextIdx];
+        contentFitRef.current = nextMode;
         setContentFit(nextMode);
         const label = CONTENT_FIT_LABELS[nextMode] || nextMode;
         showQuickToast?.(`Aspect: ${label}`, 'expand');
-    }, [contentFit, onBeforeContentFitChange, showQuickToast]);
+    }, [onBeforeContentFitChange, showQuickToast]);
 
     const toggleRepeat = useCallback(() => {
         setIsRepeat((prev) => {

@@ -17,12 +17,14 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // which prevents flooding the JS thread and starving VLC bridge event handling.
 const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
-const BUFFERING_DEBOUNCE_MS = 1100;
+const BUFFERING_DEBOUNCE_MS = 1500;
 const SEEK_COALESCE_DEBOUNCE_MS = 180;
 const SEEK_BUFFER_GRACE_MS = 450;
 const SEEK_SETTLE_TIMEOUT_MS = 5000;
-const POST_SEEK_STALL_COOLDOWN_MS = 11000;
+const POST_SEEK_STALL_COOLDOWN_MS = 12000;
 const PROGRESS_LIVENESS_WINDOW_MS = 1400;
+const MINOR_BUFFER_DIP_THRESHOLD = 90;
+const PLAYBACK_RETRY_RESET_MS = 60000;
 // Minimum gap between setLastInteraction calls on TV (prevents cascade re-renders from
 // rapid D-pad key repeats triggering the CONTROL_HIDE_MS effect chain repeatedly).
 const TV_INTERACTION_DEBOUNCE_MS = 300;
@@ -59,27 +61,29 @@ const DEFAULT_VLC_USER_AGENT =
 // TV: skip the NDK mediacodec path - it is often blocklisted on Android TV
 // devices and causes VLC to stall silently in decoder init, never firing
 // onProgress. Use the JNI path + avcodec SW fallback which is universally
-// available on TV SoCs. Caching is set to 3000ms for remote streams without
-// exhausting TV RAM. Aggressive frame-skipping flags (--drop-late-frames,
-// --skip-frames) are omitted so seeks never drop keyframes while audio plays ahead.
+// available on TV SoCs. Remote streams use 8000ms network caching (matching
+// Vega's minBufferMs: 8000 cushion) so minor CDN jitter never empties the
+// read-ahead buffer. Aggressive frame-skipping / clock-jitter flags are omitted
+// so variable-bitrate streams and seeks never drop keyframes.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
-    '--network-caching=3000',
-    '--live-caching=3000',
-    '--file-caching=2000',
+    '--network-caching=8000',
+    '--live-caching=8000',
+    '--file-caching=3000',
     '--prefetch-buffer-size=16384',
     '--prefetch-read-size=1048576',
     '--input-fast-seek',
 ];
 
 // Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// Remote streams use 3000ms network caching; localhost gateway streams lower caching
-// in buildVlcInitOptions to keep HTTP Range seeks snappy and A/V synced without skipping keyframes.
+// Remote streams use 8000ms network caching (matching Vega's minBufferMs: 8000 cushion);
+// loopback proxy / local gateway streams tune caching to 3000-5000ms in buildVlcInitOptions
+// to balance deep read-ahead against responsive HTTP Range seeks.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_jni,mediacodec_ndk,all',
-    '--network-caching=3000',
-    '--live-caching=3000',
-    '--file-caching=2000',
+    '--network-caching=8000',
+    '--live-caching=8000',
+    '--file-caching=3000',
     '--prefetch-buffer-size=32768',
     '--prefetch-read-size=2097152',
     '--input-fast-seek',
@@ -109,22 +113,31 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
     const cookie = pick('cookie');
 
     const base = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
+    const loopbackNetworkCaching = isLocalProxy
+        ? (Platform.isTV ? '5000' : '4000')
+        : (Platform.isTV ? '3500' : '3000');
+    const loopbackFileCaching = isLocalProxy
+        ? (Platform.isTV ? '2500' : '2000')
+        : (Platform.isTV ? '2000' : '1500');
+    const loopbackPrefetchBuffer = isLocalProxy ? '16384' : '16384';
+    const loopbackPrefetchRead = isLocalProxy ? '1048576' : '1048576';
+
     const options = isLocalhost
         ? base.map((opt) => {
             if (opt.startsWith('--network-caching=')) {
-                return Platform.isTV ? '--network-caching=1500' : '--network-caching=1200';
+                return `--network-caching=${loopbackNetworkCaching}`;
             }
             if (opt.startsWith('--live-caching=')) {
-                return Platform.isTV ? '--live-caching=1500' : '--live-caching=1200';
+                return `--live-caching=${loopbackNetworkCaching}`;
             }
             if (opt.startsWith('--file-caching=')) {
-                return Platform.isTV ? '--file-caching=1000' : '--file-caching=900';
+                return `--file-caching=${loopbackFileCaching}`;
             }
             if (opt.startsWith('--prefetch-buffer-size=')) {
-                return '--prefetch-buffer-size=8192';
+                return `--prefetch-buffer-size=${loopbackPrefetchBuffer}`;
             }
             if (opt.startsWith('--prefetch-read-size=')) {
-                return '--prefetch-read-size=524288';
+                return `--prefetch-read-size=${loopbackPrefetchRead}`;
             }
             return opt;
         })
@@ -931,11 +944,58 @@ const shouldShowMidPlayBuffering = ({
     if (sinceProgressMs < PROGRESS_LIVENESS_WINDOW_MS) {
         return false;
     }
+    // Ignore minor bufferRate dips (90-99%) while playback was recently active
+    // so normal cache-headroom jitter never flickers the mid-play spinner.
+    if (lastBufferRate >= MINOR_BUFFER_DIP_THRESHOLD && sinceProgressMs < 2500) {
+        return false;
+    }
     const sinceSeekMs = lastSeekIssuedMs > 0 ? Math.max(0, nowMs - lastSeekIssuedMs) : Infinity;
     if (isSeeking || sinceSeekMs < PROGRESS_LIVENESS_WINDOW_MS) {
         return false;
     }
     return true;
+};
+
+const NO_VLC_RETRY_STATE = Object.freeze({
+    streamKey: null,
+    loadedAt: null,
+    retried: false,
+});
+
+const markVlcStreamLoaded = (state, streamKey, nowMs) => {
+    const base = state && state.streamKey === streamKey
+        ? state
+        : { ...NO_VLC_RETRY_STATE, streamKey };
+    return {
+        ...base,
+        loadedAt: base.loadedAt !== null ? base.loadedAt : nowMs,
+    };
+};
+
+/**
+ * Vega decidePlaybackError discipline for libVLC:
+ * Allows a single controlled reload/remount in place for a stream that had
+ * loaded, and re-earns that retry only after PLAYBACK_RETRY_RESET_MS (60s)
+ * of stable playback so dead streams never remount in an infinite loop.
+ */
+const decideVlcPlaybackRecovery = (state, streamKey, nowMs) => {
+    const current = state && state.streamKey === streamKey
+        ? state
+        : { ...NO_VLC_RETRY_STATE, streamKey };
+    const canRetry =
+        current.loadedAt !== null &&
+        (!current.retried || (nowMs - current.loadedAt) >= PLAYBACK_RETRY_RESET_MS);
+    if (!canRetry) {
+        return { action: 'error', state: current };
+    }
+    return {
+        action: 'retry',
+        state: {
+            streamKey,
+            loadedAt: null,
+            retried: true,
+        },
+    };
 };
 
 /**
@@ -1066,6 +1126,8 @@ export {
     SEEK_SETTLE_TIMEOUT_MS,
     POST_SEEK_STALL_COOLDOWN_MS,
     PROGRESS_LIVENESS_WINDOW_MS,
+    MINOR_BUFFER_DIP_THRESHOLD,
+    PLAYBACK_RETRY_RESET_MS,
     TV_INTERACTION_DEBOUNCE_MS,
     QUALITY_OPTIONS,
     CONTENT_FIT_MODES,
@@ -1110,6 +1172,9 @@ export {
     evaluateSeekArrival,
     shouldShowMidPlayBuffering,
     shouldSuppressStallRecovery,
+    NO_VLC_RETRY_STATE,
+    markVlcStreamLoaded,
+    decideVlcPlaybackRecovery,
     canSeekPlaybackStream,
     computeVlcSeekRatio,
     INITIAL_PROXY_FALLBACK_MS,

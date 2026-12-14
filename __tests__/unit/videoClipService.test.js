@@ -6,6 +6,7 @@ jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///mock/documents/',
   getInfoAsync: jest.fn(),
   makeDirectoryAsync: jest.fn(),
+  deleteAsync: jest.fn(() => Promise.resolve()),
   createDownloadResumable: jest.fn(),
 }));
 
@@ -152,30 +153,24 @@ describe('videoClipService', () => {
       delete NativeModules.FFmpegTrimmer;
     });
 
-    it('falls back gracefully if NativeModules.VideoTrimmer is unavailable', async () => {
+    it('rejects cleanly without untrimmed download when native trimmers are unavailable', async () => {
       Platform.OS = 'ios';
+      delete NativeModules.FFmpegTrimmer;
       delete NativeModules.VideoTrimmer;
 
-      const mockDownloadAsync = jest.fn().mockResolvedValue({
-        uri: 'file:///mock/documents/clips/Fallback_00_00_to_00_15.mp4',
-      });
+      FileSystem.getInfoAsync.mockResolvedValue({ exists: false });
 
-      FileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: 500000 });
-      FileSystem.createDownloadResumable.mockReturnValue({
-        downloadAsync: mockDownloadAsync,
-      });
+      await expect(
+        downloadVideoClip({
+          streamUrl: 'https://example.com/stream.mp4',
+          title: 'Fallback',
+          startTime: 0,
+          endTime: 15,
+          saveToGallery: false,
+        })
+      ).rejects.toThrow(/Native video trimming is not available/i);
 
-      const result = await downloadVideoClip({
-        streamUrl: 'https://example.com/stream.mp4',
-        title: 'Fallback',
-        startTime: 0,
-        endTime: 15,
-        saveToGallery: false,
-      });
-
-      expect(result.filename).toBe('Fallback_00_00_to_00_15.mp4');
-      expect(result.durationSec).toBe(15);
-      expect(result.clipDuration).toBe('00:15');
+      expect(FileSystem.createDownloadResumable).not.toHaveBeenCalled();
     });
   });
 });

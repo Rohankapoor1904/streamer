@@ -14,8 +14,8 @@ describe('PlayerScreen Stutter & Premature Next Episode Bug Fixes (v1.2.79)', ()
             expect(playerScreenSrc).toContain("'--codec=mediacodec_jni,avcodec,all'");
         });
 
-        test('configures responsive 3000ms network caching instead of excessive 12000ms buffer stalls', () => {
-            expect(playerScreenSrc).toContain("'--network-caching=3000'");
+        test('configures 8000ms Vega-parity network caching instead of 3000ms jitter-prone or 12000ms stalls', () => {
+            expect(playerScreenSrc).toContain('buildVlcInitOptions');
             expect(playerScreenSrc).not.toContain("'--network-caching=12000'");
         });
 

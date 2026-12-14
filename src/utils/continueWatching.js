@@ -8,12 +8,26 @@ export const DEFAULT_GATEWAY_HOST = '127.0.0.1:3045';
 export const CONTINUE_WATCHING_CHANGED_EVENT = 'adm:continue-watching-changed';
 export const WATCHED_CHANGED_EVENT = 'adm:watched-changed';
 
-const load = async () => {
+let writeQueue = Promise.resolve();
+
+const enqueueWrite = (task) => {
+  const run = writeQueue.then(() => task());
+  writeQueue = run.catch(() => {});
+  return run;
+};
+
+const saveAll = async (items) => {
+  try {
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 30)));
+  } catch (_) { }
+};
+
+const readAndSanitize = async () => {
   try {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) return { items: [], hasChanges: false };
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return { items: [], hasChanges: false };
 
     let hasChanges = false;
     const sanitized = parsed.map((rawItem) => {
@@ -103,21 +117,24 @@ const load = async () => {
       deduped.push(item);
     }
 
-    if (hasChanges) {
-      void saveAll(deduped);
-    }
-    return deduped;
+    return { items: deduped, hasChanges };
   } catch (_) {
-    return [];
+    return { items: [], hasChanges: false };
   }
 };
 
-let writeQueue = Promise.resolve();
-
-const saveAll = async (items) => {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 30)));
-  } catch (_) { }
+const load = async () => {
+  const { items, hasChanges } = await readAndSanitize();
+  if (hasChanges) {
+    return enqueueWrite(async () => {
+      const latest = await readAndSanitize();
+      if (latest.hasChanges) {
+        await saveAll(latest.items);
+      }
+      return latest.items;
+    });
+  }
+  return items;
 };
 
 export const getContinueList = async () => load();
@@ -266,9 +283,9 @@ export const saveContinuePosition = ({
   silent = false,
 }) => {
   if (!id) return Promise.resolve();
-  writeQueue = writeQueue.then(async () => {
+  return enqueueWrite(async () => {
     try {
-      const current = await load();
+      const { items: current } = await readAndSanitize();
       const now = Date.now();
 
     const isSeries = mediaType === 'series' || (mediaType !== 'movie' && season !== undefined && episode !== undefined);
@@ -278,7 +295,8 @@ export const saveContinuePosition = ({
     const resolvedSeriesId = isSeries ? (seriesId ? String(seriesId).split(':')[0] : baseMediaId) : undefined;
     const uniqueId = isSeries ? buildUniqueMediaId(baseMediaId, parsedSeason, parsedEpisode) : String(baseMediaId);
 
-    const titleLower = (mediaTitle || title || '').toLowerCase().trim();
+    const normalizeTitle = (val) => String(val || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const titleLower = normalizeTitle(mediaTitle || title);
 
     // Preserve previous episode history map
     let existingEpisodes = {};
@@ -294,9 +312,15 @@ export const saveContinuePosition = ({
       }
 
       if (isSeries) {
-        const sameSeriesId = resolvedSeriesId && (i.seriesId === resolvedSeriesId || String(i.id).split(':')[0] === resolvedSeriesId || String(i.id).startsWith(resolvedSeriesId + ':'));
-        const iTitleLower = (i.mediaTitle || i.title || '').toLowerCase().trim();
-        const sameTitle = titleLower && iTitleLower && (titleLower === iTitleLower || iTitleLower.startsWith(titleLower) || titleLower.startsWith(iTitleLower));
+        const sameSeriesId = Boolean(
+          resolvedSeriesId &&
+          (i.seriesId === resolvedSeriesId ||
+            String(i.id).split(':')[0] === resolvedSeriesId ||
+            String(i.id).startsWith(resolvedSeriesId + ':'))
+        );
+        const iIsSeries = i.mediaType === 'series' || (i.mediaType !== 'movie' && i.season !== undefined && i.episode !== undefined);
+        const iTitleLower = normalizeTitle(i.mediaTitle || i.title);
+        const sameTitle = Boolean(iIsSeries && titleLower && iTitleLower && titleLower === iTitleLower);
 
         if (sameSeriesId || sameTitle) {
           if (i.episodes) existingEpisodes = { ...i.episodes, ...existingEpisodes };
@@ -316,10 +340,11 @@ export const saveContinuePosition = ({
 
       // Movies: deduplicate identical titles or base ids
       if (!isSeries) {
-        if (i.id === id || String(i.id).split(':')[0] === baseMediaId) {
+        const iIsSeries = i.mediaType === 'series' || (i.mediaType !== 'movie' && i.season !== undefined && i.episode !== undefined);
+        if (i.id === id || (!iIsSeries && String(i.id).split(':')[0] === baseMediaId)) {
           return false;
         }
-        if (titleLower && (i.mediaTitle || i.title || '').toLowerCase().trim() === titleLower) {
+        if (!iIsSeries && titleLower && normalizeTitle(i.mediaTitle || i.title) === titleLower) {
           return false;
         }
       }
@@ -382,8 +407,7 @@ export const saveContinuePosition = ({
         DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
       }
     } catch (_) { }
-  }).catch(() => {});
-  return writeQueue;
+  });
 };
 
 export const resumeContinueWatchingItem = async (item, navigation, { onLoadingChange, onError, customFetchStreams } = {}) => {
@@ -550,30 +574,62 @@ export const resumeContinueWatchingItem = async (item, navigation, { onLoadingCh
   }
 };
 
-export const removeContinueItem = async (id, season, episode) => {
+const removeContinueItemInternal = async (id, season, episode) => {
   if (!id) return;
   try {
-    const current = await load();
+    const { items: current } = await readAndSanitize();
+    const hasSeasonEp =
+      season !== undefined &&
+      season !== null &&
+      episode !== undefined &&
+      episode !== null &&
+      !Number.isNaN(Number(season)) &&
+      !Number.isNaN(Number(episode));
+    const s = hasSeasonEp ? Number(season) : undefined;
+    const e = hasSeasonEp ? Number(episode) : undefined;
     const targetId = buildUniqueMediaId(id, season, episode);
     const baseId = String(id).split(':')[0];
-    const filtered = current.filter((i) => {
-      if (!i) return false;
-      if (i.id === targetId || i.id === id) return false;
-      if (season === undefined && episode === undefined) {
-        if (String(i.id).split(':')[0] === baseId) return false;
+
+    const filtered = [];
+    for (const i of current) {
+      if (!i) continue;
+      if (i.id === targetId || (!hasSeasonEp && i.id === id)) {
+        continue;
       }
-      if (i.seriesId === baseId || String(i.id).split(':')[0] === baseId) return false;
-      return true;
-    });
+      const iBaseId = String(i.id || '').split(':')[0];
+      const belongsToSeries = i.seriesId === baseId || iBaseId === baseId;
+      if (hasSeasonEp) {
+        if (belongsToSeries && Number(i.season) === s && Number(i.episode) === e) {
+          continue;
+        }
+        if (belongsToSeries && i.episodes && i.episodes[`${s}:${e}`]) {
+          const nextEpisodes = { ...i.episodes };
+          delete nextEpisodes[`${s}:${e}`];
+          filtered.push({
+            ...i,
+            episodes: Object.keys(nextEpisodes).length > 0 ? nextEpisodes : undefined,
+          });
+          continue;
+        }
+        filtered.push(i);
+      } else if (!belongsToSeries) {
+        filtered.push(i);
+      }
+    }
     await saveAll(filtered);
     DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
   } catch (_) { }
 };
 
-export const markWatched = async (id, season, episode) => {
+export const removeContinueItem = (id, season, episode) => {
+  if (!id) return Promise.resolve();
+  return enqueueWrite(() => removeContinueItemInternal(id, season, episode));
+};
+
+const markWatchedInternal = async (id, season, episode) => {
   if (!id) return;
   try {
-    await removeContinueItem(id, season, episode);
+    await removeContinueItemInternal(id, season, episode);
     const baseId = String(id).split(':')[0];
     if (baseId) {
       const watchedKey = `@adm_watched_${baseId}`;
@@ -597,7 +653,12 @@ export const markWatched = async (id, season, episode) => {
   } catch (_) { }
 };
 
-export const unmarkWatched = async (id, season, episode) => {
+export const markWatched = (id, season, episode) => {
+  if (!id) return Promise.resolve();
+  return enqueueWrite(() => markWatchedInternal(id, season, episode));
+};
+
+const unmarkWatchedInternal = async (id, season, episode) => {
   if (!id) return;
   try {
     const baseId = String(id).split(':')[0];
@@ -625,7 +686,12 @@ export const unmarkWatched = async (id, season, episode) => {
   } catch (_) { }
 };
 
-export const advanceContinueEpisode = async ({
+export const unmarkWatched = (id, season, episode) => {
+  if (!id) return Promise.resolve();
+  return enqueueWrite(() => unmarkWatchedInternal(id, season, episode));
+};
+
+const advanceContinueEpisodeInternal = async ({
   id,
   finishedSeason,
   finishedEpisode,
@@ -657,9 +723,9 @@ export const advanceContinueEpisode = async ({
     }
 
     if (!nextEpisode || mediaType === 'movie') {
-      await removeContinueItem(id, finishedSeason, finishedEpisode);
+      await removeContinueItemInternal(id, finishedSeason, finishedEpisode);
       if (!nextEpisode && mediaType === 'movie') {
-        await markWatched(id);
+        await markWatchedInternal(id);
       }
       return;
     }
@@ -667,7 +733,7 @@ export const advanceContinueEpisode = async ({
     const nextS = Number(nextEpisode.season ?? finishedSeason ?? 1);
     const nextE = Number(nextEpisode.episodeNumber ?? nextEpisode.episode ?? 1);
     const nextEpTitle = nextEpisode.title || nextEpisode.name || `Episode ${nextE}`;
-    const current = await load();
+    const { items: current } = await readAndSanitize();
     const matchIdx = current.findIndex((i) => {
       if (!i) return false;
       const itemBase = i.seriesId || (i.id ? String(i.id).split(':')[0] : null);
@@ -713,12 +779,18 @@ export const advanceContinueEpisode = async ({
   }
 };
 
-export const clearContinueList = async () => {
-  try {
-    await AsyncStorage.removeItem(STORAGE_KEY);
-    DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
-  } catch (_) { }
+export const advanceContinueEpisode = (params) => {
+  if (!params || !params.id) return Promise.resolve();
+  return enqueueWrite(() => advanceContinueEpisodeInternal(params));
 };
+
+export const clearContinueList = () =>
+  enqueueWrite(async () => {
+    try {
+      await AsyncStorage.removeItem(STORAGE_KEY);
+      DeviceEventEmitter.emit(CONTINUE_WATCHING_CHANGED_EVENT);
+    } catch (_) { }
+  });
 
 export default {
   getContinueList,

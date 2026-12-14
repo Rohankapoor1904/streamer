@@ -11,7 +11,7 @@ import {
 import { bytesToBase64, base64ToBytes } from './base64';
 import { providerRateLimiter } from './rateLimiter';
 import { PROVIDER_FETCH_MAX_BYTES } from './protocol';
-import { isPrivateHostname, validateProviderUrl } from './urlGuard';
+import { validateProviderUrl } from './urlGuard';
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 10;
@@ -135,6 +135,63 @@ const isUrlObject = (val) => Boolean(
 const isSameOrigin = (a, b) => {
   if (!a || !b) return false;
   return a.protocol === b.protocol && a.host === b.host;
+};
+
+const applyRedirectHop = ({
+  author,
+  status,
+  location,
+  hopUrl,
+  method,
+  hopBody,
+  headers,
+  rawSetCookies,
+  redirects,
+}) => {
+  if (redirects >= MAX_REDIRECTS) {
+    throw new Error('Too many provider redirects');
+  }
+
+  let nextUrl;
+  try {
+    nextUrl = validateProviderUrl(new URL(location, hopUrl).toString());
+  } catch {
+    throw new Error('Provider request redirected to a blocked host');
+  }
+
+  let nextMethod = method;
+  let nextBody = hopBody;
+  if (
+    status === 303 ||
+    ((status === 301 || status === 302) && method !== 'GET' && method !== 'HEAD')
+  ) {
+    if (method !== 'HEAD') {
+      nextMethod = 'GET';
+    }
+    nextBody = { kind: 'none' };
+    deleteHeader(headers, 'content-type');
+    deleteHeader(headers, 'content-length');
+  }
+
+  if (!isSameOrigin(nextUrl, hopUrl)) {
+    deleteHeader(headers, 'authorization');
+    deleteHeader(headers, 'proxy-authorization');
+  }
+
+  const hopCookie = isSameOrigin(nextUrl, hopUrl)
+    ? updateRedirectCookieHeader(
+        nextUrl.toString(),
+        headers.Cookie,
+        rawSetCookies,
+      )
+    : buildRequestCookieHeader(author, nextUrl.toString());
+
+  deleteHeader(headers, 'cookie');
+  if (hopCookie) {
+    headers.Cookie = hopCookie;
+  }
+
+  return { nextUrl, nextMethod, nextBody };
 };
 
 export const providerFetch = async (authorRaw, rawUrl, request, signal = null) => {
@@ -279,112 +336,113 @@ export const providerFetch = async (authorRaw, rawUrl, request, signal = null) =
           throw new Error('Too many provider redirects');
         }
 
-        let nextUrl;
-        try {
-          nextUrl = validateProviderUrl(new URL(location, hopUrl).toString());
-        } catch {
-          throw new Error('Provider request redirected to a blocked host');
-        }
+        const hopResult = applyRedirectHop({
+          author,
+          status: res.status,
+          location,
+          hopUrl,
+          method,
+          hopBody,
+          headers,
+          rawSetCookies: (res.cookies || []).filter(p => Array.isArray(p) && p.length >= 2).map(p => p[1]),
+          redirects,
+        });
+        hopUrl = hopResult.nextUrl;
+        method = hopResult.nextMethod;
+        hopBody = hopResult.nextBody;
+      }
+    }
 
-        if (
-          res.status === 303 ||
-          ((res.status === 301 || res.status === 302) && method !== 'GET' && method !== 'HEAD')
-        ) {
-          if (method !== 'HEAD') {
-            method = 'GET';
+    // Axios fallback (e.g. tests or environments without native module) — manual hop loop enforces SSRF & header stripping
+    const followRedirects = req?.redirect !== 'manual';
+    let hopUrl = url;
+    let method = (req?.method || 'GET').toUpperCase();
+    let hopBody = body;
+
+    for (let redirects = 0; ; redirects++) {
+      if (abortSignal?.aborted) throw new Error('Provider request aborted');
+      let abortedForSize = false;
+
+      const config = {
+        url: hopUrl.toString(),
+        method,
+        headers: { ...headers },
+        data: toAxiosBody(hopBody),
+        responseType: 'arraybuffer',
+        timeout: REQUEST_TIMEOUT_MS,
+        maxRedirects: 0,
+        signal: abortController?.signal,
+        withCredentials: false,
+        validateStatus: () => true,
+        transformResponse: [],
+        onDownloadProgress: (event) => {
+          if (Number(event?.loaded || 0) > PROVIDER_FETCH_MAX_BYTES) {
+            abortedForSize = true;
+            try {
+              abortController?.abort();
+            } catch (_) {}
           }
-          hopBody = { kind: 'none' };
-          deleteHeader(headers, 'content-type');
-          deleteHeader(headers, 'content-length');
+        },
+      };
+
+      let response;
+      try {
+        response = await axios.request(config);
+      } catch (error) {
+        if (abortedForSize) {
+          throw new Error('Provider response is too large');
         }
-        if (!isSameOrigin(nextUrl, hopUrl)) {
-          deleteHeader(headers, 'authorization');
-          deleteHeader(headers, 'proxy-authorization');
-        }
-
-        const hopCookie = isSameOrigin(nextUrl, hopUrl)
-          ? updateRedirectCookieHeader(
-              nextUrl.toString(),
-              headers.Cookie,
-              (res.cookies || []).filter(p => Array.isArray(p) && p.length >= 2).map(p => p[1]),
-            )
-          : buildRequestCookieHeader(author, nextUrl.toString());
-
-        deleteHeader(headers, 'cookie');
-        if (hopCookie) {
-          headers.Cookie = hopCookie;
-        }
-        hopUrl = nextUrl;
-      }
-    }
-
-    // Axios fallback (e.g. tests or environments without native module)
-    const isManualRedirect = req?.redirect === 'manual';
-    let abortedForSize = false;
-
-    const config = {
-      url: url.toString(),
-      method: (req?.method || 'GET').toUpperCase(),
-      headers,
-      data: toAxiosBody(body),
-      responseType: 'arraybuffer',
-      timeout: REQUEST_TIMEOUT_MS,
-      maxRedirects: isManualRedirect ? 0 : 5,
-      signal: abortController?.signal,
-      withCredentials: false,
-      validateStatus: () => true,
-      transformResponse: [],
-      onDownloadProgress: (event) => {
-        if (Number(event?.loaded || 0) > PROVIDER_FETCH_MAX_BYTES) {
-          abortedForSize = true;
-          try {
-            abortController?.abort();
-          } catch (_) {}
-        }
-      },
-    };
-
-    let response;
-    try {
-      response = await axios.request(config);
-    } catch (error) {
-      if (abortedForSize) {
-        throw new Error('Provider response is too large');
-      }
-      throw error;
-    }
-
-    const finalUrl = response.request?.responseURL || url.toString();
-    try {
-      const resolved = new URL(finalUrl);
-      if (isPrivateHostname(resolved.hostname)) {
-        throw new Error('Provider request redirected to a blocked host');
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('blocked host')) {
         throw error;
       }
-    }
 
-    // Save any Set-Cookie headers in fallback
-    const rawSetCookie = response.headers?.['set-cookie'];
-    if (rawSetCookie) {
-      const cookieHeaders = Array.isArray(rawSetCookie) ? rawSetCookie : [rawSetCookie];
-      storeSetCookies(author, finalUrl, cookieHeaders);
-    }
+      const finalUrl = response.request?.responseURL || hopUrl.toString();
+      try {
+        validateProviderUrl(finalUrl);
+      } catch {
+        throw new Error('Provider request redirected to a blocked host');
+      }
 
-    const bytes = toBytes(response.data);
-    if (bytes.byteLength > PROVIDER_FETCH_MAX_BYTES) {
-      throw new Error('Provider response is too large');
-    }
+      const rawSetCookie = response.headers?.['set-cookie'];
+      const cookieHeaders = rawSetCookie
+        ? (Array.isArray(rawSetCookie) ? rawSetCookie : [rawSetCookie])
+        : [];
+      if (cookieHeaders.length > 0) {
+        storeSetCookies(author, finalUrl, cookieHeaders);
+      }
 
-    return {
-      status: response.status,
-      statusText: response.statusText ?? '',
-      url: finalUrl,
-      headers: flattenResponseHeaders(response.headers),
-      bodyBase64: bytesToBase64(bytes),
-    };
+      const location = response.headers?.location || response.headers?.Location;
+      const locationStr = Array.isArray(location) ? location[0] : location;
+
+      if (!followRedirects || !REDIRECT_STATUSES.has(response.status) || !locationStr) {
+        const bytes = toBytes(response.data);
+        if (bytes.byteLength > PROVIDER_FETCH_MAX_BYTES) {
+          throw new Error('Provider response is too large');
+        }
+
+        return {
+          status: response.status,
+          statusText: response.statusText ?? '',
+          url: finalUrl,
+          headers: flattenResponseHeaders(response.headers),
+          bodyBase64: bytesToBase64(bytes),
+        };
+      }
+
+      const hopResult = applyRedirectHop({
+        author,
+        status: response.status,
+        location: String(locationStr),
+        hopUrl,
+        method,
+        hopBody,
+        headers,
+        rawSetCookies: cookieHeaders,
+        redirects,
+      });
+      hopUrl = hopResult.nextUrl;
+      method = hopResult.nextMethod;
+      hopBody = hopResult.nextBody;
+    }
   } finally {
     if (abortSignal) {
       abortSignal.removeEventListener('abort', onAbort);

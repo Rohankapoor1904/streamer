@@ -1,7 +1,12 @@
 import React, { useState, useCallback } from 'react';
-import { Alert, BackHandler, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View, KeyboardAvoidingView, Platform, Modal, ActivityIndicator, NativeModules, InteractionManager } from 'react-native';
+import { Alert, BackHandler, LayoutAnimation, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, UIManager, View, KeyboardAvoidingView, Platform, ActivityIndicator, NativeModules, InteractionManager } from 'react-native';
+import AnimatedSheetModal from '../components/AnimatedSheetModal';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useDownloadApp } from '../context/DownloadContext';
+import { useDownloadApp, useDownloadData } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -55,6 +60,10 @@ const formatBytes = (bytes) => {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 };
 
+const isTempCacheEntry = (name) =>
+  typeof name === 'string' &&
+  (name.startsWith('tmp_') || name.startsWith('cache_') || name.endsWith('.tmp') || name.startsWith('hls_'));
+
 const getDirectorySizeRecursive = async (dirUri) => {
   let total = 0;
   try {
@@ -93,6 +102,8 @@ const SectionHeader = React.memo(({ icon, title }) => {
 
 export default function SettingsScreen() {
   const { settings, updateSettings, clearCompleted } = useDownloadApp();
+  const downloadData = useDownloadData();
+  const downloads = Array.isArray(downloadData?.downloads) ? downloadData.downloads : [];
   const safeSettings = settings || {};
   const { theme, themeMode, setThemeMode, accentColor, setAccentColor, accents } = useTheme();
   const navigation = useNavigation();
@@ -282,10 +293,29 @@ export default function SettingsScreen() {
           total += await getDirectorySizeRecursive(cacheDir);
         }
 
-        // B. Document directory (all clips, downloaded files, and streaming temp buffers)
+        // B. Document directory — only count temporary cache/buffer entries,
+        // excluding saved user clips (`clips/`) and completed download files.
         const docDir = FileSystem.documentDirectory;
         if (docDir) {
-          total += await getDirectorySizeRecursive(docDir);
+          const completedUris = new Set();
+          const completedNames = new Set();
+          for (const d of downloads) {
+            if (d && d.status === 'Completed') {
+              if (d.fileUri) {
+                completedUris.add(d.fileUri);
+                const base = String(d.fileUri).split('/').pop();
+                if (base) completedNames.add(base);
+              }
+              if (d.filename) completedNames.add(d.filename);
+            }
+          }
+          const docEntries = await FileSystem.readDirectoryAsync(docDir).catch(() => []);
+          for (const name of docEntries) {
+            if (name === 'clips' || !isTempCacheEntry(name)) continue;
+            const entryUri = docDir.endsWith('/') ? `${docDir}${name}` : `${docDir}/${name}`;
+            if (completedUris.has(entryUri) || completedNames.has(name)) continue;
+            total += await getDirectorySizeRecursive(entryUri);
+          }
         }
       }
 
@@ -355,19 +385,29 @@ export default function SettingsScreen() {
         }));
       }
 
-      // 4. Clear temporary files and clips in document directory
+      // 4. Clear temporary cache files in document directory (never delete saved clips or completed downloads)
       const docDir = FileSystem.documentDirectory;
       if (docDir) {
+        const completedUris = new Set();
+        const completedNames = new Set();
+        for (const d of downloads) {
+          if (d && d.status === 'Completed') {
+            if (d.fileUri) {
+              completedUris.add(d.fileUri);
+              const base = String(d.fileUri).split('/').pop();
+              if (base) completedNames.add(base);
+            }
+            if (d.filename) completedNames.add(d.filename);
+          }
+        }
         const docEntries = await FileSystem.readDirectoryAsync(docDir).catch(() => []);
         await Promise.all(
           docEntries
-            .filter((name) => 
-              name.startsWith('tmp_') || 
-              name.startsWith('cache_') || 
-              name.endsWith('.tmp') || 
-              name.startsWith('hls_') ||
-              name === 'clips'
-            )
+            .filter((name) => {
+              if (name === 'clips' || !isTempCacheEntry(name)) return false;
+              const entryUri = docDir.endsWith('/') ? `${docDir}${name}` : `${docDir}/${name}`;
+              return !completedUris.has(entryUri) && !completedNames.has(name);
+            })
             .map(async (name) => {
               try {
                 const entryUri = docDir.endsWith('/') ? `${docDir}${name}` : `${docDir}/${name}`;
@@ -606,7 +646,10 @@ export default function SettingsScreen() {
                       backgroundColor: isActive ? theme.colors.badgeBg : theme.colors.surfaceTinted,
                       gap: 6,
                     }}
-                    onPress={() => setThemeMode(key)}
+                    onPress={() => {
+                      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                      setThemeMode(key);
+                    }}
                   >
                     <Ionicons name={icon} size={14} color={isActive ? theme.colors.primary : theme.colors.textSecondary} />
                     <Text style={{ color: isActive ? theme.colors.primary : theme.colors.textSecondary, fontWeight: isActive ? '800' : '600', fontSize: 12 }}>
@@ -631,7 +674,10 @@ export default function SettingsScreen() {
                         styles.accentSwatchOuter,
                         { borderColor: isActive ? item.primary : 'transparent' },
                       ]}
-                      onPress={() => setAccentColor?.(key)}
+                      onPress={() => {
+                        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                        setAccentColor?.(key);
+                      }}
                       activeOpacity={0.8}
                     >
                       <View
@@ -1128,7 +1174,7 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 style={styles.linkRow}
                 onPress={() => {
-                  Alert.alert('Clear Cache', `App cache: ${formatBytes(cacheSize)}\n\nThis will remove all cached data.`, [
+                  Alert.alert('Clear Cache', `App cache: ${formatBytes(cacheSize)}\n\nThis will remove temporary cache and image cache. Saved clips and downloads will not be deleted.`, [
                     { text: 'Cancel', style: 'cancel' },
                     { text: 'Clear', style: 'destructive', onPress: clearCache },
                   ]);
@@ -1202,13 +1248,12 @@ export default function SettingsScreen() {
 
       {/* Language Selection Modal — mount only while open */}
       {showLangModal && (
-        <Modal
+        <AnimatedSheetModal
           visible={showLangModal}
-          transparent={true}
-          animationType="slide"
+          variant="sheet"
+          backdropColor={theme.colors.modalOverlay || 'rgba(0,0,0,0.65)'}
           onRequestClose={() => setShowLangModal(false)}
         >
-          <View style={[styles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}>
             <View style={[
               styles.modalContent,
               {
@@ -1256,8 +1301,7 @@ export default function SettingsScreen() {
                 })}
               </ScrollView>
             </View>
-          </View>
-        </Modal>
+        </AnimatedSheetModal>
       )}
 
       {/* Error Logs Viewer */}
@@ -1279,13 +1323,12 @@ export default function SettingsScreen() {
 
       {/* Kids Profile PIN Modal */}
       {pinModalState.visible && (
-        <Modal
+        <AnimatedSheetModal
           visible={pinModalState.visible}
-          transparent={true}
-          animationType="fade"
+          variant="sheet"
+          backdropColor={theme.colors.modalOverlay || 'rgba(0,0,0,0.65)'}
           onRequestClose={() => setPinModalState((prev) => ({ ...prev, visible: false }))}
         >
-          <View style={[styles.modalOverlay, { backgroundColor: theme.colors.modalOverlay }]}>
             <View style={[
               styles.modalContent,
               {
@@ -1348,8 +1391,7 @@ export default function SettingsScreen() {
                 <Text style={[styles.smallBtnText, { color: theme.colors.onPrimary || '#fff' }]}>Confirm</Text>
               </TouchableOpacity>
             </View>
-          </View>
-        </Modal>
+        </AnimatedSheetModal>
       )}
     </SafeAreaView>
   );

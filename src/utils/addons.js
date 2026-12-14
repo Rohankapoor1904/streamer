@@ -12,12 +12,15 @@ import { detectLanguagesFromFields } from './languages';
 const GATEWAY_HOST_KEY = '@adm_gateway_host_v1';
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|::1)$/i;
 
+const legacyAbortMap = new WeakMap();
+
 const addAbortListener = (signal, callback) => {
     if (!signal) return;
     if (typeof signal.addEventListener === 'function') {
         signal.addEventListener('abort', callback);
     } else {
         const prev = signal.onabort;
+        legacyAbortMap.set(callback, prev);
         signal.onabort = (e) => {
             if (typeof prev === 'function') prev(e);
             callback(e);
@@ -29,8 +32,9 @@ const removeAbortListener = (signal, callback) => {
     if (!signal) return;
     if (typeof signal.removeEventListener === 'function') {
         signal.removeEventListener('abort', callback);
-    } else {
-        signal.onabort = null;
+    } else if (legacyAbortMap.has(callback)) {
+        signal.onabort = legacyAbortMap.get(callback) || null;
+        legacyAbortMap.delete(callback);
     }
 };
 
@@ -245,6 +249,10 @@ export const fetchAddonManifest = async (manifestUrl, timeoutMs = 20000) => {
                 } finally {
                     clearTimeout(timeoutId);
                     inflightRequests.delete(manifestUrl);
+                }
+                if (!response.ok) {
+                    console.warn(`[fetchAddonManifest] HTTP ${response.status} for ${sanitizeUrlForLogging(manifestUrl)}`);
+                    return null;
                 }
                 const data = await response.json();
                 // Resolve logo to an absolute URL when possible (manifests often provide
@@ -461,17 +469,25 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
             try {
                 response = await fetchOnce();
             } catch (firstErr) {
+                if (signal?.aborted) {
+                    return [];
+                }
                 if (firstErr.name === 'AbortError') {
-                    console.warn(`[Addon: ${addon.name}] Timeout â€” retrying once`);
+                    console.warn(`[Addon: ${addon.name}] Timeout — retrying once`);
                 } else {
                     console.warn(`[Addon: ${addon.name}] Fetch error (retry):`, firstErr.message);
                 }
-                // Single retry after 1 second
+                // Single retry after 1 second (abort-aware)
                 await new Promise(r => setTimeout(r, 1000));
+                if (signal?.aborted) {
+                    return [];
+                }
                 try {
                     response = await fetchOnce();
                 } catch (retryErr) {
-                    console.warn(`[Addon: ${addon.name}] Retry failed:`, retryErr.message);
+                    if (!signal?.aborted) {
+                        console.warn(`[Addon: ${addon.name}] Retry failed:`, retryErr.message);
+                    }
                     return [];
                 }
             }
@@ -479,11 +495,13 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
             if (!response.ok) {
                 // Retry once for rate limits (429 on shared Wi-Fi IPs) and transient 5xx errors.
                 if (response.status === 429 || response.status >= 500) {
+                    if (signal?.aborted) return [];
                     const retryAfterSec = Number(response.headers?.get?.('retry-after'));
                     const delayMs = response.status === 429 && Number.isFinite(retryAfterSec) && retryAfterSec > 0
                         ? Math.min(3000, retryAfterSec * 1000)
                         : 1500;
                     await new Promise(r => setTimeout(r, delayMs));
+                    if (signal?.aborted) return [];
                     try {
                         response = await fetchOnce();
                     } catch (_) { return []; }
@@ -563,7 +581,9 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
                 debridTag: extractDebridProvider(stream.name || ''),
             }));
 
-            setCachedResponse(cacheKey, mappedStreams);
+            if (mappedStreams.length > 0) {
+                setCachedResponse(cacheKey, mappedStreams);
+            }
             inflightRequests.delete(cacheKey);
             return mappedStreams;
         })(); // â”€â”€ close streamFetchPromise IIFE â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

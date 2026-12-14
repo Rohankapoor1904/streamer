@@ -17,36 +17,63 @@ private const val NOTIF_ID = 1523
 
 class ForegroundService : Service() {
 
+  @Volatile
+  private var isForegroundStarted = false
+
   override fun onBind(intent: Intent?): IBinder? = null
 
-  override fun onCreate() {
-    super.onCreate()
-    try {
-      createChannelIfNeeded()
-      val notification = buildNotification(this.applicationContext)
+  private fun promoteToForeground(): Boolean {
+    if (isForegroundStarted) return true
+    createChannelIfNeeded()
+    val notification = buildNotification(this.applicationContext)
+    return try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         startForeground(NOTIF_ID, notification, serviceType)
       } else {
         startForeground(NOTIF_ID, notification)
       }
-    } catch (_: SecurityException) {
-      // Android 14+ can throw if foreground-service type permissions are missing.
-      stopSelf()
-    } catch (_: Exception) {
+      isForegroundStarted = true
+      true
+    } catch (_: Throwable) {
+      // Fallback without explicit serviceType before giving up, avoiding ForegroundServiceDidNotStartInTimeException
+      try {
+        startForeground(NOTIF_ID, notification)
+        isForegroundStarted = true
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    if (!promoteToForeground()) {
       stopSelf()
     }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    // Service should remain running until explicitly stopped
+    if (!promoteToForeground()) {
+      stopSelf(startId)
+      return START_NOT_STICKY
+    }
     return START_STICKY
   }
 
   override fun onDestroy() {
-    try {
-      stopForeground(true)
-    } catch (_: Exception) {}
+    if (isForegroundStarted) {
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+          @Suppress("DEPRECATION")
+          stopForeground(true)
+        }
+      } catch (_: Exception) {}
+      isForegroundStarted = false
+    }
     super.onDestroy()
   }
 

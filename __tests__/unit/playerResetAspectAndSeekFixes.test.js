@@ -367,7 +367,8 @@ describe('VLC Player 00:00 Reset Fixes (Aspect Ratio, Startup/Buffering, Rapid S
 
     expect(proxySrc).toContain('onBeforeFirstWrite');
     expect(proxySrc).toContain('streamSingleRangeFallback');
-    expect(proxySrc).toContain('parallelProbeFailed = true');
+    expect(proxySrc).toContain('streamSingleWithReadAhead');
+    expect(proxySrc).toContain('markUnsuitable(urlState)');
   });
 
   test('6. Disable Subtitles ("None") clears both embedded & external subtitles without remounting or losing position', async () => {

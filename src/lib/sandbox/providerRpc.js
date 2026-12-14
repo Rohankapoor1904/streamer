@@ -4,7 +4,7 @@ import { openWebView } from '../../utils/wafResolver';
 import { bytesToBase64 } from './base64';
 import { providerFetch } from './providerFetch';
 import { validateProviderUrl } from './urlGuard';
-import { ensureJarHydrated, getJarCookieMap } from './providerCookieJar';
+import { ensureJarHydrated, getJarCookieMap, providerAuthor } from './providerCookieJar';
 
 const MAX_KV_KEY_LENGTH = 256;
 const MAX_KV_VALUE_BYTES = 1_000_000;
@@ -15,12 +15,14 @@ export const setBaseUrlResolver = (resolver) => {
   baseUrlResolver = resolver;
 };
 
-export const getScopedKvKey = (providerValue, key) => {
-  return `@adm_kv_${providerValue}:${key}`;
+export const getScopedKvKey = (providerValue, key, author = 'default') => {
+  const safeAuthor = providerAuthor(author);
+  return `@adm_kv_${safeAuthor}_${providerValue}:${key}`;
 };
 
-export const getProviderKvPrefix = (providerValue) => {
-  return `@adm_kv_${providerValue}:`;
+export const getProviderKvPrefix = (providerValue, author = 'default') => {
+  const safeAuthor = providerAuthor(author);
+  return `@adm_kv_${safeAuthor}_${providerValue}:`;
 };
 
 const validateKvKey = (key) => {
@@ -32,9 +34,9 @@ const validateKvKey = (key) => {
   return key;
 };
 
-const handleKvGet = async (providerValue, args) => {
+const handleKvGet = async (providerValue, args, author = 'default') => {
   const key = validateKvKey(args?.key);
-  const scopedKey = getScopedKvKey(providerValue, key);
+  const scopedKey = getScopedKvKey(providerValue, key, author);
   try {
     const raw = await AsyncStorage.getItem(scopedKey);
     if (raw === undefined || raw === null) {
@@ -50,9 +52,9 @@ const handleKvGet = async (providerValue, args) => {
   }
 };
 
-const handleKvSet = async (providerValue, args) => {
+const handleKvSet = async (providerValue, args, author = 'default') => {
   const key = validateKvKey(args?.key);
-  const scopedKey = getScopedKvKey(providerValue, key);
+  const scopedKey = getScopedKvKey(providerValue, key, author);
   const value = args?.value;
   if (value === undefined) {
     await AsyncStorage.removeItem(scopedKey);
@@ -68,9 +70,9 @@ const handleKvSet = async (providerValue, args) => {
   await AsyncStorage.setItem(scopedKey, serialized);
 };
 
-const handleKvDelete = async (providerValue, args) => {
+const handleKvDelete = async (providerValue, args, author = 'default') => {
   const key = validateKvKey(args?.key);
-  const scopedKey = getScopedKvKey(providerValue, key);
+  const scopedKey = getScopedKvKey(providerValue, key, author);
   try {
     const raw = await AsyncStorage.getItem(scopedKey);
     await AsyncStorage.removeItem(scopedKey);
@@ -80,10 +82,10 @@ const handleKvDelete = async (providerValue, args) => {
   }
 };
 
-const handleKvKeys = async (providerValue) => {
+const handleKvKeys = async (providerValue, author = 'default') => {
   try {
     const allKeys = await AsyncStorage.getAllKeys();
-    const prefix = getProviderKvPrefix(providerValue);
+    const prefix = getProviderKvPrefix(providerValue, author);
     return allKeys
       .filter(k => k.startsWith(prefix))
       .map(k => k.slice(prefix.length));
@@ -92,10 +94,10 @@ const handleKvKeys = async (providerValue) => {
   }
 };
 
-const handleKvClear = async (providerValue) => {
-  const keys = await handleKvKeys(providerValue);
+const handleKvClear = async (providerValue, author = 'default') => {
+  const keys = await handleKvKeys(providerValue, author);
   for (const k of keys) {
-    await AsyncStorage.removeItem(getScopedKvKey(providerValue, k));
+    await AsyncStorage.removeItem(getScopedKvKey(providerValue, k, author));
   }
 };
 
@@ -181,19 +183,19 @@ export const handleProviderRpc = async (providerValue, operation, args, signal =
       return handleCrypto(args);
 
     case 'kvGet':
-      return handleKvGet(providerValue, args);
+      return handleKvGet(providerValue, args, author);
 
     case 'kvSet':
-      return handleKvSet(providerValue, args);
+      return handleKvSet(providerValue, args, author);
 
     case 'kvDelete':
-      return handleKvDelete(providerValue, args);
+      return handleKvDelete(providerValue, args, author);
 
     case 'kvKeys':
-      return handleKvKeys(providerValue);
+      return handleKvKeys(providerValue, author);
 
     case 'kvClear':
-      return handleKvClear(providerValue);
+      return handleKvClear(providerValue, author);
 
     default:
       throw new Error(`Unsupported provider operation: ${operation}`);

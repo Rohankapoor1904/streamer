@@ -15,13 +15,20 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Modal,
+  LayoutAnimation,
+  Platform,
   Share,
   StyleSheet,
   Text,
   TouchableOpacity,
+  UIManager,
   View,
 } from 'react-native';
+import AnimatedSheetModal from './AnimatedSheetModal';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { getAllLogs, exportLogsAsText, clearLogs } from '../utils/logger';
@@ -191,16 +198,19 @@ const ErrorLogsModal = ({ visible, onClose }) => {
       <LogRow
         entry={item}
         expanded={expandedKey === key}
-        onToggle={() => setExpandedKey(expandedKey === key ? null : key)}
+        onToggle={() => {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          setExpandedKey(expandedKey === key ? null : key);
+        }}
         colors={colors}
       />
     );
   }, [expandedKey, colors]);
 
   return (
-    <Modal
+    <AnimatedSheetModal
       visible={visible}
-      animationType="slide"
+      variant="fullscreen"
       presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
@@ -228,7 +238,11 @@ const ErrorLogsModal = ({ visible, onClose }) => {
             return (
               <TouchableOpacity
                 key={key}
-                onPress={() => setFilter(key)}
+                onPress={() => {
+                  if (filter === key) return;
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  setFilter(key);
+                }}
                 style={[
                   styles.chip,
                   {
@@ -286,7 +300,7 @@ const ErrorLogsModal = ({ visible, onClose }) => {
           </TouchableOpacity>
         </View>
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheetModal>
   );
 };
 

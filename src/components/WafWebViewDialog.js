@@ -16,7 +16,6 @@ import {
   clearSiteCookies,
   getCookieObjects,
   getCookies,
-  saveCookies,
   setCookieString,
   pickUserAgent,
 } from '../utils/cookieManager';
@@ -43,8 +42,11 @@ const getHostname = (value) => {
 };
 
 const isAllowedNavigation = (targetUrl, requestUrl) => {
-  if (!targetUrl || targetUrl === 'about:blank' || targetUrl.startsWith('data:')) {
+  if (!targetUrl || targetUrl === 'about:blank') {
     return true;
+  }
+  if (targetUrl.startsWith('data:')) {
+    return false;
   }
   const targetHost = getHostname(targetUrl);
   const requestHost = getHostname(requestUrl);
@@ -54,8 +56,8 @@ const isAllowedNavigation = (targetUrl, requestUrl) => {
   return targetHost.endsWith(`.${requestHost}`);
 };
 
-const GRAB_HTML_JS =
-  '(function(){try{window.ReactNativeWebView.postMessage(JSON.stringify({__waf:true,html:document.documentElement.outerHTML}));}catch(e){}})(); true;';
+const makeGrabHtmlJs = (nonce) =>
+  `(function(){try{window.ReactNativeWebView.postMessage(JSON.stringify({__waf:true,nonce:${JSON.stringify(nonce)},html:document.documentElement.outerHTML}));}catch(e){}})(); true;`;
 
 // Silent resolution timeouts before either completing silently or escalating
 const SILENT_ATTEMPT_TIMEOUT_MS = 4000;
@@ -79,11 +81,17 @@ const WafWebViewDialog = () => {
     });
   }, []);
 
+  const activeRequestRef = useRef(null);
+  activeRequestRef.current = request || null;
+
   useEffect(() => {
     return () => {
       if (fallbackTimerRef.current) {
         clearTimeout(fallbackTimerRef.current);
         fallbackTimerRef.current = null;
+      }
+      if (activeRequestRef.current?.url) {
+        void clearSiteCookies(activeRequestRef.current.url).catch(() => {});
       }
       useWafStore.getState().clear();
     };
@@ -100,6 +108,7 @@ const WafWebViewDialog = () => {
   const settleTimerRef = useRef(null);
   const initialCookiesRef = useRef({});
   const webViewReadyRef = useRef(false);
+  const wafNonceRef = useRef('');
 
   const userAgent = pickUserAgent(request?.headers) || CLEAN_ANDROID_UA;
 
@@ -117,6 +126,7 @@ const WafWebViewDialog = () => {
     }
     webViewReadyRef.current = false;
     initialCookiesRef.current = {};
+    wafNonceRef.current = `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
     let cancelled = false;
 
     if (request) {
@@ -157,7 +167,6 @@ const WafWebViewDialog = () => {
           getCookieObjects(req.url),
           getCookies(req.url),
         ]);
-        await saveCookies(req.url, cookieMap);
         let host = '';
         try {
           host = new URL(req.url).hostname;
@@ -226,6 +235,7 @@ const WafWebViewDialog = () => {
     }
     console.log(`[WafWebViewDialog] WAF challenge cancelled (${isSilentTimeout ? 'background timeout' : 'user/hard cancel'}) for ${request.url}`);
     setShowModal(false);
+    void clearSiteCookies(request.url).catch(() => {});
     request.reject(new Error('WAF_DIALOG_CANCELLED'));
     useWafStore.getState().remove(request.id);
   }, [request]);
@@ -239,7 +249,7 @@ const WafWebViewDialog = () => {
     }
     const req = request;
     pendingResolveRef.current = true;
-    webViewRef.current?.injectJavaScript(GRAB_HTML_JS);
+    webViewRef.current?.injectJavaScript(makeGrabHtmlJs(wafNonceRef.current));
     fallbackTimerRef.current = setTimeout(() => {
       if (pendingResolveRef.current) {
         pendingResolveRef.current = false;
@@ -253,7 +263,10 @@ const WafWebViewDialog = () => {
       try {
         const msg = JSON.parse(event.nativeEvent.data);
         if (msg && msg.__waf) {
-          if (msg.data !== undefined || msg.token !== undefined) {
+          if (
+            request?.injectedJavaScript &&
+            (msg.data !== undefined || msg.token !== undefined)
+          ) {
             if (!settledRef.current && request) {
               settledRef.current = true;
               const payload = msg.data !== undefined ? msg.data : msg.token;
@@ -265,7 +278,7 @@ const WafWebViewDialog = () => {
             }
             return;
           }
-          if (typeof msg.html === 'string') {
+          if (typeof msg.html === 'string' && msg.nonce === wafNonceRef.current) {
             htmlRef.current = msg.html;
             if (pendingResolveRef.current && request) {
               pendingResolveRef.current = false;
@@ -372,15 +385,15 @@ const WafWebViewDialog = () => {
       javaScriptEnabled={true}
       domStorageEnabled={true}
       thirdPartyCookiesEnabled={true}
-      sharedCookiesEnabled={true}
+      sharedCookiesEnabled={false}
       originWhitelist={['https://*', 'http://*']}
       onShouldStartLoadWithRequest={(navigationRequest) =>
         isAllowedNavigation(navigationRequest.url, request.url)
       }
       injectedJavaScript={
         request.injectedJavaScript
-          ? `${request.injectedJavaScript};\n${GRAB_HTML_JS}`
-          : GRAB_HTML_JS
+          ? `${request.injectedJavaScript};\n${makeGrabHtmlJs(wafNonceRef.current)}`
+          : makeGrabHtmlJs(wafNonceRef.current)
       }
       onMessage={onMessage}
       onLoadStart={() => {
@@ -395,7 +408,7 @@ const WafWebViewDialog = () => {
         if (request.injectedJavaScript) {
           webViewRef.current?.injectJavaScript(`${request.injectedJavaScript};\n true;`);
         }
-        webViewRef.current?.injectJavaScript(GRAB_HTML_JS);
+        webViewRef.current?.injectJavaScript(makeGrabHtmlJs(wafNonceRef.current));
       }}
       style={showModal ? styles.visibleWebView : styles.hiddenWebView}
     />

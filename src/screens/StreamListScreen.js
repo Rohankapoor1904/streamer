@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
   LayoutAnimation,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import {
   Vibration,
   View,
 } from 'react-native';
+import AnimatedSheetModal from '../components/AnimatedSheetModal';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -205,7 +207,8 @@ const StreamCardItem = React.memo(({ stream, index = -1, theme, selectedTab, onP
         providerName.toLowerCase() === selectedTab.toLowerCase() ||
         (stream.addonId && stream.addonId.toLowerCase().includes(selectedTab.toLowerCase()));
       if (isMatchingTab) {
-        const prefixRegex = new RegExp(`^${providerName}\\s*[•·\\-|]\\s*`, 'i');
+        const escapedProvider = String(providerName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const prefixRegex = new RegExp(`^${escapedProvider}\\s*[•·\\-|]\\s*`, 'i');
         if (prefixRegex.test(raw)) {
           const stripped = raw.replace(prefixRegex, '').trim();
           if (stripped.length > 0) return stripped;
@@ -559,6 +562,12 @@ const StreamListScreen = ({ route, navigation }) => {
     navigation.setOptions({ title: meta?.name || 'Streams' });
   }, [meta?.name]);
 
+  const initialAddonKey = targetSourceCard?.providerValue
+    || (targetAddon?.id ? `addon_${targetAddon.id}`
+      : targetAddonId ? (String(targetAddonId).startsWith('addon_') ? String(targetAddonId) : `addon_${targetAddonId}`)
+      : targetAddon?.name ? `addon_${targetAddon.name}`
+      : (targetAddonName || targetAddonId));
+
   const [streams, setStreams] = useState([]);
   const [sources, setSources] = useState(() => {
     if (Array.isArray(initialSources) && initialSources.length > 0) return initialSources;
@@ -567,10 +576,13 @@ const StreamListScreen = ({ route, navigation }) => {
   });
   const [providerStatuses, setProviderStatuses] = useState({});
   const [loadingStreams, setLoadingStreams] = useState(true);
+  const skeletonPulse = useRef(new Animated.Value(0.35)).current;
+  const tabTransitionAnim = useRef(new Animated.Value(1)).current;
+  const isFirstTabMountRef = useRef(true);
   const [loadingSourceIds, setLoadingSourceIds] = useState(() => {
     if (targetProvider) return new Set([targetProvider]);
     if (targetAddon || targetAddonId) {
-      return new Set([targetAddon?.id ? `addon_${targetAddon.id}` : (targetAddonName || targetAddonId)]);
+      return new Set([initialAddonKey]);
     }
     return new Set();
   });
@@ -623,7 +635,7 @@ const StreamListScreen = ({ route, navigation }) => {
     if (targetProvider) {
       setLoadingSourceIds(new Set([targetProvider]));
     } else if (targetAddon || targetAddonId) {
-      setLoadingSourceIds(new Set([targetAddon?.id ? `addon_${targetAddon.id}` : (targetAddonName || targetAddonId)]));
+      setLoadingSourceIds(new Set([initialAddonKey]));
     } else {
       setLoadingSourceIds(new Set());
     }
@@ -842,9 +854,16 @@ const StreamListScreen = ({ route, navigation }) => {
           }
         }
       } else if (hasTargetAddn) {
-        // Targeted addon flow: query streams ONLY for the chosen addon!
-        const foundAddon = targetAddon || (addons || []).find(a => (targetAddonId && a.id === targetAddonId) || (targetAddonName && a.name === targetAddonName));
-        const addonKey = foundAddon?.id ? `addon_${foundAddon.id}` : (targetAddonName || targetAddonId);
+        // Targeted addon flow: search effectiveAddons (includes inbuilt addons) so inbuilt targets resolve cleanly.
+        const foundAddon = targetAddon || effectiveAddons.find(a =>
+          (targetAddonId && (a.id === targetAddonId || `addon_${a.id}` === targetAddonId)) ||
+          (targetAddonName && a.name === targetAddonName)
+        );
+        const addonKey = targetSourceCard?.providerValue
+          || (foundAddon?.id ? `addon_${foundAddon.id}`
+            : targetAddonId ? (String(targetAddonId).startsWith('addon_') ? String(targetAddonId) : `addon_${targetAddonId}`)
+            : foundAddon?.name ? `addon_${foundAddon.name}`
+            : (targetAddonName || targetAddonId));
         if (foundAddon) {
           setLoadingSourceIds(prev => new Set(prev).add(addonKey));
           try {
@@ -876,11 +895,27 @@ const StreamListScreen = ({ route, navigation }) => {
             setLoadingSourceIds(prev => {
               const next = new Set(prev);
               next.delete(addonKey);
+              if (initialAddonKey) next.delete(initialAddonKey);
+              if (targetAddonName) next.delete(targetAddonName);
+              if (targetAddonId) next.delete(targetAddonId);
               return next;
             });
             if (!signal?.aborted) {
               setLoadingStreams(false);
             }
+          }
+        } else {
+          setFailedSourceIds(prev => new Set(prev).add(addonKey));
+          setLoadingSourceIds(prev => {
+            const next = new Set(prev);
+            next.delete(addonKey);
+            if (initialAddonKey) next.delete(initialAddonKey);
+            if (targetAddonName) next.delete(targetAddonName);
+            if (targetAddonId) next.delete(targetAddonId);
+            return next;
+          });
+          if (!signal?.aborted) {
+            setLoadingStreams(false);
           }
         }
       } else {
@@ -1245,8 +1280,12 @@ const StreamListScreen = ({ route, navigation }) => {
     if (!selectedStreamDetails) return null;
     const stream = selectedStreamDetails;
     return (
-      <Modal visible={true} transparent={true} animationType="slide" onRequestClose={() => setSelectedStreamDetails(null)}>
-        <View style={[styles.modalOverlay, { backgroundColor: theme.colors.overlay || 'rgba(0,0,0,0.65)' }]}>
+      <AnimatedSheetModal
+        visible={true}
+        variant="sheet"
+        backdropColor={theme.colors.overlay || 'rgba(0,0,0,0.65)'}
+        onRequestClose={() => setSelectedStreamDetails(null)}
+      >
           <View style={[
             styles.modalContent,
             theme.shadows?.elevated,
@@ -1336,10 +1375,20 @@ const StreamListScreen = ({ route, navigation }) => {
                         return;
                       }
                     } else {
-                      downloadUrl = await resolvePlayableUrl(stream.url);
+                      try {
+                        downloadUrl = await resolvePlayableUrl(stream.url);
+                      } catch (err) {
+                        Alert.alert('Download Error', err?.message || 'Could not resolve stream URL for download.');
+                        return;
+                      }
                     }
 
-                    if (downloadUrl) {
+                    if (!downloadUrl) {
+                      Alert.alert('Error', 'Could not resolve a downloadable URL for this stream.');
+                      return;
+                    }
+
+                    try {
                       const filenameHint = stream.title || stream.name || meta.name || 'Stream';
                       const sourceTag = stream.isTorrent ? 'magnet' : 'stremio-discover';
                       const success = await addDownload(downloadUrl, { source: sourceTag, filenameHint, headers: stream.headers || null });
@@ -1348,6 +1397,8 @@ const StreamListScreen = ({ route, navigation }) => {
                         Alert.alert('Download Added', `"${filenameHint}" added to queue.`);
                         navigation.getParent()?.navigate('Download');
                       }
+                    } catch (err) {
+                      Alert.alert('Download Error', err?.message || 'Failed to add download.');
                     }
                   }}>
                   <Ionicons name="download-outline" size={18} color="#fff" />
@@ -1356,8 +1407,7 @@ const StreamListScreen = ({ route, navigation }) => {
               )}
             </View>
           </View>
-        </View>
-      </Modal>
+      </AnimatedSheetModal>
     );
   };
 
@@ -1380,6 +1430,33 @@ const StreamListScreen = ({ route, navigation }) => {
       ? streams
       : streams.filter((s) => (s.addonName || s.addonId || 'Unknown') === activeAddonTab)
   ), [activeAddonTab, streams]);
+
+  const showSkeletonPulse = loadingStreams && (displayStreams.length + filteredSources.length) === 0;
+  useEffect(() => {
+    if (!showSkeletonPulse) return undefined;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(skeletonPulse, { toValue: 0.72, duration: 700, useNativeDriver: true }),
+        Animated.timing(skeletonPulse, { toValue: 0.35, duration: 700, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [showSkeletonPulse, skeletonPulse]);
+
+  useEffect(() => {
+    if (isFirstTabMountRef.current) {
+      isFirstTabMountRef.current = false;
+      return;
+    }
+    tabTransitionAnim.setValue(0);
+    Animated.timing(tabTransitionAnim, {
+      toValue: 1,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [activeAddonTab, tabTransitionAnim]);
 
   const renderItem = useCallback(({ item, index }) => (
     <StreamCardItem
@@ -1437,7 +1514,15 @@ const StreamListScreen = ({ route, navigation }) => {
           </ScrollView>
         )}
 
-        <View style={styles.streamsList}>
+        <Animated.View
+          style={[
+            styles.streamsList,
+            {
+              opacity: tabTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [0.86, 1] }),
+              transform: [{ translateY: tabTransitionAnim.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) }],
+            },
+          ]}
+        >
           <FlashList
             contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
             data={displayStreams}
@@ -1534,10 +1619,10 @@ const StreamListScreen = ({ route, navigation }) => {
                 {(displayStreams.length + filteredSources.length) === 0 && (
                   <View style={{ width: '100%', marginBottom: 15 }}>
                     {[1, 2, 3].map(k => (
-                      <View key={k} style={{ height: 68, borderRadius: 14, backgroundColor: theme.colors.cardBackground, marginBottom: 10, padding: 12, opacity: 0.5, borderColor: theme.colors.border, borderWidth: 1 }}>
+                      <Animated.View key={k} style={{ height: 68, borderRadius: 14, backgroundColor: theme.colors.cardBackground, marginBottom: 10, padding: 12, opacity: skeletonPulse, borderColor: theme.colors.border, borderWidth: 1 }}>
                         <View style={{ width: '60%', height: 14, borderRadius: 4, backgroundColor: theme.colors.skeletonBase, marginBottom: 8 }} />
                         <View style={{ width: '40%', height: 10, borderRadius: 3, backgroundColor: theme.colors.skeletonBase }} />
-                      </View>
+                      </Animated.View>
                     ))}
                   </View>
                 )}
@@ -1572,7 +1657,7 @@ const StreamListScreen = ({ route, navigation }) => {
           }
           keyboardShouldPersistTaps="handled"
           />
-        </View>
+        </Animated.View>
       </View>
       {renderDetailsModal()}
     </View>

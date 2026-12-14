@@ -10,6 +10,7 @@ import * as Crypto from 'expo-crypto';
 const PROFILES_KEY = '@adm_profiles_v1';
 const ACTIVE_PROFILE_KEY = '@adm_active_profile_v1';
 const PIN_HASH_KEY = '@adm_kids_pin_hash_v1';
+const PIN_SALT_KEY = '@adm_kids_pin_salt_v1';
 
 export const DEFAULT_PROFILES = [
   { id: 'default', name: 'Main Profile', isKids: false, avatar: '🎬' },
@@ -42,28 +43,54 @@ const notify = () => {
   });
 };
 
-export const hashPin = async (pin) => {
+const getOrCreatePinSalt = async () => {
+  try {
+    const existing = await AsyncStorage.getItem(PIN_SALT_KEY);
+    if (existing) return existing;
+    let salt = '';
+    if (Crypto && typeof Crypto.getRandomBytesAsync === 'function') {
+      const bytes = await Crypto.getRandomBytesAsync(16);
+      salt = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    if (!salt) {
+      salt = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`;
+    }
+    await AsyncStorage.setItem(PIN_SALT_KEY, salt);
+    return salt;
+  } catch (_) {
+    return 'adm_pin_v1';
+  }
+};
+
+export const hashPin = async (pin, explicitSalt = null) => {
   const clean = String(pin || '').trim();
   if (!/^\d{4,8}$/.test(clean)) {
     throw new Error('PIN must be 4 to 8 digits');
   }
-  const salted = `${clean}:adm_pin_v1`;
+  const salt = explicitSalt || await getOrCreatePinSalt();
+  const salted = `${clean}:${salt}`;
   if (Crypto && typeof Crypto.digestStringAsync === 'function') {
     const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, salted);
     if (typeof digest === 'string' && digest.length > 0) {
       return digest;
     }
   }
-  // Arithmetic fallback hash when native crypto is unavailable
-  let acc = 2166136261;
-  for (let i = 0; i < salted.length; i++) {
-    acc = (acc * 16777619 + salted.charCodeAt(i)) % 4294967291;
+  // Multi-round stretched arithmetic fallback when native crypto is unavailable
+  let acc1 = 2166136261;
+  let acc2 = 0x811c9dc5;
+  for (let round = 0; round < 2048; round++) {
+    const roundInput = `${round}:${salted}:${acc1}:${acc2}`;
+    for (let i = 0; i < roundInput.length; i++) {
+      acc1 = (acc1 * 16777619 + roundInput.charCodeAt(i)) % 4294967291;
+      acc2 = (acc2 * 16777619 + roundInput.charCodeAt(i) + round) % 4294967279;
+    }
   }
-  return `h:${acc.toString(16)}`;
+  return `h2:${acc1.toString(16)}_${acc2.toString(16)}`;
 };
 
 export const hydrateProfiles = async () => {
   if (state.hydrated) return state;
+  let readOk = false;
   try {
     const [rawProfiles, rawActive, rawPin] = await Promise.all([
       AsyncStorage.getItem(PROFILES_KEY),
@@ -80,13 +107,17 @@ export const hydrateProfiles = async () => {
       state.activeId = rawActive;
     }
     state.hasPin = Boolean(rawPin);
+    readOk = true;
   } catch (_) {}
-  state.hydrated = true;
+  if (readOk) {
+    state.hydrated = true;
+  }
   notify();
   return state;
 };
 
 export const setKidsPin = async (pin) => {
+  await hydrateProfiles();
   const hashed = await hashPin(pin);
   await AsyncStorage.setItem(PIN_HASH_KEY, hashed);
   state.hasPin = true;
@@ -94,6 +125,7 @@ export const setKidsPin = async (pin) => {
 };
 
 export const clearKidsPin = async (currentPin) => {
+  await hydrateProfiles();
   const ok = await verifyKidsPin(currentPin);
   if (!ok) return false;
   await AsyncStorage.removeItem(PIN_HASH_KEY);
@@ -106,20 +138,28 @@ export const verifyKidsPin = async (pin) => {
   const stored = await AsyncStorage.getItem(PIN_HASH_KEY);
   if (!stored) return true;
   try {
-    const hashed = await hashPin(pin);
-    return hashed === stored;
+    const salt = await AsyncStorage.getItem(PIN_SALT_KEY);
+    if (salt) {
+      const hashed = await hashPin(pin, salt);
+      if (hashed === stored) return true;
+    }
+    // Backwards compatibility for legacy static-salt PIN hashes
+    const legacyHash = await hashPin(pin, 'adm_pin_v1');
+    return legacyHash === stored;
   } catch (_) {
     return false;
   }
 };
 
 export const switchProfile = async (targetId, pin = '') => {
+  await hydrateProfiles();
   const current = state.profiles.find((p) => p.id === state.activeId) || state.profiles[0];
   const next = state.profiles.find((p) => p.id === targetId);
   if (!next) throw new Error('Profile not found');
 
-  // Exiting Kids mode requires verifying the PIN when one is configured
-  if (current?.isKids && !next.isKids && state.hasPin) {
+  // Exiting Kids mode fails closed if hydration couldn't confirm PIN absence
+  const requiresPinCheck = current?.isKids && !next.isKids && (state.hasPin || !state.hydrated);
+  if (requiresPinCheck) {
     const ok = await verifyKidsPin(pin);
     if (!ok) {
       throw new Error('Incorrect PIN');

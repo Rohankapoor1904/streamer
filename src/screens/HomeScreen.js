@@ -1,6 +1,8 @@
-import React, { useMemo, useState, useCallback } from 'react';
+import React, { useMemo, useState, useCallback, useRef } from 'react';
 import {
   Alert,
+  Animated,
+  Easing,
   LayoutAnimation,
   Platform,
   UIManager,
@@ -80,12 +82,22 @@ export default function HomeScreen() {
   const { theme: contextTheme } = useTheme();
   const theme = contextTheme || (settings?.darkMode ? darkTheme : lightTheme) || darkTheme;
   const navigation = useNavigation();
+  const segmentAnim = useRef(new Animated.Value(1)).current;
+  const segmentDirRef = useRef(1);
 
   const switchSegment = useCallback((seg) => {
     if (seg === activeSegment) return;
+    segmentDirRef.current = seg === 'finished' ? 1 : -1;
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setActiveSegment(seg);
-  }, [activeSegment]);
+    segmentAnim.setValue(0);
+    Animated.timing(segmentAnim, {
+      toValue: 1,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [activeSegment, segmentAnim]);
 
   const activeDownloads = useMemo(
     () => (downloads || []).filter((d) => d && d.status !== 'Completed'),
@@ -169,20 +181,41 @@ export default function HomeScreen() {
     );
   }, []);
 
-  const handleShare = useCallback(async (fileUri) => {
-    if (!(await Sharing.isAvailableAsync())) {
-      Alert.alert('Unavailable', 'Sharing is not supported on this platform.');
+  const handleShare = useCallback(async (itemOrUri) => {
+    const fileUri = typeof itemOrUri === 'string' ? itemOrUri : (itemOrUri?.contentUri || itemOrUri?.fileUri);
+    if (!fileUri) {
+      Alert.alert('Unavailable', 'Could not locate the file to share.');
       return;
     }
-    await Sharing.shareAsync(fileUri);
+    try {
+      if (!(await Sharing.isAvailableAsync())) {
+        Alert.alert('Unavailable', 'Sharing is not supported on this platform.');
+        return;
+      }
+      await Sharing.shareAsync(fileUri);
+    } catch (e) {
+      const altUri = typeof itemOrUri === 'object' && itemOrUri
+        ? (fileUri === itemOrUri.contentUri ? itemOrUri.fileUri : itemOrUri.contentUri)
+        : null;
+      if (altUri) {
+        try {
+          await Sharing.shareAsync(altUri);
+          return;
+        } catch (_) {}
+      }
+      Alert.alert('Share Failed', e?.message || 'Could not share this file.');
+    }
   }, []);
 
   const handlePlay = useCallback((item) => {
-    if (item.fileUri) {
+    const playUri = item?.fileUri || item?.contentUri;
+    if (playUri) {
       navigation.navigate('Player', {
-        url: item.fileUri,
-        title: item.filename,
-        mediaTitle: item.filename,
+        url: playUri,
+        contentUri: item?.contentUri || null,
+        fileUri: item?.fileUri || null,
+        title: item?.filename || 'Video',
+        mediaTitle: item?.filename || 'Video',
         isLocalFile: true,
       });
     } else {
@@ -225,8 +258,9 @@ export default function HomeScreen() {
     if (!item) return null;
     const percent = Math.min(100, Math.max(0, Number(((item.progress || 0) * 100).toFixed(1))));
     const isDownloading = item.status === 'Downloading';
-    const primaryActionLabel = isDownloading ? 'Pause' : item.status === 'Error' ? 'Retry' : 'Resume';
-    const primaryAction = isDownloading ? pauseDownload : resumeDownload;
+    const isFinalizing = item.status === 'Finalizing';
+    const primaryActionLabel = isDownloading ? 'Pause' : isFinalizing ? 'Finalizing' : item.status === 'Error' ? 'Retry' : 'Resume';
+    const primaryAction = isDownloading ? pauseDownload : isFinalizing ? null : resumeDownload;
     const statusCfg = getStatusConfig(item.status);
     const fileIcon = getFileIcon(item.filename);
     const eta = getEta(item);
@@ -301,12 +335,15 @@ export default function HomeScreen() {
           </View>
 
           <TouchableOpacity
-            style={[styles.quickHeaderBtn, { backgroundColor: statusCfg.bg }]}
-            onPress={() => primaryAction(item.id)}
+            style={[styles.quickHeaderBtn, { backgroundColor: statusCfg.bg, opacity: isFinalizing ? 0.65 : 1 }]}
+            disabled={isFinalizing}
+            onPress={() => {
+              if (!isFinalizing && primaryAction) primaryAction(item.id);
+            }}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Ionicons
-              name={isDownloading ? 'pause' : 'play'}
+              name={isDownloading ? 'pause' : isFinalizing ? 'sync' : 'play'}
               size={15}
               color={statusCfg.color}
             />
@@ -386,13 +423,15 @@ export default function HomeScreen() {
             </View>
           )}
 
-          <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
-            onPress={() => primaryAction(item.id)}
-          >
-            <Ionicons name={isDownloading ? 'pause' : 'play'} size={14} color={theme.colors.primary} />
-            <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>{primaryActionLabel}</Text>
-          </TouchableOpacity>
+          {!isFinalizing && (
+            <TouchableOpacity
+              style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
+              onPress={() => primaryAction && primaryAction(item.id)}
+            >
+              <Ionicons name={isDownloading ? 'pause' : 'play'} size={14} color={theme.colors.primary} />
+              <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>{primaryActionLabel}</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.errorLight, borderColor: theme.colors.errorBorder, borderWidth: 1 }]}
@@ -523,7 +562,7 @@ export default function HomeScreen() {
 
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.colors.badgeBg, borderColor: theme.colors.badgeBorder, borderWidth: 1 }]}
-            onPress={() => handleShare(item.fileUri)}
+            onPress={() => handleShare(item)}
           >
             <Ionicons name="share-outline" size={14} color={theme.colors.primary} />
             <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>Share</Text>
@@ -610,7 +649,20 @@ export default function HomeScreen() {
         style={styles.segmentWrap}
       />
 
-      <View style={styles.contentWrap}>
+      <Animated.View
+        style={[
+          styles.contentWrap,
+          {
+            opacity: segmentAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }),
+            transform: [{
+              translateX: segmentAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [segmentDirRef.current * 18, 0],
+              }),
+            }],
+          },
+        ]}
+      >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
@@ -750,7 +802,7 @@ export default function HomeScreen() {
             />
           )}
         </KeyboardAvoidingView>
-      </View>
+      </Animated.View>
     </SafeAreaView>
   );
 }

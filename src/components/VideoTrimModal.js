@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Modal,
+  Animated,
   View,
   Text,
   TouchableOpacity,
@@ -10,6 +10,7 @@ import {
   ScrollView,
   useWindowDimensions,
 } from 'react-native';
+import AnimatedSheetModal from './AnimatedSheetModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { formatTimeSec, downloadVideoClip } from '../utils/videoClipService';
@@ -40,6 +41,21 @@ const VideoTrimModal = ({
   const [progressPhase, setProgressPhase] = useState('');
   const [savedResult, setSavedResult] = useState(null);
   const progressTimerRef = useRef(null);
+  const successAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!savedResult) {
+      successAnim.setValue(0);
+      return;
+    }
+    successAnim.setValue(0);
+    Animated.spring(successAnim, {
+      toValue: 1,
+      tension: 210,
+      friction: 18,
+      useNativeDriver: true,
+    }).start();
+  }, [savedResult, successAnim]);
 
   // Active progress ticker to ensure progress never looks frozen during heavy FFmpeg processing
   useEffect(() => {
@@ -74,11 +90,15 @@ const VideoTrimModal = ({
   useEffect(() => {
     if (visible) {
       const pos = Math.max(0, Math.floor(currentPosition || 0));
-      openPosRef.current = pos;
-      const maxDur = totalDuration > 0 ? Math.floor(totalDuration) : pos + 600;
-      // Default to a focused 10-second clip window
-      const initialStart = Math.max(0, pos - 5);
-      const initialEnd = Math.min(maxDur, initialStart + 10);
+      const maxDur = totalDuration > 0 ? Math.max(1, Math.floor(totalDuration)) : pos + 600;
+      const clampedPos = Math.min(pos, maxDur);
+      openPosRef.current = clampedPos;
+      // Default to a focused 10-second clip window clamped within [0, maxDur]
+      let initialStart = Math.max(0, clampedPos - 5);
+      let initialEnd = Math.min(maxDur, initialStart + 10);
+      if (initialEnd <= initialStart) {
+        initialStart = Math.max(0, initialEnd - 10);
+      }
       setStartTime(initialStart);
       setEndTime(initialEnd);
       setIsDownloading(false);
@@ -91,7 +111,7 @@ const VideoTrimModal = ({
   }, [visible]);
 
   const clipDuration = Math.max(1, endTime - startTime);
-  const maxLimit = totalDuration > 0 ? Math.floor(totalDuration) : 99999;
+  const maxLimit = totalDuration > 0 ? Math.max(1, Math.floor(totalDuration)) : 99999;
 
   // Time adjuster helper
   const adjustTime = (type, delta) => {
@@ -169,21 +189,19 @@ const VideoTrimModal = ({
   if (!visible) return null;
 
   return (
-    <Modal
-      animationType="slide"
-      transparent={true}
+    <AnimatedSheetModal
       visible={visible}
+      variant="dialog"
+      dismissDisabled={isDownloading}
+      backdropColor="rgba(0,0,0,0.85)"
+      overlayStyle={{
+        paddingTop: Math.max(10, insets.top),
+        paddingBottom: Math.max(10, insets.bottom),
+        paddingLeft: Math.max(12, insets.left),
+        paddingRight: Math.max(12, insets.right),
+      }}
       onRequestClose={isDownloading ? undefined : onClose}
     >
-      <View style={[
-        styles.overlay,
-        {
-          paddingTop: Math.max(10, insets.top),
-          paddingBottom: Math.max(10, insets.bottom),
-          paddingLeft: Math.max(12, insets.left),
-          paddingRight: Math.max(12, insets.right),
-        }
-      ]}>
         <View style={[
           styles.container,
           {
@@ -221,7 +239,18 @@ const VideoTrimModal = ({
 
           {/* Success Banner */}
           {savedResult ? (
-            <View style={styles.successContainer}>
+            <Animated.View
+              style={[
+                styles.successContainer,
+                {
+                  opacity: successAnim,
+                  transform: [
+                    { scale: successAnim.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) },
+                    { translateY: successAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) },
+                  ],
+                },
+              ]}
+            >
               <View style={styles.successIconCircle}>
                 <Ionicons name="checkmark-circle" size={48} color="#10B981" />
               </View>
@@ -267,7 +296,7 @@ const VideoTrimModal = ({
                   <Text style={styles.actionBtnText}>Done</Text>
                 </TouchableOpacity>
               </View>
-            </View>
+            </Animated.View>
           ) : (
             <>
               {/* Media Title & Current Time Preview & Audio Track */}
@@ -463,8 +492,7 @@ const VideoTrimModal = ({
           )}
           </ScrollView>
         </View>
-      </View>
-    </Modal>
+    </AnimatedSheetModal>
   );
 };
 

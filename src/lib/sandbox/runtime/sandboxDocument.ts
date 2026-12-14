@@ -18,12 +18,25 @@ interface NativeBridge {
   postMessage: (_message: string) => void;
 }
 
-const nativeBridge = (window as unknown as {ReactNativeWebView: NativeBridge})
+const nativeBridge = (window as unknown as {ReactNativeWebView?: NativeBridge})
   .ReactNativeWebView;
+const nativePostMessage = nativeBridge?.postMessage?.bind(nativeBridge);
+
+// Hide the native bridge from global window scope so inline-worker fallback
+// code cannot access window.ReactNativeWebView directly to forge frames.
+try {
+  Object.defineProperty(window, 'ReactNativeWebView', {
+    value: undefined,
+    writable: false,
+    configurable: false,
+  });
+} catch {
+  // Ignore if host WebView marks ReactNativeWebView non-configurable.
+}
 
 const send = (message: SandboxMessage): void => {
   try {
-    nativeBridge.postMessage(JSON.stringify(message));
+    nativePostMessage?.(JSON.stringify(message));
   } catch {
     // Nothing else to do: the bridge is the only channel out.
   }
@@ -62,6 +75,48 @@ const getWorkerUrl = (): string => {
 const createInlineWorker = (): SandboxWorkerLike => {
   let messageHandler: ((_event: {data: any}) => void) | null = null;
   let isTerminated = false;
+  const pendingTimers = new Set<number>();
+  const pendingIntervals = new Set<number>();
+
+  const trackedSetTimeout = (...args: any[]): number => {
+    if (isTerminated) return 0;
+    const [fn, delay, ...rest] = args;
+    const id = setTimeout(() => {
+      pendingTimers.delete(id as unknown as number);
+      if (!isTerminated && typeof fn === 'function') {
+        fn(...rest);
+      }
+    }, delay) as unknown as number;
+    pendingTimers.add(id);
+    return id;
+  };
+
+  const trackedClearTimeout = (id: number) => {
+    pendingTimers.delete(id);
+    clearTimeout(id);
+  };
+
+  const trackedSetInterval = (...args: any[]): number => {
+    if (isTerminated) return 0;
+    const [fn, delay, ...rest] = args;
+    const id = setInterval(() => {
+      if (isTerminated) {
+        pendingIntervals.delete(id as unknown as number);
+        clearInterval(id);
+        return;
+      }
+      if (typeof fn === 'function') {
+        fn(...rest);
+      }
+    }, delay) as unknown as number;
+    pendingIntervals.add(id);
+    return id;
+  };
+
+  const trackedClearInterval = (id: number) => {
+    pendingIntervals.delete(id);
+    clearInterval(id);
+  };
 
   const instance: SandboxWorkerLike = {
     onmessage: null,
@@ -69,7 +124,7 @@ const createInlineWorker = (): SandboxWorkerLike => {
     postMessage(data: unknown) {
       if (isTerminated) return;
       if (messageHandler) {
-        setTimeout(() => {
+        trackedSetTimeout(() => {
           if (isTerminated) return;
           try {
             messageHandler!({data});
@@ -81,15 +136,20 @@ const createInlineWorker = (): SandboxWorkerLike => {
     },
     terminate() {
       isTerminated = true;
+      messageHandler = null;
       instance.onmessage = null;
       instance.onerror = null;
+      pendingTimers.forEach((id) => clearTimeout(id));
+      pendingTimers.clear();
+      pendingIntervals.forEach((id) => clearInterval(id));
+      pendingIntervals.clear();
     },
   };
 
   const inlineScope: Record<string, unknown> = {
     postMessage(data: unknown) {
       if (isTerminated) return;
-      setTimeout(() => {
+      trackedSetTimeout(() => {
         if (isTerminated) return;
         instance.onmessage?.({data: data as SandboxMessage});
       }, 0);
@@ -110,10 +170,12 @@ const createInlineWorker = (): SandboxWorkerLike => {
     ArrayBuffer,
     TextDecoder: typeof TextDecoder !== 'undefined' ? TextDecoder : undefined,
     TextEncoder: typeof TextEncoder !== 'undefined' ? TextEncoder : undefined,
-    setTimeout: (...args: any[]) => (setTimeout as any)(...args),
-    clearTimeout: (...args: any[]) => (clearTimeout as any)(...args),
-    setInterval: (...args: any[]) => (setInterval as any)(...args),
-    clearInterval: (...args: any[]) => (clearInterval as any)(...args),
+    atob: typeof atob === 'function' ? atob : undefined,
+    btoa: typeof btoa === 'function' ? btoa : undefined,
+    setTimeout: trackedSetTimeout,
+    clearTimeout: trackedClearTimeout,
+    setInterval: trackedSetInterval,
+    clearInterval: trackedClearInterval,
     Promise,
     console,
     URL,
@@ -136,11 +198,23 @@ const createInlineWorker = (): SandboxWorkerLike => {
       'self',
       'window',
       'document',
+      'ReactNativeWebView',
+      'top',
+      'parent',
+      'frames',
+      'opener',
+      'location',
+      'fetch',
+      'XMLHttpRequest',
+      'WebSocket',
+      'localStorage',
+      'sessionStorage',
+      'indexedDB',
       `"use strict";\n${__WORKER_SOURCE__}`,
     );
     fn(inlineScope, inlineScope, undefined, undefined);
   } catch (err: any) {
-    setTimeout(() => {
+    trackedSetTimeout(() => {
       instance.onerror?.({message: err?.message || String(err)});
     }, 0);
   }
@@ -224,15 +298,16 @@ const handleInvoke = (
 
   worker.onmessage = (event: {data: SandboxMessage}) => {
     const payload = event.data;
-    if (!payload || !('type' in payload)) {
+    if (!payload || !('type' in payload) || !active.has(token)) {
       return;
     }
-    if (payload.type === 'rpc' || payload.type === 'log') {
-      send(payload);
+    const scopedPayload = { ...payload, token } as SandboxMessage;
+    if (scopedPayload.type === 'rpc' || scopedPayload.type === 'log') {
+      send(scopedPayload);
       return;
     }
-    if (payload.type === 'result') {
-      send(payload);
+    if (scopedPayload.type === 'result') {
+      send(scopedPayload);
       cleanup(token);
     }
   };

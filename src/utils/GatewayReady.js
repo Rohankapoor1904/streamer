@@ -24,7 +24,17 @@ let _pollTimer = null;
 let _gatewayHost = '127.0.0.1';
 let _gatewayPort = 3045;
 let _pollAttempts = 0;
+let _pollInFlight = false;
+let _activePollController = null;
 const MAX_POLL_ATTEMPTS = 35; // ~28 seconds (> waitForGatewayReady's 25s default)
+
+const abortActivePoll = () => {
+  if (_activePollController) {
+    try { _activePollController.abort(); } catch (_) {}
+    _activePollController = null;
+  }
+  _pollInFlight = false;
+};
 
 /** Called from both the channel event handler and the health poller. */
 export const markGatewayReady = (host, port) => {
@@ -34,6 +44,7 @@ export const markGatewayReady = (host, port) => {
   _ready = true;
   _pollAttempts = 0;
   if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+  abortActivePoll();
   const cbs = _waiters.splice(0);
   cbs.forEach((cb) => cb(true));
 };
@@ -55,20 +66,29 @@ export const startGatewayHealthPolling = (host = '127.0.0.1', port = 3045, inter
   if (_ready || _pollTimer) return;
   _pollAttempts = 0;
   _pollTimer = setInterval(async () => {
-    if (_ready) { clearInterval(_pollTimer); _pollTimer = null; return; }
+    if (_ready) { clearInterval(_pollTimer); _pollTimer = null; abortActivePoll(); return; }
+    if (_pollInFlight) return;
     _pollAttempts += 1;
     if (_pollAttempts > MAX_POLL_ATTEMPTS && _waiters.length === 0) {
       clearInterval(_pollTimer);
       _pollTimer = null;
+      abortActivePoll();
       return;
     }
+    _pollInFlight = true;
+    const ctrl = new AbortController();
+    _activePollController = ctrl;
+    const tmo = setTimeout(() => ctrl.abort(), Math.min(intervalMs - 50, 1000) > 100 ? intervalMs - 50 : 1000);
     try {
-      const ctrl = new AbortController();
-      const tmo = setTimeout(() => ctrl.abort(), 1000);
       const resp = await fetch(`http://${host}:${port}/api/health`, { signal: ctrl.signal });
-      clearTimeout(tmo);
       if (resp && resp.ok) markGatewayReady(host, port);
-    } catch (_) { /* gateway not up yet — keep polling */ }
+    } catch (_) { /* gateway not up yet — keep polling */ } finally {
+      clearTimeout(tmo);
+      if (_activePollController === ctrl) {
+        _activePollController = null;
+      }
+      _pollInFlight = false;
+    }
   }, intervalMs);
 };
 
@@ -77,6 +97,7 @@ export const stopGatewayHealthPolling = () => {
     clearInterval(_pollTimer);
     _pollTimer = null;
   }
+  abortActivePoll();
 };
 
 /**
@@ -161,4 +182,9 @@ export const resetGatewayReady = () => {
   _ready = false;
   _pollAttempts = 0;
   if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+  abortActivePoll();
+  const cbs = _waiters.splice(0);
+  cbs.forEach((cb) => {
+    try { cb(false); } catch (_) {}
+  });
 };

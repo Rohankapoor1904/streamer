@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,7 +70,9 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         private const val IO_BUFFER_BYTES = 128 * 1024
         private const val OUTPUT_BUFFER_BYTES = 64 * 1024
         private const val FLUSH_SMALL_READ_BYTES = 16 * 1024
-        private const val MAX_CHUNK_ATTEMPTS = 3
+        private const val READ_AHEAD_MAX_CHUNKS = 128
+        private const val MAX_UPSTREAM_RECONNECTS = 5
+        private const val MAX_CHUNK_ATTEMPTS = 4
         private const val MAX_NON_RANGE_SKIP_BYTES = 48L * 1024L * 1024L
         private const val HOST_LIMIT_RECOVERY_NANOS = 60_000_000_000L
         private const val UNSUITABLE_EXPIRY_NANOS = 60_000_000_000L
@@ -95,6 +98,13 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         @Volatile var rangeUnsupported: Boolean = false
         @Volatile var totalLength: Long = -1L
         @Volatile var contentType: String = "video/mp4"
+    }
+
+    private sealed class ReadAheadItem {
+        class Data(val bytes: ByteArray) : ReadAheadItem()
+        class UpgradeParallel(val nextPos: Long) : ReadAheadItem()
+        class Error(val error: IOException) : ReadAheadItem()
+        object Eof : ReadAheadItem()
     }
 
     private class BufferedFlushTracker {
@@ -206,8 +216,9 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .dns(ipv4PreferredDns)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -612,7 +623,8 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             urlState.totalLength > 0 &&
             (urlState.requiresBoundedRanges || (!unsuitableNow && urlState.parallel && limit > 1))
         ) {
-            val endInclusive = reqEnd ?: (urlState.totalLength - 1)
+            val clampedEnd = minOf(reqEnd ?: (urlState.totalLength - 1), urlState.totalLength - 1)
+            val endInclusive = clampedEnd
             if (reqStart >= urlState.totalLength || reqStart > endInclusive) {
                 writeRangeNotSatisfiable(output, urlState.totalLength)
                 return
@@ -758,10 +770,14 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                         remainingSkip -= skipped
                     }
                     val effectiveEnd = when {
-                        reqEnd != null -> reqEnd
+                        reqEnd != null -> if (totalLength > 0) minOf(reqEnd, totalLength - 1) else reqEnd
                         totalLength > reqStart -> totalLength - 1
                         respLen > reqStart -> respLen - 1
                         else -> -1L
+                    }
+                    if (effectiveEnd in 0 until reqStart) {
+                        writeRangeNotSatisfiable(output, totalLength)
+                        return
                     }
                     val effectiveOutLen = if (effectiveEnd >= reqStart) effectiveEnd - reqStart + 1 else -1L
                     writeResponseHeaders(
@@ -796,14 +812,20 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     rawRangeHeader != null && status == 206 -> 206
                     else -> status
                 }
+                val rawEndClamped = reqEnd != null && totalLength > 0 && reqEnd >= totalLength
                 val computedEnd = when {
-                    reqEnd != null -> reqEnd
+                    reqEnd != null -> if (totalLength > 0) minOf(reqEnd, totalLength - 1) else reqEnd
                     totalLength > 0 -> totalLength - 1
                     respLen > 0 -> reqStart + respLen - 1
                     else -> -1L
                 }
+                if (rawRangeHeader != null && totalLength > 0 && (reqStart >= totalLength || (computedEnd in 0 until reqStart))) {
+                    writeRangeNotSatisfiable(output, totalLength)
+                    return
+                }
                 val outLength = when {
-                    urlState.requiresBoundedRanges && totalLength > reqStart -> (computedEnd - reqStart + 1)
+                    (probedBoundedOnOpen || urlState.requiresBoundedRanges) && totalLength > reqStart && computedEnd >= reqStart -> (computedEnd - reqStart + 1)
+                    rawEndClamped && computedEnd >= reqStart -> (computedEnd - reqStart + 1)
                     respLen >= 0 -> respLen
                     computedEnd >= reqStart -> (computedEnd - reqStart + 1)
                     else -> -1L
@@ -822,7 +844,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     totalLength = totalLength,
                     contentLength = outLength,
                     acceptRanges = acceptRanges,
-                    rawContentRange = if (outStatus == 206) crHeader else null
+                    rawContentRange = if (outStatus == 206 && !probedBoundedOnOpen && !urlState.requiresBoundedRanges && !rawEndClamped) crHeader else null
                 )
                 headersSent = true
 
@@ -830,98 +852,57 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     return
                 }
 
-                val stream = body.byteStream()
-                val buffer = ByteArray(IO_BUFFER_BYTES)
-                val flushTracker = BufferedFlushTracker()
-                var currentPos = reqStart
-                var measuredBytes = 0L
-                var windowStartNs = System.nanoTime()
-                var parallelProbeFailed = false
-
-                while (!cancelled.get() && !socket.isClosed) {
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    flushTracker.writeAndMaybeFlush(output, buffer, read)
-                    currentPos += read
-                    measuredBytes += read
-
-                    val canUpgradeNow =
-                        !parallelProbeFailed &&
-                            !isUnsuitable(urlState) &&
-                            !urlState.requiresBoundedRanges &&
-                            acceptRanges &&
-                            totalLength > 0 &&
-                            isMediaStreamSuitableForParallel(ct, totalLength) &&
-                            (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES &&
-                            hostLimitFor(entry.url).get() > 1
-
-                    if (canUpgradeNow && measuredBytes >= MEASURE_MIN_BYTES) {
-                        val elapsedNs = System.nanoTime() - windowStartNs
-                        if (elapsedNs >= MEASURE_MIN_NANOS) {
-                            val bytesPerSec = (measuredBytes * 1_000_000_000L) / maxOf(1L, elapsedNs)
-                            if (bytesPerSec < SLOW_BYTES_PER_SECOND && (computedEnd - currentPos + 1) >= MIN_PARALLEL_BYTES) {
-                                var wroteParallel = false
-                                val parallelCancel = AtomicBoolean(false)
-                                try {
-                                    streamParallelChunks(
-                                        socket = socket,
-                                        output = output,
-                                        entry = entry,
-                                        startPos = currentPos,
-                                        endInclusive = computedEnd,
-                                        urlState = urlState,
-                                        cancelled = parallelCancel,
-                                        parentCancelled = cancelled,
-                                        onBeforeFirstWrite = {
-                                            wroteParallel = true
-                                            urlState.parallel = true
-                                            output.flush()
-                                            try { call?.cancel() } catch (_: Throwable) {}
-                                        }
-                                    )
-                                    return
-                                } catch (t: Throwable) {
-                                    if (wroteParallel) {
-                                        if (!socket.isClosed && !cancelled.get()) {
-                                            markUnsuitable(urlState)
-                                        }
-                                        if (t is IOException) throw t
-                                        throw IOException("Parallel upgrade stream failed", t)
-                                    }
-                                    // Parallel upgrade failed before writing any bytes: keep the working
-                                    // single-socket upstream call alive and continue seamlessly without
-                                    // dropping VLC's socket at ~2s.
-                                    parallelProbeFailed = true
-                                    markUnsuitable(urlState)
-                                }
+                val upgradePos = streamSingleWithReadAhead(
+                    socket = socket,
+                    output = output,
+                    entry = entry,
+                    initialCall = call,
+                    initialResponse = res,
+                    startPos = reqStart,
+                    computedEnd = computedEnd,
+                    totalLength = totalLength,
+                    contentType = ct,
+                    acceptRanges = acceptRanges,
+                    urlState = urlState,
+                    cancelled = cancelled
+                )
+                if (upgradePos != null && !cancelled.get() && !socket.isClosed && computedEnd >= upgradePos) {
+                    var wroteParallel = false
+                    val parallelCancel = AtomicBoolean(false)
+                    try {
+                        streamParallelChunks(
+                            socket = socket,
+                            output = output,
+                            entry = entry,
+                            startPos = upgradePos,
+                            endInclusive = computedEnd,
+                            urlState = urlState,
+                            cancelled = parallelCancel,
+                            parentCancelled = cancelled,
+                            onBeforeFirstWrite = {
+                                wroteParallel = true
+                                urlState.parallel = true
+                                output.flush()
                             }
-                            // Rolling window: keep measuring so a CDN that bursts at start and
-                            // throttles later still upgrades cleanly to parallel sockets.
-                            measuredBytes = 0L
-                            windowStartNs = System.nanoTime()
+                        )
+                        return
+                    } catch (t: Throwable) {
+                        if (wroteParallel || cancelled.get() || socket.isClosed) {
+                            if (!socket.isClosed && !cancelled.get()) {
+                                markUnsuitable(urlState)
+                            }
+                            if (t is IOException) throw t
+                            throw IOException("Parallel upgrade stream failed", t)
                         }
+                        // Parallel upgrade failed before sending any bytes: continue seamlessly
+                        // from upgradePos on a fresh single-socket Range request without dropping VLC.
+                        markUnsuitable(urlState)
+                        streamSingleRangeFallback(socket, output, entry, upgradePos, computedEnd, cancelled)
+                        return
                     }
                 }
-
-                // Drain remaining bytes if we broke out of measurement loop above
-                while (!cancelled.get() && !socket.isClosed) {
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    flushTracker.writeAndMaybeFlush(output, buffer, read)
-                    currentPos += read
-                }
-                if (urlState.requiresBoundedRanges && computedEnd >= currentPos) {
-                    streamBoundedChunks(
-                        socket = socket,
-                        output = output,
-                        entry = entry,
-                        startPos = currentPos,
-                        endInclusive = computedEnd,
-                        cancelled = cancelled
-                    )
-                    return
+                if (urlState.requiresBoundedRanges && computedEnd >= reqStart && !cancelled.get() && !socket.isClosed) {
+                    // Initial bounded probe ended at MAX_CHUNK_BYTES; remaining bytes streamed cleanly if needed.
                 }
                 output.flush()
             }
@@ -931,6 +912,219 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             if (!headersSent && !socket.isClosed) {
                 try { writeSimpleError(output, 502, "Bad Gateway") } catch (_: Throwable) {}
             }
+        }
+    }
+
+    /**
+     * Decouples upstream network reads from libVLC's loopback socket writes using a bounded
+     * 16 MB read-ahead queue (`READ_AHEAD_MAX_CHUNKS * 128 KB`).
+     *
+     * Benefits:
+     *  1. Upstream keeps downloading smoothly when VLC pauses reads briefly (buffer full or pause).
+     *  2. Throughput measurement tracks true upstream `stream.read()` speed instead of VLC
+     *     playback backpressure, preventing false-positive parallel downgrades.
+     *  3. Mid-stream upstream EOF/socket drops transparently reconnect via `Range: bytes=pos-end`
+     *     without tearing down VLC's loopback TCP socket.
+     *
+     * Returns the byte offset to upgrade to parallel streaming at, or `null` when complete.
+     */
+    private fun streamSingleWithReadAhead(
+        socket: Socket,
+        output: OutputStream,
+        entry: StreamEntry,
+        initialCall: Call?,
+        initialResponse: okhttp3.Response,
+        startPos: Long,
+        computedEnd: Long,
+        totalLength: Long,
+        contentType: String,
+        acceptRanges: Boolean,
+        urlState: UrlProbeState,
+        cancelled: AtomicBoolean
+    ): Long? {
+        val queue = LinkedBlockingQueue<ReadAheadItem>(READ_AHEAD_MAX_CHUNKS)
+        val producerCancelled = AtomicBoolean(false)
+        val activeCallRef = java.util.concurrent.atomic.AtomicReference<Call?>(initialCall)
+
+        fun isStopped(): Boolean =
+            producerCancelled.get() || cancelled.get() || socket.isClosed || socket.isOutputShutdown
+
+        fun enqueueItem(item: ReadAheadItem): Boolean {
+            while (!isStopped()) {
+                if (queue.offer(item, 200, TimeUnit.MILLISECONDS)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        val producerFuture = connectionExecutor.submit {
+            var activeResp: okhttp3.Response? = initialResponse
+            var producerPos = startPos
+            var measuredBytes = 0L
+            var activeReadNanos = 0L
+            var reconnects = 0
+            var terminalSent = false
+            val buffer = ByteArray(IO_BUFFER_BYTES)
+
+            try {
+                while (!isStopped()) {
+                    val resp = activeResp
+                    if (resp == null) {
+                        val rangeSpec = if (urlState.requiresBoundedRanges && computedEnd >= producerPos) {
+                            val chunkEnd = minOf(computedEnd, producerPos + MAX_CHUNK_BYTES - 1)
+                            "bytes=$producerPos-$chunkEnd"
+                        } else if (computedEnd >= producerPos) {
+                            "bytes=$producerPos-$computedEnd"
+                        } else {
+                            "bytes=$producerPos-"
+                        }
+                        val req = buildUpstreamRequest(entry.url, entry.headers, "GET", rangeSpec)
+                        val nextCall = httpClient.newCall(req)
+                        activeCallRef.set(nextCall)
+                        val nextResp = nextCall.execute()
+                        if (nextResp.code != 206 && !(producerPos == 0L && nextResp.code == 200)) {
+                            val code = nextResp.code
+                            nextResp.close()
+                            throw IOException("Upstream reconnect failed with status $code")
+                        }
+                        activeResp = nextResp
+                        continue
+                    }
+
+                    val bodyStream = resp.body?.byteStream()
+                    if (bodyStream == null) {
+                        resp.close()
+                        activeResp = null
+                        if (!acceptRanges || totalLength <= 0 || computedEnd < producerPos || reconnects >= MAX_UPSTREAM_RECONNECTS) {
+                            break
+                        }
+                        reconnects += 1
+                        continue
+                    }
+
+                    var shouldReconnect = false
+                    var pendingError: IOException? = null
+                    try {
+                        while (!isStopped()) {
+                            val readStartNs = System.nanoTime()
+                            val read = bodyStream.read(buffer)
+                            val readElapsedNs = System.nanoTime() - readStartNs
+                            if (read < 0) {
+                                // Check whether upstream closed early before reaching computedEnd
+                                if (urlState.requiresBoundedRanges && computedEnd >= producerPos) {
+                                    shouldReconnect = true
+                                } else if (
+                                    acceptRanges &&
+                                    totalLength > 0 &&
+                                    computedEnd >= producerPos &&
+                                    reconnects < MAX_UPSTREAM_RECONNECTS
+                                ) {
+                                    shouldReconnect = true
+                                }
+                                break
+                            }
+                            if (read == 0) continue
+
+                            val copy = buffer.copyOf(read)
+                            if (!enqueueItem(ReadAheadItem.Data(copy))) {
+                                return@submit
+                            }
+                            producerPos += read
+                            measuredBytes += read
+                            activeReadNanos += readElapsedNs
+                            reconnects = 0
+
+                            val canUpgradeNow =
+                                !isUnsuitable(urlState) &&
+                                    !urlState.requiresBoundedRanges &&
+                                    acceptRanges &&
+                                    totalLength > 0 &&
+                                    isMediaStreamSuitableForParallel(contentType, totalLength) &&
+                                    (computedEnd - producerPos + 1) >= MIN_PARALLEL_BYTES &&
+                                    hostLimitFor(entry.url).get() > 1
+
+                            if (canUpgradeNow && measuredBytes >= MEASURE_MIN_BYTES && activeReadNanos >= MEASURE_MIN_NANOS) {
+                                val bytesPerSec = (measuredBytes * 1_000_000_000L) / maxOf(1L, activeReadNanos)
+                                if (bytesPerSec < SLOW_BYTES_PER_SECOND && (computedEnd - producerPos + 1) >= MIN_PARALLEL_BYTES) {
+                                    try { activeCallRef.get()?.cancel() } catch (_: Throwable) {}
+                                    terminalSent = enqueueItem(ReadAheadItem.UpgradeParallel(producerPos))
+                                    return@submit
+                                }
+                                measuredBytes = 0L
+                                activeReadNanos = 0L
+                            }
+                        }
+                    } catch (ioe: IOException) {
+                        if (!isStopped() && acceptRanges && totalLength > 0 && computedEnd >= producerPos && reconnects < MAX_UPSTREAM_RECONNECTS) {
+                            shouldReconnect = true
+                        } else {
+                            pendingError = ioe
+                        }
+                    } finally {
+                        try { resp.close() } catch (_: Throwable) {}
+                        activeResp = null
+                    }
+
+                    if (pendingError != null) {
+                        throw pendingError
+                    }
+                    if (shouldReconnect && !isStopped()) {
+                        if (!urlState.requiresBoundedRanges) {
+                            reconnects += 1
+                            try { Thread.sleep(250L * reconnects) } catch (_: InterruptedException) { break }
+                        }
+                        continue
+                    }
+                    break
+                }
+                if (!isStopped() && !terminalSent) {
+                    terminalSent = enqueueItem(ReadAheadItem.Eof)
+                }
+            } catch (t: Throwable) {
+                if (!isStopped() && !terminalSent) {
+                    val ioErr = (t as? IOException) ?: IOException("Upstream producer failed: ${t.message}", t)
+                    terminalSent = enqueueItem(ReadAheadItem.Error(ioErr))
+                }
+            } finally {
+                try { activeResp?.close() } catch (_: Throwable) {}
+                if (!terminalSent && !isStopped()) {
+                    enqueueItem(ReadAheadItem.Eof)
+                }
+            }
+        }
+
+        val flushTracker = BufferedFlushTracker()
+        try {
+            while (!cancelled.get() && !socket.isClosed && !socket.isOutputShutdown) {
+                val item = queue.poll(250, TimeUnit.MILLISECONDS)
+                if (item == null) {
+                    if (producerFuture.isDone && queue.isEmpty()) break
+                    continue
+                }
+                when (item) {
+                    is ReadAheadItem.Data -> {
+                        flushTracker.writeAndMaybeFlush(output, item.bytes, item.bytes.size)
+                    }
+                    is ReadAheadItem.UpgradeParallel -> {
+                        output.flush()
+                        return item.nextPos
+                    }
+                    is ReadAheadItem.Error -> {
+                        throw item.error
+                    }
+                    is ReadAheadItem.Eof -> {
+                        output.flush()
+                        return null
+                    }
+                }
+            }
+            return null
+        } finally {
+            producerCancelled.set(true)
+            try { activeCallRef.get()?.cancel() } catch (_: Throwable) {}
+            producerFuture.cancel(true)
+            queue.clear()
         }
     }
 
@@ -1068,29 +1262,47 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         endInclusive: Long,
         cancelled: AtomicBoolean
     ) {
-        val rangeSpec = if (endInclusive >= startPos) "bytes=$startPos-$endInclusive" else "bytes=$startPos-"
-        val req = buildUpstreamRequest(entry.url, entry.headers, "GET", rangeSpec)
-        val call = httpClient.newCall(req)
+        var cursor = startPos
+        var reconnects = 0
         val buffer = ByteArray(IO_BUFFER_BYTES)
-        try {
-            call.execute().use { res ->
-                if (res.code != 206 && !(startPos == 0L && res.code == 200)) {
-                    throw IOException("Fallback range failed with status ${res.code}")
+        val flushTracker = BufferedFlushTracker()
+        while (!cancelled.get() && !socket.isClosed) {
+            val rangeSpec = if (endInclusive >= cursor) "bytes=$cursor-$endInclusive" else "bytes=$cursor-"
+            val req = buildUpstreamRequest(entry.url, entry.headers, "GET", rangeSpec)
+            val call = httpClient.newCall(req)
+            try {
+                call.execute().use { res ->
+                    if (res.code != 206 && !(cursor == 0L && res.code == 200)) {
+                        throw IOException("Fallback range failed with status ${res.code}")
+                    }
+                    val stream = res.body?.byteStream() ?: throw IOException("Empty fallback body")
+                    while (!cancelled.get() && !socket.isClosed) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        flushTracker.writeAndMaybeFlush(output, buffer, read)
+                        cursor += read
+                        reconnects = 0
+                    }
                 }
-                val stream = res.body?.byteStream() ?: throw IOException("Empty fallback body")
-                val flushTracker = BufferedFlushTracker()
-                while (!cancelled.get() && !socket.isClosed) {
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    flushTracker.writeAndMaybeFlush(output, buffer, read)
+                if (endInclusive < 0 || cursor > endInclusive || cancelled.get() || socket.isClosed) {
+                    output.flush()
+                    return
                 }
-                output.flush()
+                if (reconnects >= MAX_UPSTREAM_RECONNECTS) {
+                    throw IOException("Fallback range truncated at $cursor of $endInclusive")
+                }
+                reconnects += 1
+                try { Thread.sleep(250L * reconnects) } catch (_: InterruptedException) { return }
+            } catch (e: IOException) {
+                try { call.cancel() } catch (_: Throwable) {}
+                if (cancelled.get() || socket.isClosed || reconnects >= MAX_UPSTREAM_RECONNECTS || endInclusive < cursor) {
+                    cancelled.set(true)
+                    throw e
+                }
+                reconnects += 1
+                try { Thread.sleep(250L * reconnects) } catch (_: InterruptedException) { return }
             }
-        } catch (e: IOException) {
-            cancelled.set(true)
-            try { call.cancel() } catch (_: Throwable) {}
-            throw e
         }
     }
 
@@ -1112,7 +1324,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         var chunkSize = FIRST_CHUNK_BYTES
 
         fun isAborted(): Boolean =
-            cancelled.get() || (parentCancelled?.get() == true) || socket.isClosed
+            cancelled.get() || (parentCancelled?.get() == true) || socket.isClosed || socket.isOutputShutdown
 
         fun submitNextChunk() {
             if (isAborted() || nextChunkStart > endInclusive) return
@@ -1213,6 +1425,9 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             } catch (e: IOException) {
                 lastErr = e
                 if (isReqCancelled()) throw e
+                if (attempt < MAX_CHUNK_ATTEMPTS) {
+                    try { Thread.sleep(250L * attempt) } catch (_: InterruptedException) { throw e }
+                }
             } finally {
                 inFlightCalls.remove(call)
             }

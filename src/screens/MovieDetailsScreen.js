@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Alert,
+  Animated,
   DeviceEventEmitter,
+  Easing,
   LayoutAnimation,
   Platform,
   ScrollView,
@@ -141,21 +143,110 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const [visibleEpisodeCount, setVisibleEpisodeCount] = useState(EPISODE_PAGE_SIZE);
   const [watchedEpisodes, setWatchedEpisodes] = useState({});
   const [isPlotExpanded, setIsPlotExpanded] = useState(false);
-  const [plotMeasuredLines, setPlotMeasuredLines] = useState(null);
-  const descriptionText = useMemo(
-    () => (typeof meta?.description === 'string' ? meta.description.trim() : ''),
-    [meta?.description]
-  );
+  const [plotContainerWidth, setPlotContainerWidth] = useState(0);
+  const [plotMeasurement, setPlotMeasurement] = useState({ text: '', width: 0, lines: null });
+  const scrollViewRef = useRef(null);
+  const scrollYRef = useRef(0);
+  const contentTopYRef = useRef(HERO_HEIGHT);
+  const plotLayoutYRef = useRef(0);
+  const contentRevealAnim = useRef(new Animated.Value(0)).current;
+  const seasonFadeAnim = useRef(new Animated.Value(1)).current;
+  const isFirstSeasonMountRef = useRef(true);
+  const trailerFadeAnim = useRef(new Animated.Value(0)).current;
+  const likeBounceAnim = useRef(new Animated.Value(1)).current;
+  const watchedBounceAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    contentRevealAnim.setValue(0);
+    Animated.timing(contentRevealAnim, {
+      toValue: 1,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [item?.id, contentRevealAnim]);
+
+  useEffect(() => {
+    if (isFirstSeasonMountRef.current) {
+      isFirstSeasonMountRef.current = false;
+      return;
+    }
+    seasonFadeAnim.setValue(0);
+    Animated.timing(seasonFadeAnim, {
+      toValue: 1,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [selectedSeason, seasonFadeAnim]);
+
+  useEffect(() => {
+    if (!playTrailerOnBanner) {
+      trailerFadeAnim.setValue(0);
+      return;
+    }
+    trailerFadeAnim.setValue(0);
+    Animated.timing(trailerFadeAnim, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [playTrailerOnBanner, trailerFadeAnim]);
+
+  const triggerIconBounce = useCallback((animVal) => {
+    animVal.setValue(1);
+    Animated.sequence([
+      Animated.spring(animVal, { toValue: 1.24, tension: 320, friction: 8, useNativeDriver: true }),
+      Animated.spring(animVal, { toValue: 1, tension: 200, friction: 10, useNativeDriver: true }),
+    ]).start();
+  }, []);
+  const descriptionText = useMemo(() => {
+    const raw =
+      typeof meta?.description === 'string' && meta.description.trim()
+        ? meta.description
+        : (typeof meta?.overview === 'string' ? meta.overview : '');
+    return raw.trim();
+  }, [meta?.description, meta?.overview]);
 
   useEffect(() => {
     setIsPlotExpanded(false);
-    setPlotMeasuredLines(null);
-  }, [descriptionText]);
+  }, [item?.id, descriptionText]);
+
+  // Derive measured lines strictly for the active text & container width so async
+  // onTextLayout results can never be wiped out by a post-commit effect reset.
+  const plotMeasuredLines = useMemo(() => {
+    if (!descriptionText || plotMeasurement.text !== descriptionText) return null;
+    if (
+      plotContainerWidth > 0 &&
+      plotMeasurement.width > 0 &&
+      plotMeasurement.width !== plotContainerWidth
+    ) {
+      return null;
+    }
+    return plotMeasurement.lines;
+  }, [descriptionText, plotContainerWidth, plotMeasurement]);
 
   const showPlotToggle = useMemo(
     () => shouldShowPlotToggle(descriptionText, plotMeasuredLines, isPlotExpanded),
     [descriptionText, plotMeasuredLines, isPlotExpanded]
   );
+
+  const handleTogglePlot = useCallback(() => {
+    const collapsing = isPlotExpanded;
+    setIsPlotExpanded(!collapsing);
+    if (collapsing) {
+      const plotTop = contentTopYRef.current + plotLayoutYRef.current;
+      if (plotLayoutYRef.current > 0 && scrollYRef.current > plotTop - 24) {
+        requestAnimationFrame(() => {
+          scrollViewRef.current?.scrollTo?.({
+            y: Math.max(0, plotTop - 24),
+            animated: true,
+          });
+        });
+      }
+    }
+  }, [isPlotExpanded]);
 
   useFocusEffect(
     useCallback(() => {
@@ -209,6 +300,12 @@ const MovieDetailsScreen = ({ route, navigation }) => {
       .sort((a, b) => a - b);
   }, [meta?.videos]);
 
+  useEffect(() => {
+    if (availableSeasons.length > 0 && !availableSeasons.includes(selectedSeason)) {
+      setSelectedSeason(availableSeasons[0]);
+    }
+  }, [availableSeasons, selectedSeason]);
+
   const currentSeasonEpisodes = useMemo(() => {
     if (!Array.isArray(meta?.videos)) return [];
     return meta.videos
@@ -258,11 +355,12 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
   const trailerId = getTrailerId(meta);
 
+  const initialMediaType = item?.type || type || 'movie';
   useEffect(() => {
     setHeroImgError(false);
     setLogoImgError(false);
-    void loadFullMeta(mediaType);
-  }, [type, item?.id, mediaType]);
+    void loadFullMeta(initialMediaType);
+  }, [type, item?.id, initialMediaType]);
 
   const loadFullMeta = async (t) => {
     const fetchType = t || mediaType || 'movie';
@@ -329,8 +427,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   };
 
   // 2-PHASE STREAM LOADING (Vega architecture)
+  // Key on stable initial item ID so loadFullMeta resolving tmdb:... -> tt... doesn't abort/restart active scrapes
+  const stableScrapeItemKey = item?.id || item?.imdb_id || meta?.id || meta?.imdb_id;
   useEffect(() => {
-    if (itemId && !isSeries && mediaType !== 'series') {
+    if (stableScrapeItemKey && !isSeries && mediaType !== 'series') {
       const controller = new AbortController();
       abortControllerRef.current = controller;
       void loadProviderSources(controller.signal);
@@ -338,7 +438,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
         controller.abort();
       };
     }
-  }, [itemId, isSeries, mediaType]);
+  }, [stableScrapeItemKey, isSeries, mediaType]);
 
   const loadProviderSources = async (signal) => {
     if (isSeries || mediaType === 'series') return;
@@ -699,13 +799,26 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView
+        ref={scrollViewRef}
         style={[styles.container, { backgroundColor: theme.colors.background }]}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          scrollYRef.current = e?.nativeEvent?.contentOffset?.y || 0;
+        }}
       >
         {/* Immersive Hero Backdrop */}
         <View style={styles.heroWrap}>
           {playTrailerOnBanner && trailerId ? (
-            <View style={StyleSheet.absoluteFill}>
+            <Animated.View
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  opacity: trailerFadeAnim,
+                  transform: [{ scale: trailerFadeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.98, 1] }) }],
+                },
+              ]}
+            >
               <WebView
                 source={{
                   html: htmlSource,
@@ -754,7 +867,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               >
                 <Ionicons name="close" size={18} color="#fff" />
               </TouchableOpacity>
-            </View>
+            </Animated.View>
           ) : (
             <>
               {(() => {
@@ -818,7 +931,21 @@ const MovieDetailsScreen = ({ route, navigation }) => {
           )}
         </View>
 
-        <View style={styles.content}>
+        <Animated.View
+          style={[
+            styles.content,
+            {
+              opacity: contentRevealAnim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }),
+              transform: [{ translateY: contentRevealAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
+            },
+          ]}
+          onLayout={(e) => {
+            const y = e?.nativeEvent?.layout?.y;
+            if (typeof y === 'number') {
+              contentTopYRef.current = y;
+            }
+          }}
+        >
           {/* Title or Transparent Metahub Logo */}
           {(() => {
             const imdbId = meta?.id || meta?.imdb_id || item?.id || item?.imdb_id;
@@ -942,45 +1069,55 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
                 {/* Watched Toggle Icon */}
                 {mediaType === 'movie' && (
+                  <Animated.View style={{ transform: [{ scale: watchedBounceAnim }] }}>
+                    <TouchableOpacity
+                      style={[
+                        styles.actionIcon,
+                        theme.shadows?.sm,
+                        {
+                          borderColor: isMovieWatched ? (theme.colors.goldBorder || theme.colors.gold) : theme.colors.glassBorder,
+                          backgroundColor: isMovieWatched ? (theme.colors.goldBg || 'rgba(251, 191, 36, 0.18)') : theme.colors.glassBackground,
+                        }
+                      ]}
+                      activeOpacity={0.8}
+                      onPress={() => {
+                        triggerIconBounce(watchedBounceAnim);
+                        toggleWatched('movie');
+                      }}
+                    >
+                      <Ionicons
+                        name={isMovieWatched ? "eye" : "eye-outline"}
+                        size={18}
+                        color={isMovieWatched ? theme.colors.gold : theme.colors.text}
+                      />
+                    </TouchableOpacity>
+                  </Animated.View>
+                )}
+
+                {/* Like / Bookmark Icon */}
+                <Animated.View style={{ transform: [{ scale: likeBounceAnim }] }}>
                   <TouchableOpacity
                     style={[
                       styles.actionIcon,
                       theme.shadows?.sm,
                       {
-                        borderColor: isMovieWatched ? (theme.colors.goldBorder || theme.colors.gold) : theme.colors.glassBorder,
-                        backgroundColor: isMovieWatched ? (theme.colors.goldBg || 'rgba(251, 191, 36, 0.18)') : theme.colors.glassBackground,
+                        borderColor: isLiked ? '#ff4757' : theme.colors.glassBorder,
+                        backgroundColor: isLiked ? 'rgba(255, 71, 87, 0.18)' : theme.colors.glassBackground,
                       }
                     ]}
                     activeOpacity={0.8}
-                    onPress={() => toggleWatched('movie')}
+                    onPress={() => {
+                      triggerIconBounce(likeBounceAnim);
+                      toggleLikeItem(meta);
+                    }}
                   >
                     <Ionicons
-                      name={isMovieWatched ? "eye" : "eye-outline"}
+                      name={isLiked ? "heart" : "heart-outline"}
                       size={18}
-                      color={isMovieWatched ? theme.colors.gold : theme.colors.text}
+                      color={isLiked ? "#ff4757" : theme.colors.text}
                     />
                   </TouchableOpacity>
-                )}
-
-                {/* Like / Bookmark Icon */}
-                <TouchableOpacity
-                  style={[
-                    styles.actionIcon,
-                    theme.shadows?.sm,
-                    {
-                      borderColor: isLiked ? '#ff4757' : theme.colors.glassBorder,
-                      backgroundColor: isLiked ? 'rgba(255, 71, 87, 0.18)' : theme.colors.glassBackground,
-                    }
-                  ]}
-                  activeOpacity={0.8}
-                  onPress={() => toggleLikeItem(meta)}
-                >
-                  <Ionicons
-                    name={isLiked ? "heart" : "heart-outline"}
-                    size={18}
-                    color={isLiked ? "#ff4757" : theme.colors.text}
-                  />
-                </TouchableOpacity>
+                </Animated.View>
 
                 {/* Share Details Icon */}
                 <TouchableOpacity
@@ -1009,6 +1146,17 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               {/* Plot / Synopsis with Expandable Show More */}
               <View
                 collapsable={false}
+                onLayout={(e) => {
+                  const layout = e?.nativeEvent?.layout;
+                  if (!layout) return;
+                  if (typeof layout.y === 'number') {
+                    plotLayoutYRef.current = layout.y;
+                  }
+                  const nextWidth = Math.round(layout.width || 0);
+                  if (nextWidth > 0) {
+                    setPlotContainerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+                  }
+                }}
                 style={[
                   styles.plotContainer,
                   {
@@ -1018,34 +1166,71 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 ]}
               >
                 {Boolean(descriptionText) && (
-                  <Text
+                  <View
                     pointerEvents="none"
                     accessible={false}
                     importantForAccessibility="no-hide-descendants"
-                    style={[styles.plot, styles.plotMeasure]}
-                    onTextLayout={(e) => {
-                      const count = e?.nativeEvent?.lines?.length;
-                      if (typeof count === 'number' && count > 0) {
-                        setPlotMeasuredLines((prev) => (prev === count ? prev : count));
-                      }
-                    }}
+                    style={styles.plotMeasureWrap}
                   >
-                    {descriptionText}
-                  </Text>
+                    <Text
+                      key={`measure:${plotContainerWidth}:${descriptionText}`}
+                      testID="plot-measure-text"
+                      style={[styles.plot, styles.plotMeasure]}
+                      onTextLayout={(e) => {
+                        const count = e?.nativeEvent?.lines?.length;
+                        if (typeof count === 'number' && count > 0) {
+                          setPlotMeasurement((prev) => {
+                            if (
+                              prev.text === descriptionText &&
+                              prev.width === plotContainerWidth &&
+                              prev.lines === count
+                            ) {
+                              return prev;
+                            }
+                            return { text: descriptionText, width: plotContainerWidth, lines: count };
+                          });
+                        }
+                      }}
+                    >
+                      {descriptionText}
+                    </Text>
+                  </View>
                 )}
                 <Text
                   key={isPlotExpanded ? 'plot-expanded' : 'plot-collapsed'}
+                  testID="plot-description-text"
                   style={[styles.plot, { color: theme.colors.textSecondary }]}
                   numberOfLines={isPlotExpanded ? undefined : 3}
+                  ellipsizeMode="tail"
+                  onTextLayout={(e) => {
+                    if (!descriptionText) return;
+                    const count = e?.nativeEvent?.lines?.length;
+                    if (typeof count === 'number' && count > 0 && (isPlotExpanded || count > 3)) {
+                      setPlotMeasurement((prev) => {
+                        if (
+                          prev.text === descriptionText &&
+                          prev.width === plotContainerWidth &&
+                          typeof prev.lines === 'number' &&
+                          prev.lines >= count
+                        ) {
+                          return prev;
+                        }
+                        return { text: descriptionText, width: plotContainerWidth, lines: count };
+                      });
+                    }
+                  }}
                 >
                   {descriptionText || 'No description available for this title.'}
                 </Text>
                 {showPlotToggle && (
                   <TouchableOpacity
                     collapsable={false}
-                    onPress={() => setIsPlotExpanded((prev) => !prev)}
+                    testID="plot-toggle-btn"
+                    accessibilityRole="button"
+                    accessibilityLabel={isPlotExpanded ? 'Show less description' : 'Show more description'}
+                    onPress={handleTogglePlot}
                     style={styles.readMoreBtn}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 16 }}
+                    hitSlop={{ top: 8, bottom: 12, left: 14, right: 14 }}
                     activeOpacity={0.75}
                   >
                     <Text style={[styles.readMoreText, { color: theme.colors.primary }]}>
@@ -1184,7 +1369,15 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
                   {/* Vertical Episode Cards */}
                   {Array.isArray(meta?.videos) && (
-                    <View style={styles.episodesList}>
+                    <Animated.View
+                      style={[
+                        styles.episodesList,
+                        {
+                          opacity: seasonFadeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.84, 1] }),
+                          transform: [{ translateY: seasonFadeAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+                        },
+                      ]}
+                    >
                       {visibleEpisodes.filter(Boolean).map((ep, epIdx) => {
                         const sNum = ep?.season ?? selectedSeason;
                         const eNum = ep?.episode ?? (epIdx + 1);
@@ -1309,7 +1502,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                           </Text>
                         </TouchableOpacity>
                       )}
-                    </View>
+                    </Animated.View>
                   )}
                 </View>
               )}
@@ -1330,7 +1523,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
               )}
             </>
           )}
-        </View>
+        </Animated.View>
       </ScrollView>
     </View>
   );
@@ -1457,7 +1650,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     fontWeight: '400',
   },
-  plotMeasure: {
+  plotMeasureWrap: {
     position: 'absolute',
     top: 14,
     left: 14,
@@ -1465,10 +1658,15 @@ const styles = StyleSheet.create({
     opacity: 0,
     zIndex: -1,
   },
+  plotMeasure: {
+    width: '100%',
+  },
   readMoreBtn: {
-    marginTop: 8,
-    paddingVertical: 2,
-    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingTop: 8,
+    paddingBottom: 2,
+    minHeight: 34,
+    alignSelf: 'stretch',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,

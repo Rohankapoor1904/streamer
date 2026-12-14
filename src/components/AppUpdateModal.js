@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
+    Animated,
     Modal,
     View,
     Text,
@@ -10,6 +11,7 @@ import {
     Alert,
     Platform,
 } from 'react-native';
+import { useModalTransition } from './AnimatedSheetModal';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
@@ -30,6 +32,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
     const [errorMsg, setErrorMsg] = useState(null);
 
     const currentVersion = getAppVersion();
+    const { backdropOpacity, contentAnimatedStyle } = useModalTransition(Boolean(visible && updateInfo), 'sheet');
 
     useEffect(() => {
         if (visible) {
@@ -84,14 +87,22 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
         <Modal
             visible={visible}
             transparent
-            animationType="slide"
+            animationType="none"
+            statusBarTranslucent
             onRequestClose={() => {
                 if (!isDownloading) {
                     onClose?.();
                 }
             }}
         >
-            <View style={[styles.backdrop, { backgroundColor: c.overlay || 'rgba(0,0,0,0.72)' }]}>
+            <View style={styles.backdrop}>
+                <Animated.View
+                    pointerEvents="none"
+                    style={[
+                        StyleSheet.absoluteFill,
+                        { backgroundColor: c.overlay || 'rgba(0,0,0,0.72)', opacity: backdropOpacity },
+                    ]}
+                />
                 <TouchableOpacity
                     style={StyleSheet.absoluteFill}
                     activeOpacity={1}
@@ -102,7 +113,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                     }}
                     accessibilityLabel="Dismiss update backdrop"
                 />
-                <View
+                <Animated.View
                     style={[
                         styles.sheetContainer,
                         theme?.shadows?.elevated,
@@ -110,6 +121,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                             backgroundColor: c.glassBackgroundStrong || c.surfaceElevated || '#121420',
                             borderColor: c.glassHighlight || c.glassBorder || 'rgba(255,255,255,0.14)',
                         },
+                        contentAnimatedStyle,
                     ]}
                 >
                     <View style={[styles.grabHandle, { backgroundColor: c.glassHighlight || 'rgba(255,255,255,0.22)' }]} />
@@ -279,7 +291,7 @@ const AppUpdateModal = ({ visible, updateInfo, onClose }) => {
                             </TouchableOpacity>
                         )}
                     </View>
-                </View>
+                </Animated.View>
             </View>
         </Modal>
     );

@@ -66,6 +66,14 @@ const TORRENT_START_MAX_RETRIES = 3;
 const TORRENT_STATUS_TIMEOUT_MS = 9000;
 const TORRENT_MAX_CONSECUTIVE_ERRORS = 8;
 const TORRENT_MAX_STALLED_POLLS = 40;
+const EXPLICIT_DOWNLOAD_DEEP_LINK_ROUTES = new Set(['download', 'add', 'add-download']);
+const STALE_RECOVERY_STATUSES = new Set(['Downloading', 'Connecting', 'Finalizing']);
+let downloadIdCounter = 0;
+
+const createDownloadId = () => {
+  downloadIdCounter = (downloadIdCounter + 1) % 1000000;
+  return `${Date.now()}_${downloadIdCounter}_${Math.random().toString(36).slice(2, 6)}`;
+};
 // expo-file-system reports progress per written chunk (tens per second on a
 // fast link). Each report re-renders every visible download card, so UI state
 // updates are capped; completion/pause paths still write the final values.
@@ -453,6 +461,12 @@ export const DownloadProvider = ({ children }) => {
     downloadsRef.current = downloads;
   }, [downloads]);
 
+  const addonsRef = useRef([]);
+  useEffect(() => {
+    addonsRef.current = addons;
+  }, [addons]);
+  const inFlightAddonsRef = useRef(new Set());
+
   // Throttled persistence helpers. Reads the live array from a ref so a timer
   // scheduled in an older render can never write a stale snapshot.
   const lastSaveAtRef = useRef(0);
@@ -562,21 +576,38 @@ export const DownloadProvider = ({ children }) => {
   useEffect(() => {
     const enqueueInboundUrl = async (url) => {
       if (!url || typeof url !== 'string') return;
-      if (inboundUrlHistory.current.has(url)) return;
-      inboundUrlHistory.current.add(url);
+      const trimmedUrl = url.trim();
+      if (!trimmedUrl) return;
+      if (inboundUrlHistory.current.has(trimmedUrl)) return;
+      inboundUrlHistory.current.add(trimmedUrl);
 
-      let candidate = url;
-      if (!HTTP_URL_PATTERN.test(candidate)) {
+      let candidate = trimmedUrl;
+      if (!HTTP_URL_PATTERN.test(candidate) && !MAGNET_URL_PATTERN.test(candidate)) {
         try {
           const parsed = new URL(candidate);
+          const protocol = (parsed.protocol || '').toLowerCase();
+          if (protocol !== 'admclone:') return;
+
+          const routeKey = `${parsed.hostname || ''}${parsed.pathname || ''}`
+            .toLowerCase()
+            .replace(/^\/+|\/+$/g, '');
+          if (!EXPLICIT_DOWNLOAD_DEEP_LINK_ROUTES.has(routeKey)) return;
+
           const nestedUrl = parsed.searchParams.get('url');
-          const decodedNestedUrl = decodeMaybeEncodedUrl(nestedUrl);
-          if (HTTP_URL_PATTERN.test(decodedNestedUrl)) {
-            candidate = decodedNestedUrl;
+          const decodedNestedUrl = decodeMaybeEncodedUrl(nestedUrl).trim();
+          if (!HTTP_URL_PATTERN.test(decodedNestedUrl) && !MAGNET_URL_PATTERN.test(decodedNestedUrl)) {
+            return;
           }
+          candidate = decodedNestedUrl;
         } catch (_) {
           return;
         }
+      }
+
+      if (MAGNET_URL_PATTERN.test(candidate)) {
+        if (!parseMagnetInput(candidate)) return;
+        await addDownloadRef.current?.(candidate, { silentDuplicate: true, source: 'deeplink' });
+        return;
       }
 
       if (!HTTP_URL_PATTERN.test(candidate)) return;
@@ -625,16 +656,28 @@ export const DownloadProvider = ({ children }) => {
             clearTimeout(entry.pollTimer);
             entry.pollTimer = null;
           }
+          if (entry.finalizeResumable) {
+            try {
+              entry.finalizeResumable.pauseAsync().catch(() => { });
+            } catch (_) { }
+          }
           // Attempt to stop gateway torrent (fire and forget)
           if (entry.gatewayBase && entry.infoHash) {
             const destroyUrl = `${entry.gatewayBase}/api/destroy?infoHash=${encodeURIComponent(entry.infoHash)}`;
             fetch(destroyUrl).catch(() => { });
           }
-        } else if (entry?.resumable) {
-          // Cancel HTTP downloads
-          try {
-            entry.resumable.pauseAsync().catch(() => { });
-          } catch (_) { }
+        } else {
+          if (entry?.abortController) {
+            try {
+              entry.abortController.abort();
+            } catch (_) { }
+          }
+          if (entry?.resumable) {
+            // Cancel HTTP downloads
+            try {
+              entry.resumable.pauseAsync().catch(() => { });
+            } catch (_) { }
+          }
         }
       });
       // Clear the resumables map
@@ -712,7 +755,7 @@ export const DownloadProvider = ({ children }) => {
           const sanitized = downloadsArray.map((d) => ({
             ...d,
             url: sanitizeStremioDownloadUrl(d.url || d.originalUrl || ''),
-            status: d.status === 'Downloading' ? 'Paused' : d.status,
+            status: STALE_RECOVERY_STATUSES.has(d.status) ? 'Paused' : d.status,
             type: 'http',
           }));
           skipNextDownloadsPersistRef.current = true;
@@ -906,21 +949,23 @@ export const DownloadProvider = ({ children }) => {
     const normalizedUrl = (manifestUrl || '').trim().replace(/\/+$/, '');
     if (!normalizedUrl) return { success: false, reason: 'invalid_url' };
 
-    const manifest = await fetchAddonManifest(normalizedUrl);
-    let result = { success: true };
+    const isSameAddonUrl = (a) => Boolean(a?.url && a.url.trim().replace(/\/+$/, '') === normalizedUrl);
+    if (addonsRef.current.some(isSameAddonUrl) || inFlightAddonsRef.current.has(normalizedUrl)) {
+      return { success: false, reason: 'already_exists' };
+    }
 
-    setAddons((prevAddons) => {
-      const isDuplicate = prevAddons.some(
-        a => a.url && a.url.trim().replace(/\/+$/, '') === normalizedUrl
-      );
-      if (isDuplicate) {
-        result = { success: false, reason: 'already_exists' };
-        return prevAddons;
+    inFlightAddonsRef.current.add(normalizedUrl);
+    try {
+      const manifest = await fetchAddonManifest(normalizedUrl);
+
+      if (addonsRef.current.some(isSameAddonUrl)) {
+        return { success: false, reason: 'already_exists' };
       }
 
-      let toPersist;
+      let newAddon;
+      let result;
       if (!manifest) {
-        const stub = {
+        newAddon = {
           url: normalizedUrl,
           id: normalizedUrl,
           name: (() => {
@@ -931,17 +976,29 @@ export const DownloadProvider = ({ children }) => {
           logo: null,
           _offlineStub: true,
         };
-        toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), stub];
-        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(warnPersistFailure);
         result = { success: true, partial: true, reason: 'fetch_failed_saved_stub' };
       } else {
-        toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), manifest];
-        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(warnPersistFailure);
+        newAddon = manifest;
+        result = { success: true };
       }
-      return [...toPersist, ...prevAddons.filter(a => isInbuiltAddon(a))];
-    });
 
-    return result;
+      const currentAddons = addonsRef.current;
+      const nextPersisted = [...currentAddons.filter(a => !isInbuiltAddon(a)), newAddon];
+      addonsRef.current = [...nextPersisted, ...currentAddons.filter(a => isInbuiltAddon(a))];
+
+      setAddons((prevAddons) => {
+        if (prevAddons.some(isSameAddonUrl)) {
+          return prevAddons;
+        }
+        const toPersist = [...prevAddons.filter(a => !isInbuiltAddon(a)), newAddon];
+        AsyncStorage.setItem(ADDONS_KEY, JSON.stringify(toPersist)).catch(warnPersistFailure);
+        return [...toPersist, ...prevAddons.filter(a => isInbuiltAddon(a))];
+      });
+
+      return result;
+    } finally {
+      inFlightAddonsRef.current.delete(normalizedUrl);
+    }
   };
 
   const removeAddon = async (manifestUrl) => {
@@ -1243,7 +1300,7 @@ export const DownloadProvider = ({ children }) => {
         ? `${options.filenameHint.replace(/[^a-zA-Z0-9._\- ]/g, '_').substring(0, 80)}.mp4`
         : getFilenameFromUrl(normalizedUrl) || 'stream.mp4');
       const fileUri = (FileSystem.documentDirectory || '') + filename;
-      const downloadId = Date.now().toString();
+      const downloadId = createDownloadId();
       setDownloads((prev) => [{
         id: downloadId, url: normalizedUrl, originalUrl: url, type: 'http',
         filename, progress: 0, totalSize: 0, downloadedSize: 0,
@@ -1394,7 +1451,7 @@ export const DownloadProvider = ({ children }) => {
 
     const filename = resolvedFilename || (options.filenameHint ? `${options.filenameHint.replace(/[^a-zA-Z0-9._\- ]/g, '_').substring(0, 80)}.mp4` : 'download.mp4');
     const fileUri = (FileSystem.documentDirectory || '') + filename;
-    const downloadId = Date.now().toString();
+    const downloadId = createDownloadId();
 
     const newDownload = {
       id: downloadId,
@@ -1529,14 +1586,27 @@ export const DownloadProvider = ({ children }) => {
         }
       };
       const resumable = FileSystem.createDownloadResumable(streamUrl, destPath, {}, callback);
-      if (downloadId) {
+      const existingEntry = downloadId ? downloadResumables.current[downloadId] : null;
+      if (existingEntry && existingEntry.type === 'torrent') {
+        if (existingEntry.cancelled) return null;
+        existingEntry.finalizeResumable = resumable;
+      } else if (downloadId) {
         downloadResumables.current[downloadId] = { type: 'http', resumable };
       }
       try {
         const result = await resumable.downloadAsync();
         return result;
       } finally {
-        if (downloadId) delete downloadResumables.current[downloadId];
+        if (downloadId) {
+          const currentEntry = downloadResumables.current[downloadId];
+          if (currentEntry && currentEntry.type === 'torrent') {
+            if (currentEntry.finalizeResumable === resumable) {
+              delete currentEntry.finalizeResumable;
+            }
+          } else {
+            delete downloadResumables.current[downloadId];
+          }
+        }
       }
     } catch (e) {
       throw e;
@@ -1587,18 +1657,23 @@ export const DownloadProvider = ({ children }) => {
 
     const failTorrentDownload = (message, title = 'Download Error') => {
       const activeState = downloadResumables.current[downloadItem.id];
-      if (!activeState) return;
-      if (activeState.cancelled) {
+      if (activeState) {
+        if (activeState.cancelled) {
+          if (activeState.pollTimer) clearTimeout(activeState.pollTimer);
+          delete downloadResumables.current[downloadItem.id];
+          return;
+        }
+        activeState.cancelled = true;
         if (activeState.pollTimer) clearTimeout(activeState.pollTimer);
         delete downloadResumables.current[downloadItem.id];
+      } else if (state.cancelled) {
         return;
       }
-      activeState.cancelled = true;
-      if (activeState.pollTimer) clearTimeout(activeState.pollTimer);
       setDownloads((prev) => prev.map((d) =>
-        d.id === downloadItem.id ? { ...d, status: 'Error', speed: 0 } : d
+        d.id === downloadItem.id && (d.status === 'Downloading' || d.status === 'Finalizing' || d.status === 'Queued')
+          ? { ...d, status: 'Error', speed: 0, failureReason: message }
+          : d
       ));
-      delete downloadResumables.current[downloadItem.id];
       Alert.alert(title, message);
     };
 
@@ -1658,11 +1733,13 @@ export const DownloadProvider = ({ children }) => {
     }
 
     const poll = async () => {
-      if (state.cancelled || !downloadResumables.current[downloadItem.id]) return;
+      if (state.cancelled || downloadResumables.current[downloadItem.id] !== state) return;
       try {
         const resp = await fetchWithTimeout(statusUrl, { method: 'GET' }, TORRENT_STATUS_TIMEOUT_MS);
+        if (state.cancelled || downloadResumables.current[downloadItem.id] !== state) return;
         if (resp.ok) {
           const data = await resp.json().catch(() => ({}));
+          if (state.cancelled || downloadResumables.current[downloadItem.id] !== state) return;
           const rawProgress = Number(data.progress);
           // Backend gateway ALWAYS returns progress as a 0-100 integer.
           const progressValue = Number.isFinite(rawProgress) ? rawProgress / 100 : 0;
@@ -1679,12 +1756,16 @@ export const DownloadProvider = ({ children }) => {
           state.stalledPolls = madeProgress ? 0 : state.stalledPolls + 1;
           state.consecutiveErrors = 0;
 
-          let completed = false;
+          const currentItem = downloadsRef.current.find((d) => d.id === downloadItem.id);
+          if (!currentItem || (currentItem.status !== 'Downloading' && currentItem.status !== 'Queued')) {
+            return;
+          }
+          const shouldFinalize = done;
+
           setDownloads((prev) => prev.map((d) => {
             if (d.id !== downloadItem.id) return d;
-            if (d.status !== 'Downloading') return d; // paused/cancelled
+            if (d.status !== 'Downloading' && d.status !== 'Queued') return d; // paused/cancelled
             if (done) {
-              completed = true;
               return {
                 ...d,
                 status: 'Finalizing',
@@ -1705,7 +1786,7 @@ export const DownloadProvider = ({ children }) => {
             };
           }));
 
-          if (completed) {
+          if (shouldFinalize) {
             // Gateway reports torrent finished. Download the file into app storage,
             // then move it to the public downloads folder.
             const streamUrl = `${gatewayBase}/api/stream?infoHash=${encodeURIComponent(infoHash)}${fileIdx !== null && fileIdx !== undefined && String(fileIdx).trim() !== '' ? `&fileIdx=${fileIdx}` : ''}`;
@@ -1715,8 +1796,21 @@ export const DownloadProvider = ({ children }) => {
 
             try {
               const localResult = await downloadFileFromGateway(streamUrl, tmpPath, null, downloadItem.id);
+              const stillActive = !state.cancelled && downloadsRef.current.some((d) => d.id === downloadItem.id);
+              if (!stillActive) {
+                const cleanupUri = localResult?.uri || tmpPath;
+                if (cleanupUri) {
+                  try { await FileSystem.deleteAsync(cleanupUri, { idempotent: true }); } catch (_) { }
+                }
+                return;
+              }
+
               if (localResult && localResult.uri) {
                 const saveResult = await saveFileToDownloads(localResult.uri, downloadItem.filename);
+                if (state.cancelled || !downloadsRef.current.some((d) => d.id === downloadItem.id)) {
+                  try { await FileSystem.deleteAsync(localResult.uri, { idempotent: true }); } catch (_) { }
+                  return;
+                }
                 if (saveResult && saveResult.fileUri) {
                   try { await FileSystem.deleteAsync(localResult.uri, { idempotent: true }); } catch (_) { }
                   completeDownload(downloadItem.id, saveResult);
@@ -1726,12 +1820,13 @@ export const DownloadProvider = ({ children }) => {
                     await FileSystem.moveAsync({ from: localResult.uri, to: downloadItem.fileUri });
                     completeDownload(downloadItem.id);
                   } catch (_) {
-                    // If move also fails, still mark complete but report no public uri
-                    completeDownload(downloadItem.id);
+                    // If move also fails, preserve the temp file path so playback/retry has a real file
+                    completeDownload(downloadItem.id, localResult.uri);
                   }
                 }
               } else {
-                completeDownload(downloadItem.id);
+                try { await FileSystem.deleteAsync(tmpPath, { idempotent: true }); } catch (_) { }
+                failTorrentDownload('Torrent completed but saving to device failed.');
               }
             } catch (err) {
               await logError('Failed to fetch finished gateway torrent', { error: err?.message, downloadId: downloadItem.id });
@@ -1740,7 +1835,9 @@ export const DownloadProvider = ({ children }) => {
               failTorrentDownload('Torrent completed but saving to device failed.');
             } finally {
               try { stopGatewayTorrent(state).catch(() => { }); } catch (_) { }
-              delete downloadResumables.current[downloadItem.id];
+              if (downloadResumables.current[downloadItem.id] === state) {
+                delete downloadResumables.current[downloadItem.id];
+              }
             }
             return;
           }
@@ -1782,6 +1879,10 @@ export const DownloadProvider = ({ children }) => {
   };
 
   const startDownload = async (downloadItem) => {
+    let controlEntry = null;
+    let isAborted = () => false;
+    let cleanupAbortedDownload = async () => {};
+
     try {
       if (!isWithinDownloadWindow(settings)) {
         const windowLabel = formatScheduleWindow(settings);
@@ -1802,6 +1903,35 @@ export const DownloadProvider = ({ children }) => {
       }
 
       if (downloadResumables.current[downloadItem.id]) return;
+
+      controlEntry = {
+        type: 'http',
+        starting: true,
+        cancelled: false,
+        paused: false,
+        abortController: null,
+        resumable: null,
+      };
+      downloadResumables.current[downloadItem.id] = controlEntry;
+
+      isAborted = () => {
+        if (controlEntry.cancelled || controlEntry.paused) return true;
+        if (downloadResumables.current[downloadItem.id] !== controlEntry) return true;
+        const current = downloadsRef.current.find((d) => d.id === downloadItem.id);
+        return !current || current.status === 'Paused' || current.status === 'Error' || current.status === 'Completed';
+      };
+
+      cleanupAbortedDownload = async () => {
+        if (downloadResumables.current[downloadItem.id] === controlEntry) {
+          delete downloadResumables.current[downloadItem.id];
+        }
+        const stillExists = downloadsRef.current.some((d) => d.id === downloadItem.id);
+        const wasCancelled = !stillExists || (controlEntry.cancelled && !controlEntry.paused);
+        const shouldDeletePartial = wasCancelled || (!controlEntry.resumable && !downloadItem.resumeData);
+        if (shouldDeletePartial && downloadItem?.fileUri) {
+          try { await FileSystem.deleteAsync(downloadItem.fileUri, { idempotent: true }); } catch (_) { }
+        }
+      };
 
       setDownloads((prev) => prev.map((d) => (
         d.id === downloadItem.id ? { ...d, status: 'Downloading' } : d
@@ -1844,7 +1974,12 @@ export const DownloadProvider = ({ children }) => {
       if (settings?.wifiOnly) {
         try {
           const net = await Network.getNetworkStateAsync();
+          if (isAborted()) {
+            await cleanupAbortedDownload();
+            return;
+          }
           if (net?.isConnected && net?.type !== Network.NetworkStateType.WIFI) {
+            delete downloadResumables.current[downloadItem.id];
             Alert.alert('Wi-Fi Only Enabled', `"${downloadItem.filename}" paused: Wi-Fi Only is active.`);
             setDownloads((prev) => prev.map((d) => d.id === downloadItem.id ? { ...d, status: 'Paused', failureReason: 'Paused (Wi-Fi Only enabled)' } : d));
             return;
@@ -1852,46 +1987,71 @@ export const DownloadProvider = ({ children }) => {
         } catch (_) {}
       }
 
+      if (isAborted()) {
+        await cleanupAbortedDownload();
+        return;
+      }
+
       // Low storage warning check (Phase 4)
       if (settings?.lowStorageWarning && FileSystem.getFreeDiskStorageAsync) {
         try {
           const freeBytes = await FileSystem.getFreeDiskStorageAsync();
+          if (isAborted()) {
+            await cleanupAbortedDownload();
+            return;
+          }
           if (freeBytes > 0 && freeBytes < 250 * 1024 * 1024) {
             Alert.alert('Low Storage Warning', `Device has less than 250MB free space. Download may fail if space runs out.`);
           }
         } catch (_) {}
       }
 
+      if (isAborted()) {
+        await cleanupAbortedDownload();
+        return;
+      }
+
       let downloadResumable;
-      downloadResumables.current[downloadItem.id] = { type: 'http', starting: true };
 
       // Resolve the final URL by following redirects (Real-Debrid, Stremio, CDN all redirect)
       let finalUrl = downloadItem.url;
 
       try {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        controlEntry.abortController = controller;
         const timer = setTimeout(() => { try { controller?.abort(); } catch (_) { } }, 12000);
         const probeHeaders = {
           ...(downloadItem.headers && typeof downloadItem.headers === 'object' ? downloadItem.headers : {}),
           Range: 'bytes=0-0',
         };
-        const headResp = await fetch(finalUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: controller?.signal,
-          headers: probeHeaders,
-        });
-        clearTimeout(timer);
-        // `url` on the response is the final URL after all redirects
-        if (headResp.url && headResp.url !== finalUrl) {
-          finalUrl = headResp.url;
+        try {
+          const headResp = await fetch(finalUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: controller?.signal,
+            headers: probeHeaders,
+          });
+          // `url` on the response is the final URL after all redirects
+          if (headResp.url && headResp.url !== finalUrl) {
+            finalUrl = headResp.url;
+          }
+          // Only the final URL is needed — servers that ignore the Range header would
+          // otherwise stream the whole file into the Java heap until OOM.
+          try { headResp?.body?.cancel?.(); } catch (_) { }
+          try { controller?.abort(); } catch (_) { }
+        } finally {
+          clearTimeout(timer);
+          if (controlEntry.abortController === controller) {
+            controlEntry.abortController = null;
+          }
         }
-        // Only the final URL is needed — servers that ignore the Range header would
-        // otherwise stream the whole file into the Java heap until OOM.
-        try { headResp?.body?.cancel?.(); } catch (_) { }
-        try { controller?.abort(); } catch (_) { }
       } catch (_) {
-        // Couldn't follow redirects â€” try with the original URL anyway
+        // Couldn't follow redirects — try with the original URL anyway
+      }
+
+      if (isAborted()) {
+        await cleanupAbortedDownload();
+        return;
       }
 
       // Use createDownloadResumable API and pass resumeData + stream headers when available.
@@ -1917,7 +2077,13 @@ export const DownloadProvider = ({ children }) => {
         );
       }
 
-      downloadResumables.current[downloadItem.id] = { type: 'http', resumable: downloadResumable };
+      if (isAborted()) {
+        await cleanupAbortedDownload();
+        return;
+      }
+
+      controlEntry.starting = false;
+      controlEntry.resumable = downloadResumable;
 
       try {
         const startupGuard = new Promise((_, reject) => {
@@ -1927,8 +2093,16 @@ export const DownloadProvider = ({ children }) => {
         });
 
         const result = await Promise.race([downloadResumable.downloadAsync(), startupGuard]);
-        if (result) {
+        if (isAborted()) {
+          await cleanupAbortedDownload();
+          return;
+        }
+        if (result && result.uri) {
           const saveResult = await saveFileToDownloads(downloadItem.fileUri, downloadItem.filename);
+          if (isAborted()) {
+            await cleanupAbortedDownload();
+            return;
+          }
           if (saveResult && saveResult.fileUri) {
             // File was moved to the public downloads folder / media library — remove the copy in internal storage
             if (saveResult.fileUri !== downloadItem.fileUri) {
@@ -1953,6 +2127,11 @@ export const DownloadProvider = ({ children }) => {
       }
 
     } catch (e) {
+      if (isAborted()) {
+        await cleanupAbortedDownload();
+        return;
+      }
+
       await logError('[DownloadContext] Fatal error starting download', {
         error: e?.message,
         stack: e?.stack,
@@ -1966,6 +2145,7 @@ export const DownloadProvider = ({ children }) => {
         try { await FileSystem.deleteAsync(downloadItem.fileUri, { idempotent: true }); } catch (_) { }
       }
 
+      let alertConfig = null;
       setDownloads((prev) => prev.map((d) => {
         if (d.id !== downloadItem.id) return d;
         if (d.status !== 'Downloading' && d.status !== 'Queued') return d;
@@ -1989,7 +2169,7 @@ export const DownloadProvider = ({ children }) => {
         }
 
         if (e?.message === 'DOWNLOAD_START_TIMEOUT') {
-          Alert.alert('Download timed out', `"${downloadItem.filename}" did not start. The stream may need VPN or Debrid access.`);
+          alertConfig = ['Download timed out', `"${downloadItem.filename}" did not start. The stream may need VPN or Debrid access.`];
           return { ...d, status: 'Error', retries, error: errMsg, failureReason: friendlyReason };
         }
 
@@ -1997,11 +2177,17 @@ export const DownloadProvider = ({ children }) => {
           return { ...d, status: 'Queued', retries, failureReason: 'Auto-retrying download...' };
         }
 
-        Alert.alert('Download failed', `"${downloadItem.filename}"\n${errMsg.substring(0, 120)}`);
+        alertConfig = ['Download failed', `"${downloadItem.filename}"\n${errMsg.substring(0, 120)}`];
         return { ...d, status: 'Error', retries, error: errMsg, failureReason: friendlyReason };
       }));
 
-      delete downloadResumables.current[downloadItem.id];
+      if (alertConfig) {
+        Alert.alert(alertConfig[0], alertConfig[1]);
+      }
+
+      if (downloadResumables.current[downloadItem.id] === controlEntry) {
+        delete downloadResumables.current[downloadItem.id];
+      }
       // Note: Calling setDownloads will trigger the useEffect for processQueue(), automatically freeing the slot
     }
   };
@@ -2013,15 +2199,26 @@ export const DownloadProvider = ({ children }) => {
     if (entry?.type === 'torrent') {
       entry.cancelled = true;
       if (entry.pollTimer) clearTimeout(entry.pollTimer);
+      if (entry.finalizeResumable) {
+        try {
+          await entry.finalizeResumable.pauseAsync();
+        } catch (_) { }
+      }
       await stopGatewayTorrent(entry);
       delete downloadResumables.current[id];
-      setDownloads((prev) => prev.map((d) => (d.id === id ? { ...d, status: 'Paused' } : d)));
+      setDownloads((prev) => prev.map((d) => (d.id === id ? { ...d, status: 'Paused', speed: 0 } : d)));
       return;
+    }
+
+    if (entry?.abortController) {
+      try { entry.abortController.abort(); } catch (_) { }
     }
 
     const resumable = entry?.resumable;
 
     if (resumable) {
+      entry.paused = true;
+      entry.cancelled = true;
       try {
         const resumeData = await resumable.pauseAsync();
         setDownloads((prev) => prev.map((d) => (
@@ -2032,6 +2229,12 @@ export const DownloadProvider = ({ children }) => {
       }
       delete downloadResumables.current[id];
       return;
+    }
+
+    if (entry) {
+      entry.paused = true;
+      entry.cancelled = true;
+      delete downloadResumables.current[id];
     }
 
     setDownloads((prev) => prev.map((d) => (d.id === id ? { ...d, status: 'Paused' } : d)));
@@ -2050,7 +2253,17 @@ export const DownloadProvider = ({ children }) => {
     if (entry?.type === 'torrent') {
       entry.cancelled = true;
       if (entry.pollTimer) clearTimeout(entry.pollTimer);
+      if (entry.finalizeResumable) {
+        try {
+          await entry.finalizeResumable.pauseAsync();
+        } catch (_) { }
+      }
       await stopGatewayTorrent(entry);
+    } else if (entry) {
+      entry.cancelled = true;
+      if (entry.abortController) {
+        try { entry.abortController.abort(); } catch (_) { }
+      }
     }
 
     const resumable = entry?.resumable;
@@ -2071,6 +2284,12 @@ export const DownloadProvider = ({ children }) => {
       if (item.fileUri) {
         try {
           await FileSystem.deleteAsync(item.fileUri, { idempotent: true });
+        } catch (_) { }
+      }
+      if (item.filename) {
+        const tmpPath = (FileSystem.documentDirectory || '') + `tmp_${id}_${item.filename}`;
+        try {
+          await FileSystem.deleteAsync(tmpPath, { idempotent: true });
         } catch (_) { }
       }
     }

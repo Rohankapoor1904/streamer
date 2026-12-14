@@ -16,7 +16,9 @@ class SystemVolumeModule(private val reactContext: ReactApplicationContext) :
     private val audioManager: AudioManager by lazy {
         reactContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
+    @Volatile
     private var volumeReceiver: BroadcastReceiver? = null
+    private val receiverLock = Any()
 
     override fun getName(): String = "SystemVolumeModule"
 
@@ -49,39 +51,44 @@ class SystemVolumeModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun startListening() {
-        if (volumeReceiver != null) return
-        volumeReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
-                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                    if (streamType == AudioManager.STREAM_MUSIC) {
-                        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                        val volume = if (max > 0) current.toFloat() / max.toFloat() else 0f
-                        sendEvent("onSystemVolumeChanged", volume.toDouble())
+        synchronized(receiverLock) {
+            if (volumeReceiver != null) return
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                        val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                        if (streamType == AudioManager.STREAM_MUSIC) {
+                            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            val volume = if (max > 0) current.toFloat() / max.toFloat() else 0f
+                            sendEvent("onSystemVolumeChanged", volume.toDouble())
+                        }
                     }
                 }
             }
-        }
-        val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                reactContext.registerReceiver(volumeReceiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                reactContext.registerReceiver(volumeReceiver, filter)
+            val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    reactContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    reactContext.registerReceiver(receiver, filter)
+                }
+                volumeReceiver = receiver
+            } catch (_: Exception) {
+                volumeReceiver = null
             }
-        } catch (_: Exception) {
-            // Fallback if broadcast cannot be registered
         }
     }
 
     @ReactMethod
     fun stopListening() {
-        volumeReceiver?.let {
-            try {
-                reactContext.unregisterReceiver(it)
-            } catch (_: Exception) {}
-            volumeReceiver = null
+        synchronized(receiverLock) {
+            volumeReceiver?.let {
+                try {
+                    reactContext.unregisterReceiver(it)
+                } catch (_: Exception) {}
+                volumeReceiver = null
+            }
         }
     }
 

@@ -24,7 +24,7 @@ const outFile = join(
   'lib',
   'sandbox',
   'generated',
-  'sandboxRuntime.generated.ts',
+  'sandboxRuntime.generated.js',
 );
 
 const shared = {

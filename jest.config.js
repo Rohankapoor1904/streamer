@@ -2,7 +2,7 @@ module.exports = {
   preset: 'react-native',
   setupFilesAfterEnv: ['<rootDir>/__tests__/setup.js'],
   transformIgnorePatterns: [
-    'node_modules/(?!(.pnpm|react-native|@react-native|@react-navigation|expo|@expo|@unimodules|unimodules|sentry-expo|native-base|react-native-svg)/)',
+    'node_modules/(?!(.pnpm|react-native|@react-native|@react-navigation|expo|@expo|@unimodules|unimodules|sentry-expo|native-base|react-native-svg|react-native-webview)/)',
   ],
   testMatch: [
     '**/__tests__/**/*.test.js',
@@ -25,5 +25,6 @@ module.exports = {
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^expo-sharing$': '<rootDir>/__tests__/__mocks__/expo-sharing.js',
+    '^react-native-webview$': '<rootDir>/__tests__/__mocks__/react-native-webview.js',
   },
 };
