@@ -37,14 +37,15 @@ describe('Player initial start & dual episode-switching robustness', () => {
             };
 
             expect(shouldTriggerInitialConnectTimeout(base)).toBe(true);
-            expect(shouldTriggerInitialConnectTimeout({ ...base, overlayDismissed: true })).toBe(false);
+            expect(shouldTriggerInitialConnectTimeout({ ...base, overlayDismissed: true })).toBe(true);
+            expect(shouldTriggerInitialConnectTimeout({ ...base, showInitialLoad: false, overlayDismissed: false })).toBe(false);
             expect(shouldTriggerInitialConnectTimeout({ ...base, hasUrl: false })).toBe(false);
             expect(shouldTriggerInitialConnectTimeout({ ...base, isPlaying: false })).toBe(false);
             expect(shouldTriggerInitialConnectTimeout({ ...base, hasError: true })).toBe(false);
             expect(shouldTriggerInitialConnectTimeout({ ...base, isResolvingNextEp: true })).toBe(false);
             expect(shouldTriggerInitialConnectTimeout({ ...base, hasReceivedProgress: true })).toBe(false);
             expect(shouldTriggerInitialConnectTimeout({ ...base, progressTicks: 1 })).toBe(false);
-            expect(shouldTriggerInitialConnectTimeout({ ...base, nativeDuration: 120 })).toBe(false);
+            expect(shouldTriggerInitialConnectTimeout({ ...base, nativeDuration: 120 })).toBe(true);
         });
 
         test('guards local stream proxy registration with INITIAL_PROXY_FALLBACK_MS so VlcPlayer cannot stall unmounted', () => {
@@ -129,7 +130,7 @@ describe('Player initial start & dual episode-switching robustness', () => {
             expect(proxySrc).toContain('Protocol.HTTP_1_1');
             expect(proxySrc).toContain('ipv4PreferredDns');
             expect(proxySrc).toContain('acquireHighPerfWifiLock');
-            expect(proxySrc).toContain('SLOW_BYTES_PER_SECOND = 1_800_000L');
+            expect(proxySrc).toContain('SLOW_BYTES_PER_SECOND = 650_000L');
             expect(proxySrc).toContain('MAX_CONNECTIONS = 4');
         });
     });

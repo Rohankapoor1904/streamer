@@ -483,7 +483,7 @@ const InlineStreamList = ({
           background: meta?.background || '',
           id: meta?.id || meta?.imdb_id,
           mediaType: meta?.type || 'movie',
-          headers: stream.headers || null,
+          headers: stream.headers || stream.behaviorHints?.proxyHeaders?.request || null,
           availableStreams: streams,
           stream: stream,
           selectedStream: stream,

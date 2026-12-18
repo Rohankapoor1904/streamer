@@ -200,6 +200,72 @@ if (fs.existsSync(viewPath)) {
         libvlc.release();
         libvlc = null;`;
 
+    const targetHostField = `    private boolean isHostPaused = false;`;
+    const replacementHostField = `    private boolean isHostPaused = false;\n    private boolean isJsPaused = false;`;
+
+    const targetHostResume = `    @Override
+    public void onHostResume() {
+        if (mMediaPlayer != null && isSurfaceViewDestory && isHostPaused) {
+            IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+            if (!vlcOut.areViewsAttached()) {
+                // vlcOut.setVideoSurface(this.getHolder().getSurface(), this.getHolder());
+                vlcOut.attachViews(onNewVideoLayoutListener);
+                isSurfaceViewDestory = false;
+                isPaused = false;
+                // this.getHolder().setKeepScreenOn(true);
+                mMediaPlayer.play();
+            }
+        }
+    }`;
+
+    const targetHostResumePrevPatched = `    @Override
+    public void onHostResume() {
+        if (mMediaPlayer != null && isHostPaused) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+                    if (!vlcOut.areViewsAttached()) {
+                        if (getSurfaceTexture() != null) {
+                            vlcOut.setVideoSurface(getSurfaceTexture());
+                        }
+                        vlcOut.attachViews(onNewVideoLayoutListener);
+                    }
+                    isHostPaused = false;
+                    isSurfaceViewDestory = false;
+                    if (!isJsPaused) {
+                        isPaused = false;
+                        mMediaPlayer.play();
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error in onHostResume", t);
+            }
+        }
+    }`;
+
+    const replacementHostResume = `    @Override
+    public void onHostResume() {
+        if (mMediaPlayer != null && isHostPaused) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    IVLCVout vlcOut = mMediaPlayer.getVLCVout();
+                    if (!vlcOut.areViewsAttached() && getSurfaceTexture() != null) {
+                        vlcOut.setVideoSurface(getSurfaceTexture());
+                        vlcOut.attachViews(onNewVideoLayoutListener);
+                    }
+                    isHostPaused = false;
+                    isSurfaceViewDestory = false;
+                    if (!isJsPaused) {
+                        isPaused = false;
+                        mMediaPlayer.play();
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error in onHostResume", t);
+            }
+        }
+    }`;
+
     const target4 = `    @Override
     public void onHostPause() {
         if (!isPaused && mMediaPlayer != null) {
@@ -245,7 +311,7 @@ if (fs.existsSync(viewPath)) {
             }
         }`;
 
-    const replacement5 = `        if (mMediaPlayer != null) {
+    const target5PrevPatched = `        if (mMediaPlayer != null) {
             try {
                 if (!mMediaPlayer.isReleased()) {
                     if (paused) {
@@ -253,6 +319,26 @@ if (fs.existsSync(viewPath)) {
                         mMediaPlayer.pause();
                     } else {
                         isPaused = false;
+                        mMediaPlayer.play();
+                        Log.i("do play:", true + "");
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w("ReactVlcPlayerView", "Error in setPausedModifier", t);
+            }
+        }`;
+
+    const replacement5 = `        isJsPaused = paused;
+        if (mMediaPlayer != null) {
+            try {
+                if (!mMediaPlayer.isReleased()) {
+                    if (paused) {
+                        isPaused = true;
+                        isHostPaused = false;
+                        mMediaPlayer.pause();
+                    } else {
+                        isPaused = false;
+                        isHostPaused = false;
                         mMediaPlayer.play();
                         Log.i("do play:", true + "");
                     }
@@ -823,12 +909,26 @@ if (fs.existsSync(viewPath)) {
         content = content.replace(targetRelease, replacementRelease);
         updated = true;
     }
+    if (content.includes(targetHostField) && !content.includes('isJsPaused')) {
+        content = content.replace(targetHostField, replacementHostField);
+        updated = true;
+    }
+    if (content.includes(targetHostResume)) {
+        content = content.replace(targetHostResume, replacementHostResume);
+        updated = true;
+    } else if (content.includes(targetHostResumePrevPatched)) {
+        content = content.replace(targetHostResumePrevPatched, replacementHostResume);
+        updated = true;
+    }
     if (content.includes(target4)) {
         content = content.replace(target4, replacement4);
         updated = true;
     }
     if (content.includes(target5)) {
         content = content.replace(target5, replacement5);
+        updated = true;
+    } else if (content.includes(target5PrevPatched) && !content.includes('isJsPaused = paused;')) {
+        content = content.replace(target5PrevPatched, replacement5);
         updated = true;
     }
     if (content.includes(targetFastSeek)) {

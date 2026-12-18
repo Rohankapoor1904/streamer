@@ -525,7 +525,7 @@ const DiscoverScreen = ({ navigation }) => {
         } catch (_) {}
     }, []);
 
-    const { width: windowWidth } = useWindowDimensions();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
     const numColumns = useMemo(() => {
         if (windowWidth >= 900) return 5;
         if (windowWidth >= 600) return 4;
@@ -2070,7 +2070,15 @@ const DiscoverScreen = ({ navigation }) => {
                 backdropColor="rgba(0,0,0,0.5)"
                 onRequestClose={() => setSelectedCwItem(null)}
             >
-                    <View style={[styles.modalContent, { backgroundColor: theme.colors.surfaceElevated || theme.colors.surface, borderColor: theme.colors.glassBorder }]}>
+                    <View style={[
+                        styles.modalContent,
+                        {
+                            backgroundColor: theme.colors.surfaceElevated || theme.colors.surface,
+                            borderColor: theme.colors.glassBorder,
+                            paddingBottom: 28,
+                            maxHeight: Math.max(280, Math.round(windowHeight * 0.85)),
+                        },
+                    ]}>
                         <View style={[styles.modalHandle, { backgroundColor: theme.colors.border }]} />
 
                         <Text style={[styles.modalTitle, { color: theme.colors.text }]} numberOfLines={1}>
@@ -2198,7 +2206,7 @@ const DiscoverScreen = ({ navigation }) => {
                         {
                             backgroundColor: theme.colors.glassBackgroundStrong || theme.colors.surfaceElevated,
                             borderColor: theme.colors.glassHighlight || theme.colors.glassBorder,
-                            maxHeight: '85%',
+                            maxHeight: Math.max(320, Math.round(windowHeight * 0.85)),
                         }
                     ]}>
                         <View style={[styles.modalHandle, { backgroundColor: theme.colors.glassHighlight || theme.colors.border }]} />
@@ -2219,7 +2227,13 @@ const DiscoverScreen = ({ navigation }) => {
                             </TouchableOpacity>
                         </View>
 
-                        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 35 }}>
+                        <ScrollView
+                            style={{ flexShrink: 1 }}
+                            showsVerticalScrollIndicator={false}
+                            nestedScrollEnabled={true}
+                            bounces={false}
+                            contentContainerStyle={{ paddingBottom: 35 }}
+                        >
                             {/* Media Type Switcher */}
                             <Text style={[styles.modalSectionTitle, { color: theme.colors.textSecondary }]}>CONTENT TYPE</Text>
                             <SegmentedControl
@@ -2905,7 +2919,6 @@ const styles = StyleSheet.create({
         borderRightWidth: 1,
         paddingHorizontal: 20,
         paddingTop: 12,
-        height: '65%',
     },
     modalHandle: {
         width: 36,

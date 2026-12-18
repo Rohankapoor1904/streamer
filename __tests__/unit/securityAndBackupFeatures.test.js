@@ -97,11 +97,11 @@ describe('Provider in-process fallback trust', () => {
 
 describe('OTA update URL safety', () => {
   test('only HTTPS from allow-listed hosts', () => {
-    expect(isSafeUpdateUrl('https://1e4fecb5.glacierhosting.org/api/streamer/update/download?abi=arm64-v8a')).toBe(true);
+    expect(isSafeUpdateUrl('https://b5cf2c80.glacierhosting.org/api/streamer/update/download?abi=arm64-v8a')).toBe(true);
     expect(isSafeUpdateUrl('https://github.com/Rohankapoor1904/streamer-releases/releases/download/v1.3.03/app.apk')).toBe(true);
     expect(isSafeUpdateUrl('https://github.com/attacker/repo/releases/download/x/app.apk')).toBe(false);
-    expect(isSafeUpdateUrl('https://1e4fecb5.glacierhosting.org.evil.example/app.apk')).toBe(false);
-    expect(isSafeUpdateUrl('http://1e4fecb5.glacierhosting.org/app.apk')).toBe(false);
+    expect(isSafeUpdateUrl('https://b5cf2c80.glacierhosting.org.evil.example/app.apk')).toBe(false);
+    expect(isSafeUpdateUrl('http://b5cf2c80.glacierhosting.org/app.apk')).toBe(false);
   });
 
   test('withAbiParam rewrites the abi query param', () => {

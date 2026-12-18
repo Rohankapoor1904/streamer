@@ -36,16 +36,16 @@ const { fetchMetaDetail } = require('../../src/utils/cinemeta');
 
 describe('OTA Update URL validation (post-ReDoS fix)', () => {
   test('accepts official glacierhosting and streamer-releases URLs', () => {
-    expect(isSafeUpdateUrl('https://1e4fecb5.glacierhosting.org/api/streamer/update/download?abi=arm64-v8a')).toBe(true);
+    expect(isSafeUpdateUrl('https://b5cf2c80.glacierhosting.org/api/streamer/update/download?abi=arm64-v8a')).toBe(true);
     expect(isSafeUpdateUrl('https://github.com/Rohankapoor1904/streamer-releases/releases/download/v1.3.03/app.apk')).toBe(true);
   });
 
   test('rejects cleartext, userinfo spoofing, invalid hosts, and whitespace', () => {
-    expect(isSafeUpdateUrl('http://1e4fecb5.glacierhosting.org/app.apk')).toBe(false);
-    expect(isSafeUpdateUrl('https://1e4fecb5.glacierhosting.org@evil.com/app.apk')).toBe(false);
+    expect(isSafeUpdateUrl('http://b5cf2c80.glacierhosting.org/app.apk')).toBe(false);
+    expect(isSafeUpdateUrl('https://b5cf2c80.glacierhosting.org@evil.com/app.apk')).toBe(false);
     expect(isSafeUpdateUrl('https://:8080/app.apk')).toBe(false);
     expect(isSafeUpdateUrl('https://evil.com/app.apk')).toBe(false);
-    expect(isSafeUpdateUrl('https://1e4fecb5.glacierhosting.org/app apk')).toBe(false);
+    expect(isSafeUpdateUrl('https://b5cf2c80.glacierhosting.org/app apk')).toBe(false);
     expect(isSafeUpdateUrl('')).toBe(false);
   });
 });

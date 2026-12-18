@@ -146,6 +146,7 @@ import {
     INITIAL_PROXY_FALLBACK_MS,
     getInitialConnectTimeoutMs,
     shouldTriggerInitialConnectTimeout,
+    evaluateStallRecoveryAction,
 } from './player/playerHelpers';
 import { SUBTITLE_LANGUAGES } from '../utils/subtitleSearch';
 import { useSleepTimer } from './player/useSleepTimer';
@@ -833,6 +834,7 @@ export default function PlayerScreen() {
     const bufferingTimerRef = useRef(null);
     const lastBufferRateRef = useRef(100);
     const lastBufferEventMsRef = useRef(0);
+    const stallBufferHighWaterRef = useRef(0);
     const playbackRetryRef = useRef(NO_VLC_RETRY_STATE);
     // SEEK FIX: mirrors of buffering state readable synchronously inside VLC
     // callbacks, used by the liveness-driven spinner dismissal in onVlcProgress.
@@ -1167,7 +1169,7 @@ export default function PlayerScreen() {
         audioUrl &&
         /^https?:\/\//i.test(audioUrl) &&
         !/^https?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(audioUrl) &&
-        !/\.m3u8(?:$|\?)|\.mpd(?:$|\?)|\/playlist\b/i.test(audioUrl)
+        !/\.mpd(?:$|\?)/i.test(audioUrl)
     );
     const [proxiedStreamState, setProxiedStreamState] = useState({ rawKey: '', proxyUrl: '' });
     const proxyKey = `${audioUrl || ''}::${headersSignature}`;
@@ -1182,12 +1184,17 @@ export default function PlayerScreen() {
         let cancelled = false;
         let settled = false;
         let registeredProxy = '';
+        const hasCriticalHeaders = Boolean(
+            activeHeadersRef.current &&
+            Object.keys(activeHeadersRef.current).some((k) => /^(authorization|cookie|referer|origin)$/i.test(k))
+        );
+        const proxyTimeoutMs = hasCriticalHeaders ? 6500 : INITIAL_PROXY_FALLBACK_MS;
         const proxyFallbackTimer = setTimeout(() => {
             if (!cancelled && !settled) {
                 settled = true;
                 setProxiedStreamState((prev) => (prev.rawKey === proxyKey ? prev : { rawKey: proxyKey, proxyUrl: audioUrl }));
             }
-        }, INITIAL_PROXY_FALLBACK_MS);
+        }, proxyTimeoutMs);
         registerProxiedStream(audioUrl, activeHeadersRef.current).then((resolved) => {
             if (cancelled || settled) {
                 if (resolved && isLocalProxyUrl(resolved)) unregisterProxiedStream(resolved);
@@ -1527,6 +1534,10 @@ export default function PlayerScreen() {
             clearTimeout(prematureEndTimerRef.current);
             prematureEndTimerRef.current = null;
         }
+        if (midPlayErrorRecoveryTimerRef.current) {
+            clearTimeout(midPlayErrorRecoveryTimerRef.current);
+            midPlayErrorRecoveryTimerRef.current = null;
+        }
         if (overlayFallbackTimerRef.current) {
             clearTimeout(overlayFallbackTimerRef.current);
             overlayFallbackTimerRef.current = null;
@@ -1549,6 +1560,7 @@ export default function PlayerScreen() {
         setTorrentStats(null);
         lastBufferRateRef.current = 100;
         lastBufferEventMsRef.current = 0;
+        stallBufferHighWaterRef.current = 0;
         localInitialBufferSkippedRef.current = false;
         liveProgressStreakRef.current = 0;
         if (bufferingTimerRef.current) {
@@ -1593,6 +1605,8 @@ export default function PlayerScreen() {
     const errorDebounceRef = useRef(null);
     // Dedicated timer for initial-load auto-retries so onVlcBuffer updates never cancel it
     const autoRetryTimerRef = useRef(null);
+    // Dedicated timer for fast mid-play VLC error recovery without blocking initial auto-retry ordering
+    const midPlayErrorRecoveryTimerRef = useRef(null);
     // Counts how many times onVlcError has auto-retried the connection for the
     // current gateway stream (reset when URL changes or user manually retries).
     const autoRetryCountRef = useRef(0);
@@ -1606,6 +1620,8 @@ export default function PlayerScreen() {
     const handleCloseRef = useRef(null);
     // Prevents duplicate goBack calls when users tap back repeatedly.
     const isClosingRef = useRef(false);
+    // Late-bound ref for handleResumeStall (declared below onVlcError) to avoid TDZ.
+    const handleResumeStallRef = useRef(null);
 
     // Loading intro animations (pulse + controls — see effects below)
     const stremioPulseAnim = useRef(new Animated.Value(0)).current;
@@ -1633,6 +1649,10 @@ export default function PlayerScreen() {
         if (autoRetryTimerRef.current) {
             clearTimeout(autoRetryTimerRef.current);
             autoRetryTimerRef.current = null;
+        }
+        if (midPlayErrorRecoveryTimerRef.current) {
+            clearTimeout(midPlayErrorRecoveryTimerRef.current);
+            midPlayErrorRecoveryTimerRef.current = null;
         }
     }, []);
 
@@ -2167,6 +2187,7 @@ export default function PlayerScreen() {
 
                 // Pause torrent piece downloads to guarantee ZERO background internet data & ZERO disk storage usage
                 if (isLocalGatewayStreamUrl(activeUrl) && !trimModalOpenRef.current && !trimActiveRef.current) {
+                    gatewaySessionPausedRef.current = true;
                     pauseGatewaySession(activeUrl);
                 }
 
@@ -2175,6 +2196,7 @@ export default function PlayerScreen() {
                 backgroundGraceTimerRef.current = setTimeout(() => {
                     if (!trimModalOpenRef.current && !trimActiveRef.current) {
                         console.log('[PlayerScreen] Background grace period expired (10m), evicting gateway session');
+                        gatewaySessionPausedRef.current = false;
                         destroyGatewaySession(safeUrlRef.current);
                     }
                 }, 10 * 60 * 1000);
@@ -2200,6 +2222,7 @@ export default function PlayerScreen() {
 
                 // Resume gateway stream if local torrent
                 if (isLocalGatewayStreamUrl(activeUrl)) {
+                    gatewaySessionPausedRef.current = false;
                     resumeGatewaySession(activeUrl).catch(() => {});
                 }
 
@@ -2245,7 +2268,10 @@ export default function PlayerScreen() {
             // not rip the torrent session out from under the native trimmer.
             const unmountUrl = safeUrlRef.current;
             const unmountRouteId = routeIdRef.current;
-            if (!trimActiveRef.current && !externalPlayLaunchedRef.current) destroyGatewaySession(unmountUrl);
+            if (!trimActiveRef.current && !externalPlayLaunchedRef.current) {
+                gatewaySessionPausedRef.current = false;
+                destroyGatewaySession(unmountUrl);
+            }
             // FIX[1]: clear ALL timers on unmount — including errorDebounceRef
             // which was previously the only one not cleaned up.
             cancelErrorDebounce();
@@ -2327,9 +2353,10 @@ export default function PlayerScreen() {
         return unsubscribe;
     }, [navigation]);
 
-    // Inactivity gateway cleanup (20s pause grace before deselecting torrent pieces, 10m destroy)
+    // Inactivity gateway cleanup (60s pause grace before deselecting torrent pieces, 10m destroy)
     const prevIsPlayingForGatewayRef = useRef(isPlaying);
     const pauseGraceTimerRef = useRef(null);
+    const gatewaySessionPausedRef = useRef(false);
     useEffect(() => {
         const wasPlaying = prevIsPlayingForGatewayRef.current;
         prevIsPlayingForGatewayRef.current = isPlaying;
@@ -2342,11 +2369,15 @@ export default function PlayerScreen() {
             pauseGraceTimerRef.current = setTimeout(() => {
                 pauseGraceTimerRef.current = null;
                 if (!isPlayingRef.current && isMountedRef.current) {
+                    gatewaySessionPausedRef.current = true;
                     pauseGatewaySession(safeUrl);
                 }
-            }, 20_000);
+            }, 60_000);
             if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
-            inactivityTimerRef.current = setTimeout(() => destroyGatewaySession(safeUrl), 10 * 60 * 1000);
+            inactivityTimerRef.current = setTimeout(() => {
+                gatewaySessionPausedRef.current = false;
+                destroyGatewaySession(safeUrl);
+            }, 10 * 60 * 1000);
         } else if (isPlaying) {
             if (pauseGraceTimerRef.current) {
                 clearTimeout(pauseGraceTimerRef.current);
@@ -2356,7 +2387,8 @@ export default function PlayerScreen() {
                 clearTimeout(inactivityTimerRef.current);
                 inactivityTimerRef.current = null;
             }
-            if (!wasPlaying) {
+            if (!wasPlaying && gatewaySessionPausedRef.current) {
+                gatewaySessionPausedRef.current = false;
                 resumeGatewaySession(safeUrl).catch(() => {});
             }
         }
@@ -2943,6 +2975,11 @@ export default function PlayerScreen() {
             bufferingTimerRef.current = null;
         }
         isStallBufferingRef.current = false;
+        // Native VLC frequently emits bufferRate < 100 (e.g. 85-95) without a
+        // trailing 100 event when playback flows cleanly; clear stale low-water
+        // state whenever buffering finishes or live progress confirms playback.
+        lastBufferRateRef.current = 100;
+        stallBufferHighWaterRef.current = 0;
         if (resumeStallWatchdogRef.current) {
             clearTimeout(resumeStallWatchdogRef.current);
             resumeStallWatchdogRef.current = null;
@@ -3083,7 +3120,7 @@ export default function PlayerScreen() {
             : (savedPositionRef.current || 0);
 
         const effectiveDur = dur > 0 ? dur : getEffectiveDurationRef.current();
-        if (!initialSeekDoneRef.current && effectiveDur > 0) {
+        if (!initialSeekDoneRef.current && effectiveDur > 0 && !manualSeekPerformedRef.current) {
             if (targetPos > 2 && (effectiveDur <= 0 || targetPos < effectiveDur - 15)) {
                 pendingResumeTargetRef.current = targetPos;
                 if (dur > 0 && isVlcSeekableRef.current !== false) {
@@ -3158,6 +3195,7 @@ export default function PlayerScreen() {
         if (Math.abs(ct - prevProgressPos) > 0.05) {
             lastProgressPositionRef.current = ct;
             lastProgressRealTimeMsRef.current = Date.now();
+            stallBufferHighWaterRef.current = 0;
             if (
                 (isStallBufferingRef.current ||
                     (overlayDismissedRef.current &&
@@ -3180,6 +3218,9 @@ export default function PlayerScreen() {
         // hundred ms on progressive/torrent streams during smooth playback).
         if (progressStepSec > 0.05 && progressStepSec < 2.5) {
             liveProgressStreakRef.current += 1;
+            if (liveProgressStreakRef.current >= 2 && lastBufferRateRef.current < 100) {
+                lastBufferRateRef.current = 100;
+            }
         } else if (Math.abs(progressStepSec) > 0.05 || (Date.now() - lastAdvanceMs) > 700) {
             // Seek landing / time jump, or position frozen for real -> not live.
             liveProgressStreakRef.current = 0;
@@ -3460,11 +3501,11 @@ export default function PlayerScreen() {
         }
 
         const nowBufMs = Date.now();
-        if (
-            normalizedBufferRate > prevBufferRate ||
-            (normalizedBufferRate !== prevBufferRate && prevBufferRate >= 100) ||
-            normalizedBufferRate >= 100
-        ) {
+        if (normalizedBufferRate >= 100) {
+            stallBufferHighWaterRef.current = 100;
+            lastBufferEventMsRef.current = nowBufMs;
+        } else if (normalizedBufferRate >= stallBufferHighWaterRef.current + 3) {
+            stallBufferHighWaterRef.current = normalizedBufferRate;
             lastBufferEventMsRef.current = nowBufMs;
         }
 
@@ -3591,6 +3632,7 @@ export default function PlayerScreen() {
         if (overlayFallbackTimerRef.current) { clearTimeout(overlayFallbackTimerRef.current); overlayFallbackTimerRef.current = null; }
         if (overlayDismissTimerRef.current) { clearTimeout(overlayDismissTimerRef.current); overlayDismissTimerRef.current = null; }
         if (readyToPlayTimerRef.current) { clearTimeout(readyToPlayTimerRef.current); readyToPlayTimerRef.current = null; }
+        gatewaySessionPausedRef.current = false;
         destroyGatewaySession(safeUrl);
         setIsExiting(true);
         Animated.timing(exitOpacity, {
@@ -3808,6 +3850,7 @@ export default function PlayerScreen() {
                 if (newPlayableUrl) {
                     console.log('[PlayerScreen] Successfully refreshed stream URL:', newPlayableUrl);
                     if (safeUrl !== newPlayableUrl) {
+                        gatewaySessionPausedRef.current = false;
                         destroyGatewaySession(safeUrl);
                     }
                     prematureEndCountRef.current = 0;
@@ -3912,6 +3955,17 @@ export default function PlayerScreen() {
                 setIsBuffering(true);
             }
             startErrorDebounce();
+            const isLocalErrTarget = Boolean(safeUrl && (safeUrl.startsWith('file://') || safeUrl.startsWith('/') || safeUrl.startsWith('content://')));
+            if (!isLocalErrTarget && !midPlayErrorRecoveryTimerRef.current) {
+                const errorAtMs = Date.now();
+                midPlayErrorRecoveryTimerRef.current = setTimeout(() => {
+                    midPlayErrorRecoveryTimerRef.current = null;
+                    if (!isMountedRef.current || isClosingRef.current || isResolvingNextEpRef.current) return;
+                    if (lastProgressRealTimeMsRef.current < errorAtMs) {
+                        handleResumeStallRef.current?.(true);
+                    }
+                }, 3500);
+            }
             return;
         }
 
@@ -3997,6 +4051,28 @@ export default function PlayerScreen() {
         startErrorDebounce();
     }, [safeUrl, episodeKey, cancelErrorDebounce, startErrorDebounce, refreshCurrentStream, route.params, addons, resetInitialLoadState]);
 
+    const onVlcStopped = useCallback(() => {
+        if (
+            isClosingRef.current ||
+            isResolvingNextEpRef.current ||
+            !isPlayingRef.current ||
+            Boolean(autoNextCancelRef.current)
+        ) {
+            return;
+        }
+        const dur = getEffectiveDurationRef.current();
+        const ct = Math.max(seekPositionRef.current || 0, lastProgressTimeRef.current || 0);
+        if (dur > 0 && ct >= Math.max(0, dur - 3)) {
+            return;
+        }
+        console.warn('[PlayerScreen] VLC emitted Stopped unexpectedly while playing; recovering playback');
+        if (!hasReceivedProgressRef.current) {
+            onVlcError({ reason: 'vlc-stopped-before-start' });
+            return;
+        }
+        handleResumeStallRef.current?.(true);
+    }, [onVlcError]);
+
     // FIX[4]: retryPlayback now fully resets all seek/position refs so that
     // seekBy() always compounds from 0 after a retry, not from the old position.
     const retryPlayback = useCallback(() => {
@@ -4009,6 +4085,10 @@ export default function PlayerScreen() {
         if (prematureEndTimerRef.current) {
             clearTimeout(prematureEndTimerRef.current);
             prematureEndTimerRef.current = null;
+        }
+        if (midPlayErrorRecoveryTimerRef.current) {
+            clearTimeout(midPlayErrorRecoveryTimerRef.current);
+            midPlayErrorRecoveryTimerRef.current = null;
         }
         autoRetryCountRef.current = 0; // manual retry resets auto-retry budget
         autoRefreshCountRef.current = 0; // manual retry resets auto-refresh budget
@@ -4092,6 +4172,7 @@ export default function PlayerScreen() {
         seekTargetRef.current = preservedStartPos > 0 ? preservedStartPos : 0;
         isSeekingRef.current = false;
         manualSeekPerformedRef.current = false;
+        gatewaySessionPausedRef.current = false;
         autoRetryCountRef.current = 0; // new source = fresh auto-retry budget
         playbackRetryRef.current = NO_VLC_RETRY_STATE;
         prematureEndCountRef.current = 0;
@@ -4124,7 +4205,6 @@ export default function PlayerScreen() {
             isExiting,
             hasReceivedProgress: hasReceivedProgressRef.current,
             progressTicks: progressTicksRef.current,
-            nativeDuration: vlcNativeDurationRef.current,
         })) {
             return undefined;
         }
@@ -4147,7 +4227,6 @@ export default function PlayerScreen() {
                 isExiting,
                 hasReceivedProgress: hasReceivedProgressRef.current,
                 progressTicks: progressTicksRef.current,
-                nativeDuration: vlcNativeDurationRef.current,
             })) {
                 return;
             }
@@ -4172,6 +4251,7 @@ export default function PlayerScreen() {
         if (resumePos > 2) {
             savedPositionRef.current = resumePos;
             initialSeekDoneRef.current = false;
+            manualSeekPerformedRef.current = false;
             explicitStartTimeRef.current = resumePos;
             explicitStartConsumedRef.current = false;
             if (route.params?.startTime !== undefined) {
@@ -4200,70 +4280,97 @@ export default function PlayerScreen() {
         }
 
         const baselinePos = lastProgressTimeRef.current > 0 ? lastProgressTimeRef.current : seekPositionRef.current;
-        const stallRecoveryThresholdMs = isLocalFileRef.current ? 6000 : (Platform.isTV ? 20000 : 16000);
+        const stallDecision = evaluateStallRecoveryAction({
+            forceFullRemount,
+            isLocalFile: isLocalFileRef.current,
+            isTV: Platform.isTV,
+            nowMs: Date.now(),
+            lastProgressRealTimeMs: lastProgressRealTimeMsRef.current,
+            lastSeekIssuedMs: lastSeekIssuedMsRef.current || 0,
+            lastBufferEventMs: lastBufferEventMsRef.current || 0,
+            lastBufferRate: lastBufferRateRef.current,
+        });
 
-        if (!forceFullRemount) {
-            // Never interrupt active libVLC downloads with a soft seek nudge (which flushes
-            // libVLC's buffer and tears down the active HTTP socket). While bufferRate < 100
-            // or buffer events are still advancing, let libVLC refill cleanly and only reload
-            // if BOTH playback progress AND buffer refill stay completely frozen.
-            const nowStallMs = Date.now();
-            const sinceProgressMs = nowStallMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
-            const lastBufMs = lastBufferEventMsRef.current > 0
-                ? lastBufferEventMsRef.current
-                : Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
-            const sinceBufferMs = nowStallMs - lastBufMs;
-            const bufferActivelyRefilling = lastBufferRateRef.current < 100 && sinceBufferMs < stallRecoveryThresholdMs;
-
-            if (bufferActivelyRefilling || sinceProgressMs < stallRecoveryThresholdMs || sinceBufferMs < stallRecoveryThresholdMs) {
-                const remainingProgressMs = Math.max(0, stallRecoveryThresholdMs - sinceProgressMs);
-                const remainingBufferMs = Math.max(0, stallRecoveryThresholdMs - sinceBufferMs);
-                const waitMs = Math.max(2500, Math.min(stallRecoveryThresholdMs, Math.max(remainingProgressMs, remainingBufferMs)));
-                if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
-                resumeStallWatchdogRef.current = setTimeout(() => {
-                    resumeStallWatchdogRef.current = null;
-                    if (!isMountedRef.current || !isPlayingRef.current) return;
-                    const checkNowMs = Date.now();
-                    const checkSinceProgressMs = checkNowMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
-                    const checkSinceBufferMs = checkNowMs - (lastBufferEventMsRef.current || lastProgressRealTimeMsRef.current);
-                    const hasAdvanced = Math.abs(lastProgressTimeRef.current - baselinePos) > 0.25 &&
-                        checkSinceProgressMs < 2500;
-                    if (hasAdvanced || checkSinceProgressMs < 2500) {
-                        clearBufferingUi();
-                        return;
-                    }
-                    if (lastBufferRateRef.current < 100 && checkSinceBufferMs < stallRecoveryThresholdMs) {
-                        // Buffer is still actively filling — stay alive without remounting.
-                        handleResumeStall(false);
-                        return;
-                    }
-                    handleResumeStall(true);
-                }, waitMs);
-                return;
-            }
+        if (stallDecision.action === 'wait') {
+            if (resumeStallWatchdogRef.current) clearTimeout(resumeStallWatchdogRef.current);
+            resumeStallWatchdogRef.current = setTimeout(() => {
+                resumeStallWatchdogRef.current = null;
+                if (!isMountedRef.current || !isPlayingRef.current) return;
+                const checkNowMs = Date.now();
+                const checkSinceProgressMs = checkNowMs - Math.max(lastProgressRealTimeMsRef.current, lastSeekIssuedMsRef.current || 0);
+                const hasAdvanced = Math.abs(lastProgressTimeRef.current - baselinePos) > 0.25 &&
+                    checkSinceProgressMs < 2500;
+                if (hasAdvanced || checkSinceProgressMs < 2500) {
+                    clearBufferingUi();
+                    return;
+                }
+                const nextDecision = evaluateStallRecoveryAction({
+                    forceFullRemount: false,
+                    isLocalFile: isLocalFileRef.current,
+                    isTV: Platform.isTV,
+                    nowMs: checkNowMs,
+                    lastProgressRealTimeMs: lastProgressRealTimeMsRef.current,
+                    lastSeekIssuedMs: lastSeekIssuedMsRef.current || 0,
+                    lastBufferEventMs: lastBufferEventMsRef.current || 0,
+                    lastBufferRate: lastBufferRateRef.current,
+                });
+                if (nextDecision.action === 'wait') {
+                    // Buffer is making monotonic refill progress below ceiling — stay alive without remounting.
+                    handleResumeStall(false);
+                    return;
+                }
+                handleResumeStall(true);
+            }, stallDecision.waitMs);
+            return;
         }
 
-        // Socket is genuinely dead (both playback progress and buffer refill have been frozen
-        // for the full sustained window): apply Vega's decidePlaybackError discipline so we
+        // Socket is genuinely dead (or hit the hard wall-clock stall ceiling):
         // perform at most one controlled remount at the exact preserved timestamp per 60s
-        // of stable playback, never looping infinitely on a dead stream.
+        // of stable playback, then try a forced URL refresh before surfacing an error.
         if (resumeStallWatchdogRef.current) {
             clearTimeout(resumeStallWatchdogRef.current);
             resumeStallWatchdogRef.current = null;
         }
+        const remountResumePos = Math.max(
+            0,
+            seekPositionRef.current || baselinePos || savedPositionRef.current || 0
+        );
         const streamIdentity = effectiveVlcUrl || safeUrl;
         const recovery = decideVlcPlaybackRecovery(playbackRetryRef.current, streamIdentity, Date.now());
         if (recovery.action !== 'retry') {
+            const isGatewayTarget = isLocalGatewayStreamUrl(safeUrl) || GATEWAY_URL_PATTERN.test(safeUrl);
+            const hasRefreshSource = Boolean(
+                route.params?.targetProvider ||
+                route.params?.targetAddonId ||
+                (addons && addons.length > 0) ||
+                getInbuiltAddons().length > 0
+            );
+            if (!isLocalFileRef.current && !isGatewayTarget && hasRefreshSource && autoRefreshCountRef.current < MAX_AUTO_REFRESHES) {
+                autoRefreshCountRef.current += 1;
+                if (remountResumePos > 2) {
+                    savedPositionRef.current = remountResumePos;
+                    explicitStartTimeRef.current = remountResumePos;
+                    explicitStartConsumedRef.current = false;
+                    seekPositionRef.current = remountResumePos;
+                }
+                console.log('[PlayerScreen] Dead-stream remount budget exhausted; forcing stream URL refresh');
+                refreshCurrentStream(true).then((refreshed) => {
+                    if (!refreshed && isMountedRef.current) {
+                        startErrorDebounce(500);
+                    }
+                }).catch(() => {
+                    if (isMountedRef.current) {
+                        startErrorDebounce(500);
+                    }
+                });
+                return;
+            }
             console.warn('[PlayerScreen] Dead-stream recovery budget exhausted; escalating to playback error');
             startErrorDebounce(500);
             return;
         }
         playbackRetryRef.current = recovery.state;
 
-        const remountResumePos = Math.max(
-            0,
-            seekPositionRef.current || baselinePos || savedPositionRef.current || 0
-        );
         savedPositionRef.current = remountResumePos;
         if (remountResumePos > 2) {
             explicitStartTimeRef.current = remountResumePos;
@@ -4276,6 +4383,15 @@ export default function PlayerScreen() {
             explicitStartConsumedRef.current = false;
         }
         initialSeekDoneRef.current = remountResumePos <= 2;
+        manualSeekPerformedRef.current = false;
+        hasReceivedProgressRef.current = false;
+        progressTicksRef.current = 0;
+        vlcNativeDurationRef.current = 0;
+        isFirstFrameRenderedRef.current = false;
+        isSeekingRef.current = false;
+        liveProgressStreakRef.current = 0;
+        lastBufferRateRef.current = 100;
+        stallBufferHighWaterRef.current = 0;
         lastSeekIssuedMsRef.current = Date.now();
         lastProgressRealTimeMsRef.current = Date.now();
         lastBufferEventMsRef.current = Date.now();
@@ -4284,7 +4400,8 @@ export default function PlayerScreen() {
         setIsBuffering(true);
         setIsPlaying(true);
         setRetryKey((k) => k + 1);
-    }, [safeUrl, effectiveVlcUrl, clearBufferingUi, startErrorDebounce]);
+    }, [safeUrl, effectiveVlcUrl, clearBufferingUi, startErrorDebounce, refreshCurrentStream, route.params, addons]);
+    handleResumeStallRef.current = handleResumeStall;
 
     const startResumeStallWatchdog = useCallback(() => {
         if (resumeStallWatchdogRef.current) {
@@ -4505,6 +4622,7 @@ export default function PlayerScreen() {
         const target = clamp(base + deltaSec, 0, maxSeekTarget);
         const isBurstContinuation = pendingSeekTimerRef.current !== null || pendingSeekTargetRef.current !== null || isSeekingRef.current;
         manualSeekPerformedRef.current = true;
+        initialSeekDoneRef.current = true;
         pendingResumeTargetRef.current = 0;
         explicitStartTimeRef.current = null;
         explicitStartConsumedRef.current = true;
@@ -4863,6 +4981,7 @@ export default function PlayerScreen() {
         const maxSeekTarget = dur > 1 ? Math.max(0, dur - 1) : Math.max(0, dur - 0.25);
         const target = clamp(seconds, 0, maxSeekTarget);
         manualSeekPerformedRef.current = true;
+        initialSeekDoneRef.current = true;
         pendingResumeTargetRef.current = 0;
         explicitStartTimeRef.current = null;
         explicitStartConsumedRef.current = true;
@@ -5111,6 +5230,7 @@ export default function PlayerScreen() {
             clearTimeout(resumeStallWatchdogRef.current);
             resumeStallWatchdogRef.current = null;
         }
+        gatewaySessionPausedRef.current = false;
         destroyGatewaySession(safeUrl);
 
         // Animate exit to black, lock back to portrait + restore bars before navigating back
@@ -5222,6 +5342,7 @@ export default function PlayerScreen() {
                     // Keep the local gateway session alive for the external player rather than racing /api/destroy against /api/stream
                     externalPlayLaunchedRef.current = true;
                 } else if (isLocalGatewayStreamUrl(safeUrl) || GATEWAY_URL_PATTERN.test(safeUrl)) {
+                    gatewaySessionPausedRef.current = false;
                     destroyGatewaySession(safeUrl);
                 }
             }
@@ -5894,6 +6015,7 @@ export default function PlayerScreen() {
             isStreamSwitchPendingRef.current = true;
             setCanRevertPreviousStream(true);
             if (!isSameGatewayTorrentSession(safeUrl, streamUrl)) {
+                gatewaySessionPausedRef.current = false;
                 destroyGatewaySession(safeUrl);
             }
         }
@@ -5980,6 +6102,7 @@ export default function PlayerScreen() {
         }
         setProxiedStreamState({ rawKey: '', proxyUrl: '' });
         if (safeUrl && safeUrl !== snap.url && !isSameGatewayTorrentSession(safeUrl, snap.url)) {
+            gatewaySessionPausedRef.current = false;
             destroyGatewaySession(safeUrl);
         }
         const carryPos = Math.max(
@@ -6174,6 +6297,10 @@ export default function PlayerScreen() {
         if (prematureEndTimerRef.current) {
             clearTimeout(prematureEndTimerRef.current);
             prematureEndTimerRef.current = null;
+        }
+        if (midPlayErrorRecoveryTimerRef.current) {
+            clearTimeout(midPlayErrorRecoveryTimerRef.current);
+            midPlayErrorRecoveryTimerRef.current = null;
         }
         if (seekTimeoutRef.current) {
             clearTimeout(seekTimeoutRef.current);
@@ -7199,6 +7326,15 @@ export default function PlayerScreen() {
             prematureEndTimerRef.current = setTimeout(() => {
                 prematureEndTimerRef.current = null;
                 if (!isMountedRef.current) return;
+                hasReceivedProgressRef.current = false;
+                progressTicksRef.current = 0;
+                vlcNativeDurationRef.current = 0;
+                isFirstFrameRenderedRef.current = false;
+                isSeekingRef.current = false;
+                manualSeekPerformedRef.current = false;
+                pendingResumeTargetRef.current = savedPositionRef.current > 2 ? savedPositionRef.current : 0;
+                liveProgressStreakRef.current = 0;
+                lastBufferRateRef.current = 100;
                 setRetryKey((k) => k + 1);
             }, 1200);
             return;
@@ -7252,6 +7388,19 @@ export default function PlayerScreen() {
     const isLocalProxy = isLocalProxyUrl(effectiveVlcUrl);
     const isLocalGateway = isLocalGatewayStreamUrl(effectiveVlcUrl);
     const isLoopbackStream = isLocalGateway || isLocalProxy || isLoopbackStreamUrl(effectiveVlcUrl);
+
+    // Keep low-latency Wi-Fi lock active for ALL network playback (proxy, HLS, direct,
+    // and torrent gateway) while actively playing, preventing Wi-Fi power-save stalls.
+    useEffect(() => {
+        if (Platform.OS !== 'android') return undefined;
+        const mod = NativeModules?.LocalStreamProxyModule;
+        if (typeof mod?.setStreamingWifiLock !== 'function') return undefined;
+        const active = Boolean((isPlaying || isDraggingTimeline) && isNetworkStream && !isClosingRef.current);
+        try { mod.setStreamingWifiLock(active); } catch (_) {}
+        return () => {
+            try { mod.setStreamingWifiLock(false); } catch (_) {}
+        };
+    }, [isPlaying, isDraggingTimeline, isNetworkStream]);
     const vlcSource = useMemo(() => {
         const vlcInitOptions = isLoopbackStream
             ? buildVlcInitOptions(activeHeaders, isNetworkStream, { isLocalhost: true, isLocalProxy })
@@ -7364,6 +7513,7 @@ export default function PlayerScreen() {
                             onLoad={onVlcLoad}
                             onProgress={onVlcProgress}
                             onBuffering={onVlcBuffer}
+                            onStopped={onVlcStopped}
                             onEnd={onVlcEnd}
                             onError={onVlcError}
                         />

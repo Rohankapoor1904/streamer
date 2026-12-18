@@ -84,6 +84,10 @@ describe('BrandedSplash luminous Star boundary trace & zero-lag invariants', () 
     expect(splashSrc).not.toContain('innerLuminanceCircle');
     expect(splashSrc).not.toContain('exitLiftGlow');
     expect(splashSrc).toContain('splash-star.png');
+    expect(splashSrc).toContain('entranceProgress');
+    expect(splashSrc).toContain('depthEchoScale');
+    expect(splashSrc).toContain('SPARK2_OUTPUT_X');
+    expect(splashSrc).toContain('traceOuterGlow');
 
     const timingSpy = jest.spyOn(Animated, 'timing');
     const sequenceSpy = jest.spyOn(Animated, 'sequence');

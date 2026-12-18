@@ -67,19 +67,34 @@ const SPARK_INPUT_RANGE = Array.from({ length: VERTEX_COUNT + 1 }, (_, idx) => i
 const SPARK_OUTPUT_X = [...STAR_VERTICES.map((v) => v.x), STAR_VERTICES[0].x];
 const SPARK_OUTPUT_Y = [...STAR_VERTICES.map((v) => v.y), STAR_VERTICES[0].y];
 
-// Precompute smooth 25-stop trailing energy curve (~28% Star perimeter arc) per edge
+const HALF_VERTEX = Math.floor(VERTEX_COUNT / 2);
+const SPARK2_VERTICES = [
+  ...STAR_VERTICES.slice(HALF_VERTEX),
+  ...STAR_VERTICES.slice(0, HALF_VERTEX),
+];
+const SPARK2_OUTPUT_X = [...SPARK2_VERTICES.map((v) => v.x), SPARK2_VERTICES[0].x];
+const SPARK2_OUTPUT_Y = [...SPARK2_VERTICES.map((v) => v.y), SPARK2_VERTICES[0].y];
+
+// Precompute smooth 25-stop dual-wave trailing energy curve (~26% arc per wave, 180° apart)
+// with a subtle continuous rim floor so the Star's boundary outline stays crisp between sweeps.
 const EDGE_INPUT_RANGE = Array.from({ length: 25 }, (_, idx) => idx / 24);
+const computeWaveIntensity = (lag) => {
+  if (lag <= 0.26) {
+    return Math.pow(1 - lag / 0.26, 1.55);
+  }
+  if (lag >= 0.93) {
+    return Math.pow((lag - 0.93) / 0.07, 1.35) * 0.85;
+  }
+  return 0;
+};
 const EDGE_OUTPUT_CURVES = STAR_EDGES.map((_, idx) => {
   const centerPhase = (idx + 0.5) / VERTEX_COUNT;
   return EDGE_INPUT_RANGE.map((p) => {
-    const lag = (p - centerPhase + 1) % 1;
-    if (lag <= 0.28) {
-      return Number(Math.pow(1 - lag / 0.28, 1.65).toFixed(3));
-    }
-    if (lag >= 0.93) {
-      return Number((Math.pow((lag - 0.93) / 0.07, 1.4) * 0.85).toFixed(3));
-    }
-    return 0;
+    const lag1 = (p - centerPhase + 1) % 1;
+    const lag2 = (p - centerPhase + 0.5 + 1) % 1;
+    const w1 = computeWaveIntensity(lag1);
+    const w2 = computeWaveIntensity(lag2) * 0.82;
+    return Number(Math.min(1, 0.16 + Math.max(w1, w2) * 0.84).toFixed(3));
   });
 });
 
@@ -96,7 +111,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
 
   // Kept visible immediately at 1 for test contract and zero blank-frame boot
   const stageOpacity = useRef(new Animated.Value(1)).current;
-  const entranceScale = useRef(new Animated.Value(0.92)).current;
+  const entranceProgress = useRef(new Animated.Value(0)).current;
   const exitScale = useRef(new Animated.Value(1)).current;
 
   // Strictly two single-step monotonic loops without chained sequences
@@ -120,17 +135,17 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
   }, []);
 
   useEffect(() => {
-    const entranceAnim = Animated.timing(entranceScale, {
+    const entranceAnim = Animated.timing(entranceProgress, {
       toValue: 1,
-      duration: 260,
-      easing: Easing.out(Easing.cubic),
+      duration: 520,
+      easing: Easing.bezier(0.16, 1, 0.3, 1),
       useNativeDriver: true,
     });
 
     const traceLoop = Animated.loop(
       Animated.timing(traceDriver, {
         toValue: 1,
-        duration: 2400,
+        duration: 1850,
         easing: Easing.linear,
         useNativeDriver: true,
       })
@@ -139,7 +154,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
     const breathLoop = Animated.loop(
       Animated.timing(breathDriver, {
         toValue: 1,
-        duration: 2800,
+        duration: 2400,
         easing: Easing.linear,
         useNativeDriver: true,
       })
@@ -161,14 +176,13 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       traceLoopRef.current = null;
       breathLoopRef.current = null;
     };
-  }, [entranceScale, traceDriver, breathDriver]);
+  }, [entranceProgress, traceDriver, breathDriver]);
 
   useEffect(() => {
     if (!isReady || exitTriggeredRef.current) return undefined;
     exitTriggeredRef.current = true;
 
-    // Free 100% of GPU compositing immediately for the 340ms exit handoff
-    entranceAnimRef.current?.stop?.();
+    // Free loop compositing for the 340ms exit handoff while letting any in-flight entrance settle
     traceLoopRef.current?.stop?.();
     breathLoopRef.current?.stop?.();
 
@@ -204,6 +218,41 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
     };
   }, [isReady, stageOpacity, exitScale]);
 
+  const entranceInterpolations = useMemo(() => {
+    const starScale = entranceProgress.interpolate({
+      inputRange: [0, 0.65, 1],
+      outputRange: [0.34, 1.055, 1],
+    });
+    const starOpacity = entranceProgress.interpolate({
+      inputRange: [0, 0.22, 0.72, 1],
+      outputRange: [0.12, 0.62, 0.96, 1],
+    });
+    const depthEchoScale = entranceProgress.interpolate({
+      inputRange: [0, 0.6, 1],
+      outputRange: [0.22, 0.94, 1.18],
+    });
+    const depthEchoOpacity = entranceProgress.interpolate({
+      inputRange: [0, 0.28, 0.75, 1],
+      outputRange: [0, 0.34, 0.14, 0],
+    });
+    const boundaryOpacity = entranceProgress.interpolate({
+      inputRange: [0, 0.2, 0.62, 1],
+      outputRange: [0.18, 0.55, 1, 1],
+    });
+    const ambientOpacity = entranceProgress.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0.35, 1],
+    });
+    return {
+      starScale,
+      starOpacity,
+      depthEchoScale,
+      depthEchoOpacity,
+      boundaryOpacity,
+      ambientOpacity,
+    };
+  }, [entranceProgress]);
+
   const traceInterpolations = useMemo(() => {
     const edgeGlowOpacities = EDGE_OUTPUT_CURVES.map((outputRange) =>
       traceDriver.interpolate({
@@ -219,17 +268,25 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       inputRange: SPARK_INPUT_RANGE,
       outputRange: SPARK_OUTPUT_Y,
     });
-    return { edgeGlowOpacities, sparkX, sparkY };
+    const spark2X = traceDriver.interpolate({
+      inputRange: SPARK_INPUT_RANGE,
+      outputRange: SPARK2_OUTPUT_X,
+    });
+    const spark2Y = traceDriver.interpolate({
+      inputRange: SPARK_INPUT_RANGE,
+      outputRange: SPARK2_OUTPUT_Y,
+    });
+    return { edgeGlowOpacities, sparkX, sparkY, spark2X, spark2Y };
   }, [traceDriver]);
 
   const breathInterpolations = useMemo(() => {
     const starBreathOpacity = breathDriver.interpolate({
       inputRange: [0, 0.5, 1],
-      outputRange: [0.92, 1, 0.92],
+      outputRange: [0.94, 1, 0.94],
     });
     const starBreathScale = breathDriver.interpolate({
       inputRange: [0, 0.5, 1],
-      outputRange: [0.985, 1.03, 0.985],
+      outputRange: [0.985, 1.035, 0.985],
     });
     return { starBreathOpacity, starBreathScale };
   }, [breathDriver]);
@@ -265,8 +322,11 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
       style={[styles.container, { backgroundColor: bg, opacity: stageOpacity }]}
       accessibilityLabel="Loading"
     >
-      {/* Layer 1: Static non-scaling fullscreen ambient backlight (no round circle behind star) */}
-      <View pointerEvents="none" style={styles.ambientWrap}>
+      {/* Layer 1: Fullscreen ambient backlight rising as star emerges from background */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.ambientWrap, { opacity: entranceInterpolations.ambientOpacity }]}
+      >
         <LinearGradient
           colors={backlightColors}
           locations={[0.14, 0.34, 0.5, 0.66, 0.86]}
@@ -274,39 +334,66 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
           end={{ x: 0.5, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
-      </View>
+      </Animated.View>
 
-      {/* Layer 2: Exact App-Icon Star Emblem + Luminous Boundary Trace */}
+      {/* Depth echo star: expands behind the main emblem as it surges from background to front */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.starDepthEchoWrap,
+          {
+            opacity: entranceInterpolations.depthEchoOpacity,
+            transform: [
+              { scale: exitScale },
+              { scale: entranceInterpolations.depthEchoScale },
+            ],
+          },
+        ]}
+      >
+        <Image
+          source={SPLASH_STAR_IMAGE}
+          style={[styles.starIconImage, { tintColor: primary }]}
+          resizeMode="contain"
+        />
+      </Animated.View>
+
+      {/* Layer 2: Exact App-Icon Star Emblem + Enhanced Dual-Wave Boundary Trace */}
       <Animated.View
         style={[
           styles.starStage,
           {
-            opacity: breathInterpolations.starBreathOpacity,
+            opacity: entranceInterpolations.starOpacity,
             transform: [
               { scale: exitScale },
-              { scale: entranceScale },
+              { scale: entranceInterpolations.starScale },
               { scale: breathInterpolations.starBreathScale },
             ],
           },
         ]}
       >
-        <View style={styles.starBodyWrap} pointerEvents="none">
+        <Animated.View
+          style={[styles.starBodyWrap, { opacity: breathInterpolations.starBreathOpacity }]}
+          pointerEvents="none"
+        >
           <Image
             source={SPLASH_STAR_IMAGE}
             style={[styles.starIconImage, { tintColor: starFillColor }]}
             resizeMode="contain"
           />
-        </View>
+        </Animated.View>
 
-        {/* Flowing glowing boundary energy trace hugging the exact app-icon contour */}
-        <View style={styles.starBodyWrap} pointerEvents="none">
+        {/* Flowing dual-wave glowing boundary energy trace hugging the exact app-icon contour */}
+        <Animated.View
+          style={[styles.starBodyWrap, { opacity: entranceInterpolations.boundaryOpacity }]}
+          pointerEvents="none"
+        >
           {STAR_EDGES.map((edge, idx) => (
             <Animated.View
               key={`trace-${edge.id}`}
               style={[
                 styles.traceEdgeWrap,
                 {
-                  width: edge.length + 3,
+                  width: edge.length + 4,
                   opacity: traceInterpolations.edgeGlowOpacities[idx],
                   transform: [
                     { translateX: edge.midX },
@@ -316,6 +403,15 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
                 },
               ]}
             >
+              <View
+                style={[
+                  styles.traceOuterGlow,
+                  {
+                    width: edge.length + 6,
+                    backgroundColor: primary,
+                  },
+                ]}
+              />
               <View
                 style={[
                   styles.traceSoftGlow,
@@ -337,7 +433,7 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
             </Animated.View>
           ))}
 
-          {/* Gliding luminous leading comet spark along exact icon contour */}
+          {/* Gliding dual luminous leading comet sparks along exact icon contour */}
           <Animated.View
             style={[
               styles.sparkWrap,
@@ -350,10 +446,30 @@ export default function BrandedSplash({ theme, isReady = false, onExitComplete }
             ]}
           >
             <View style={[styles.sparkHalo, { backgroundColor: sparkHaloColor }]}>
-              <View style={styles.sparkCore} />
+              <View style={[styles.sparkMid, { backgroundColor: traceCoreColor }]}>
+                <View style={styles.sparkCore} />
+              </View>
             </View>
           </Animated.View>
-        </View>
+
+          <Animated.View
+            style={[
+              styles.sparkWrap,
+              {
+                transform: [
+                  { translateX: traceInterpolations.spark2X },
+                  { translateY: traceInterpolations.spark2Y },
+                ],
+              },
+            ]}
+          >
+            <View style={[styles.sparkHalo, { backgroundColor: sparkHaloColor }]}>
+              <View style={[styles.sparkMid, { backgroundColor: traceCoreColor }]}>
+                <View style={styles.sparkCore} />
+              </View>
+            </View>
+          </Animated.View>
+        </Animated.View>
       </Animated.View>
     </Animated.View>
   );
@@ -367,6 +483,13 @@ const styles = StyleSheet.create({
   },
   ambientWrap: {
     ...StyleSheet.absoluteFillObject,
+  },
+  starDepthEchoWrap: {
+    position: 'absolute',
+    width: STAR_STAGE_SIZE,
+    height: STAR_STAGE_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   starStage: {
     width: STAR_STAGE_SIZE,
@@ -385,15 +508,21 @@ const styles = StyleSheet.create({
   },
   traceEdgeWrap: {
     position: 'absolute',
-    height: 8,
+    height: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  traceOuterGlow: {
+    position: 'absolute',
+    height: 9,
+    borderRadius: 4.5,
+    opacity: 0.2,
+  },
   traceSoftGlow: {
     position: 'absolute',
-    height: 5.5,
-    borderRadius: 2.75,
-    opacity: 0.28,
+    height: 4.8,
+    borderRadius: 2.4,
+    opacity: 0.46,
   },
   traceCoreStroke: {
     position: 'absolute',
@@ -402,15 +531,22 @@ const styles = StyleSheet.create({
   },
   sparkWrap: {
     position: 'absolute',
-    width: 14,
-    height: 14,
+    width: 18,
+    height: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sparkHalo: {
-    width: 13,
-    height: 13,
-    borderRadius: 6.5,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sparkMid: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -2,6 +2,51 @@
 
 ---
 
+## 🚀 Release v1.3.14 (Build 1314) — 2026-12-18 (UI Polish, Splash Animation, OTA Server Switch & Streaming Resilience)
+
+**Type:** Bottom Sheet Layout Fix, Splash Depth & Boundary Animation Upgrade, OTA Endpoint Update, Signed APK Release & Bot Server OTA Publish (`--ota-only`)
+**Focus:**
+1. **Discover Sort & Filter / CW Bottom Sheet Fix (`src/screens/DiscoverScreen.js`, `src/components/AnimatedSheetModal.js`)**:
+   - **Root Cause:** `styles.modalContent` in `DiscoverScreen.js` set `height: '65%'` inside `AnimatedSheetModal`'s `sheetContentWrap` (`height: auto`), causing Yoga layout to collapse the sheet to ~58% height aligned to the top of the wrapper, leaving a gap below the sheet and clipping filter chips (`Oldest First`) in half.
+   - **Fix:** Removed fixed `height: '65%'` from `styles.modalContent`, computed numeric `maxHeight: Math.round(windowHeight * 0.85)` via `useWindowDimensions()`, added `style={{ flexShrink: 1 }}` (`nestedScrollEnabled`, `bounces={false}`) on the filter `ScrollView`, added `paddingBottom: 28` on `renderCwMenuModal`, and added `maxHeight: '92%'` + `flexShrink: 1` to `AnimatedSheetModal`'s `sheetContentWrap`.
+2. **Startup Star Splash Depth & Boundary Animation (`src/components/BrandedSplash.js`)**:
+   - Replaced the near-static `0.92 -> 1` (`260ms`) entrance with a `520ms` `entranceProgress` (`0 -> 1`, `Easing.bezier(0.16, 1, 0.3, 1)`, `useNativeDriver: true`) scaling the star from background depth (`0.34 -> 1.055 -> 1`) with an expanding `SPLASH_STAR_IMAGE` depth echo (`depthEchoScale`/`depthEchoOpacity`) and rising ambient backlight, while keeping `entranceAnim` uninterrupted across early `isReady` handoffs.
+   - Upgraded `EDGE_OUTPUT_CURVES` to a `1850ms` dual-wave symmetric perimeter sweep (180° opposite energy arcs over a `0.16` continuous rim floor), added a `traceOuterGlow` halo layer, and added a second opposite-phase leading comet spark (`SPARK2_OUTPUT_X`/`SPARK2_OUTPUT_Y`) with `sparkMid` bloom while preserving the `<= 2` linear native-driver loop invariant.
+3. **OTA Server Endpoint Update & `v1.3.14` Release (`src/utils/AppUpdateService.js`, `scripts/publish_release.js`, `package.json`, `app.json`, `android/app/build.gradle`, `release-notes/v1.3.14.md`)**:
+   - Switched `BOT_SERVER_UPDATE_CHECK_URL`, `UPDATE_HOST_RULES`, `OTA_HOST`, and OTA unit test assertions from `1e4fecb5.glacierhosting.org` to the active bot server `b5cf2c80.glacierhosting.org`.
+   - Bumped version to `1.3.14` (`versionCode: 1314`).
+4. **Verification**:
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `npx jest --forceExit --no-coverage --maxWorkers=2`: `109/109` test suites passed, `1064/1064` tests passed.
+   - `powershell -ExecutionPolicy Bypass -File .\build_release.ps1`: `BUILD SUCCESSFUL in 4m 4s`; verified `bundle=4915420` bytes and `resTtf=25` across all 5 signed APKs.
+   - `npm run release:ota` (`--ota-only`): `HTTP 200` upload for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` to `https://b5cf2c80.glacierhosting.org`; verified `GET /api/streamer/update/check` and `HTTP/1.1 206 Partial Content` (`bytes 0-3/73387787`) on `download?abi=arm64-v8a`.
+
+---
+
+## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-14 (Player & Provider Sandbox Connection Resilience Fix)
+
+**Type:** Provider Sandbox Stability, Native Stream Proxy Redirect & Range Recovery, Player Buffering/Stall State Machine, Dynamic Torrent Read-Ahead & Signed Release APK Build
+**Focus:**
+1. **Provider Sandbox Recovery, Worker Resilience & Concurrency (`src/components/ProviderSandboxHost.js`, `src/lib/sandbox/sandboxBridge.js`, `src/lib/sandbox/runtime/sandboxDocument.ts`, `src/lib/sandbox/generated/sandboxRuntime.generated.js`, `src/utils/wafResolver.js`)**:
+   - Fixed `ProviderSandboxHost.requestReload` to bump `reloadKey` (remounting the inline HTML WebView) instead of calling `webViewRef.current.reload()`, which previously loaded the synthetic `https://provider-sandbox.invalid/` URL over the network and permanently broke `ready`; memoized `SANDBOX_SOURCE` at module scope and added `sandboxBridge.detachForReload()` so queued invokes triggered during remount are preserved instead of rejected.
+   - Increased `MAX_ACTIVE_INVOKES` from `3` to `8` in `sandboxBridge.js` to avoid premature queue starvation behind slow providers, tracked `startFailed` on 10s startup timeout so subsequent invokes automatically remount a wedged WebView (guarded by 15s cooldown), and raised `MAX_WAF_WAITERS` from `4` to `10` in `wafResolver.js`.
+   - Added `__sandboxDead` health tracking to pooled workers in `sandboxDocument.ts`, added `AbortController` to inline fallback scope, added runtime `blobWorkersBroken` detection so failed `new Worker(blobUrl)` executes automatically drain `warmPool` and retry transparently in `createInlineWorker()`, and regenerated `sandboxRuntime.generated.js`.
+2. **LocalStreamProxyModule Redirects, Throttling & Parallel Fallback (`android/app/src/main/java/com/rohan/admclone/LocalStreamProxyModule.kt`)**:
+   - Added `rememberResolvedUrl` and `resolveRequestTarget` on `UrlProbeState` to persist post-redirect CDN URLs across upstream reconnects, bounded chunks, and parallel range workers (stripping origin `Authorization`/`Cookie` headers on cross-host redirects and clearing `resolvedUrl` on 401/403/404/410 to retry origin).
+   - Required `queue.size < 16` and two consecutive slow windows (`consecutiveSlowWindows >= 2`, or `< 450 KB/s` with `queue.size < 8`) before canceling a healthy single socket to upgrade to parallel HTTP/1.1 chunks.
+   - Tracked `deliveredPos` (`AtomicLong`) and `socketWriteFailed` inside `streamParallelChunks`; upstream parallel failures after initial bytes are written now call `markUnsuitable(urlState)` and seamlessly resume via `streamSingleRangeFallback` from the exact last flushed byte instead of dropping VLC's open loopback socket.
+3. **Player Buffering State, Mid-Play Error Recovery & Torrent Read-Ahead (`src/screens/PlayerScreen.js`, `nodejs-assets/nodejs-project/torrent-gateway.js`)**:
+   - Reset `lastBufferRateRef.current = 100` inside `clearBufferingUi()` and on confirmed advancing progress ticks (`liveProgressStreakRef.current >= 2`) so stale `< 100` reports no longer force false buffering spinners on pause/resume, AppState return, or dead-socket checks.
+   - Reset per-instance VLC lifecycle refs (`hasReceivedProgressRef`, `progressTicksRef`, `vlcNativeDurationRef`, `isFirstFrameRenderedRef`, `isSeekingRef`, `liveProgressStreakRef`, `lastBufferRateRef`) on controlled `retryKey` remounts in `handleResumeStall` and premature `onVlcEnd`.
+   - Added dedicated `midPlayErrorRecoveryTimerRef` (3.5s) on mid-play `onVlcError` when playback freezes, protected custom-header (`Authorization`/`Cookie`/`Referer`/`Origin`) proxy registrations with a `6500ms` fallback window in `PlayerScreen.js`, and updated `torrent-gateway.js` `streamFile` to advance `setReadAheadWindow` dynamically on sequential `data` chunks.
+   - Added `WIFI_MODE_FULL_LOW_LATENCY` (API 29+), `ConnectivityManager.NetworkCallback` pool & DNS eviction, 30s NAT-safe `ConnectionPool`, 8s/15s timeouts, 10s HTTP/2 ping, `hasActiveIpv4Route` + 45s DNS cache, and HLS `.m3u8` manifest/segment proxying in `LocalStreamProxyModule.kt` and `ProviderHttpModule.kt`, wired `setStreamingWifiLock` + `.m3u8` proxy routing + `--adaptive-logic=nearoptimal` in `PlayerScreen.js` / `playerHelpers.js`, and capped consumer Wi-Fi NAT pressure in `torrent-gateway.js` (`maxConns: 45/72`, per-torrent `55`).
+4. **Verification**:
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `npx jest --forceExit --no-coverage --maxWorkers=2`: `108/108` test suites passed, `1049/1049` tests passed (including new `__tests__/unit/playerAndSandboxConnectionResilience.test.js` with `8/8` tests).
+   - `powershell -ExecutionPolicy Bypass -File .\build_release.ps1` (signed via `android/app/Your_Key.jks` through gitignored `.gradle/gradle.properties`): `BUILD SUCCESSFUL` in `2m 21s`; built & verified `bundle=4900600` bytes and `resTtf=25` across all 5 APKs (`app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`, `app-universal-release.apk`, `app-x86-release.apk`, `app-x86_64-release.apk`).
+
+---
+
 ## 🛠️ Unreleased Work (Verified Local Suite) — 2026-12-08 (Mid-Play Buffering Loop & Vega Parity Fix)
 
 **Type:** Player Buffering Stability, libVLC Read-Ahead Caching, Proxy Read-Ahead & Dead-Socket Recovery (No APK Build/Deploy)

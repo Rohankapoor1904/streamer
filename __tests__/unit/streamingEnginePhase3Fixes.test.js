@@ -103,18 +103,19 @@ describe('Phase 3 Fix 3: LocalStreamProxyModule.kt streaming fixes', () => {
     expect(ktSrc).toContain('private const val OUTPUT_BUFFER_BYTES = 64 * 1024');
     expect(ktSrc).toContain('private class BufferedFlushTracker');
     expect(ktSrc).toContain('flushTracker.writeAndMaybeFlush(output, buffer, read)');
-    expect(ktSrc).toMatch(/output\.write\(bytes\)\s+output\.flush\(\)/);
+    expect(ktSrc).toMatch(/output\.write\((bytes|buffer)/);
+    expect(ktSrc).toContain('output.flush()');
   });
 
   test('tunes parallel upgrade threshold, connection count, and chunk sizes for responsiveness', () => {
     expect(ktSrc).toContain('private const val MAX_CONNECTIONS = 4');
-    expect(ktSrc).toContain('private const val SLOW_BYTES_PER_SECOND = 1_800_000L');
-    expect(ktSrc).toContain('private const val FIRST_CHUNK_BYTES = 512 * 1024');
+    expect(ktSrc).toContain('private const val SLOW_BYTES_PER_SECOND = 650_000L');
+    expect(ktSrc).toContain('private const val FIRST_CHUNK_BYTES = 256 * 1024');
     expect(ktSrc).toContain('private const val MAX_CHUNK_BYTES = 2 * 1024 * 1024');
   });
 
   test('cancels superseded large streams cleanly and bounds workerExecutor and urlStates', () => {
-    expect(ktSrc).toContain('private val activeLargeStreams = ConcurrentHashMap<String, AtomicBoolean>()');
+    expect(ktSrc).toContain('private val activeLargeStreams = ConcurrentHashMap<String, MutableList<ActiveStreamHandle>>()');
     expect(ktSrc).toContain('private const val WORKER_POOL_THREADS = 12');
     expect(ktSrc).toContain('Executors.newFixedThreadPool(WORKER_POOL_THREADS)');
     expect(ktSrc).toContain('private const val MAX_URL_STATES = 64');

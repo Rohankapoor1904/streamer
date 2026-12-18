@@ -70,3 +70,5 @@ All commands should be executed inside `D:\streamer\adm\`:
 | Publish Release | `$env:GITHUB_TOKEN="..."; npm run release` (notes in `release-notes/v<version>.md`, dry run: `npm run release:dry`) |
 | Device Logs (Logcat) | `& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" logcat -d -s ReactNativeJS AndroidRuntime VideoTrimmer` |
 | Connected ADB Devices | `& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" devices -l` |
+
+- **Release Signing Keystore:** Release builds sign with `android/app/Your_Key.jks` using `ADM_UPLOAD_*` Gradle properties configured in the gitignored `.gradle/gradle.properties` (`GRADLE_USER_HOME` set automatically by `.\build_release.ps1`). Do not commit keystore credentials or fall back to debug signing for release APKs.

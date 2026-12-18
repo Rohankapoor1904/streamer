@@ -348,6 +348,19 @@ export const extractBaseMediaId = (id) => {
     return str;
 };
 
+const mergeAddonStreamHeaders = (stream) => {
+    const proxyHeaders = stream?.behaviorHints?.proxyHeaders?.request;
+    const directHeaders = stream?.headers;
+    const hasProxyHeaders = Boolean(proxyHeaders && typeof proxyHeaders === 'object' && !Array.isArray(proxyHeaders));
+    const hasDirectHeaders = Boolean(directHeaders && typeof directHeaders === 'object' && !Array.isArray(directHeaders));
+    if (!hasProxyHeaders && !hasDirectHeaders) return undefined;
+    const merged = {
+        ...(hasProxyHeaders ? proxyHeaders : {}),
+        ...(hasDirectHeaders ? directHeaders : {}),
+    };
+    return Object.keys(merged).length > 0 ? merged : undefined;
+};
+
 export const fetchStreamsFromAddon = async (addon, type, id, season, episode, signal) => {
     // Hoist queryId and cacheKey before the try block so the outer catch can
     // safely call inflightRequests.delete(cacheKey) without a ReferenceError.
@@ -385,7 +398,12 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
                 gatewayIp: addon?.gatewayIp,
                 signal,
             });
-            const normalized = Array.isArray(streams) ? streams : [];
+            const normalized = Array.isArray(streams)
+                ? streams.map((stream) => {
+                    const normalizedHeaders = mergeAddonStreamHeaders(stream);
+                    return normalizedHeaders ? { ...stream, headers: normalizedHeaders } : stream;
+                })
+                : [];
             if (normalized.length > 0 && !signal?.aborted) {
                 setCachedResponse(cacheKey, normalized);
             }
@@ -551,10 +569,14 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
             });
 
             // Tag every playable stream with the addon name so the UI can tab/filter them.
-            const mappedStreams = parsedStreams.map((stream, idx) => ({
-                ...stream,
-                addonName: addon.name,
-                addonId: addon.id,
+            const mappedStreams = parsedStreams.map((stream, idx) => {
+                const normalizedHeaders = mergeAddonStreamHeaders(stream);
+
+                return {
+                    ...stream,
+                    ...(normalizedHeaders ? { headers: normalizedHeaders } : {}),
+                    addonName: addon.name,
+                    addonId: addon.id,
                 // Preserve the original order this stream appears in the addon's response.
                 addonOrder: idx,
                 title: stream.title || stream.description || 'Unknown Stream',
@@ -579,7 +601,8 @@ export const fetchStreamsFromAddon = async (addon, type, id, season, episode, si
                 isCached: !!(stream.behaviorHints?.cached),
                 seeders: extractSeeders(stream.title || stream.description || ''),
                 debridTag: extractDebridProvider(stream.name || ''),
-            }));
+                };
+            });
 
             if (mappedStreams.length > 0) {
                 setCachedResponse(cacheKey, mappedStreams);

@@ -19,7 +19,7 @@ const TV_PROGRESS_THROTTLE_MS = 500;
 const MOBILE_PROGRESS_THROTTLE_MS = 250;
 const BUFFERING_DEBOUNCE_MS = 1500;
 const SEEK_COALESCE_DEBOUNCE_MS = 180;
-const SEEK_BUFFER_GRACE_MS = 450;
+const SEEK_BUFFER_GRACE_MS = 1200;
 const SEEK_SETTLE_TIMEOUT_MS = 5000;
 const POST_SEEK_STALL_COOLDOWN_MS = 12000;
 const PROGRESS_LIVENESS_WINDOW_MS = 1400;
@@ -61,14 +61,14 @@ const DEFAULT_VLC_USER_AGENT =
 // TV: skip the NDK mediacodec path - it is often blocklisted on Android TV
 // devices and causes VLC to stall silently in decoder init, never firing
 // onProgress. Use the JNI path + avcodec SW fallback which is universally
-// available on TV SoCs. Remote streams use 8000ms network caching (matching
-// Vega's minBufferMs: 8000 cushion) so minor CDN jitter never empties the
-// read-ahead buffer. Aggressive frame-skipping / clock-jitter flags are omitted
-// so variable-bitrate streams and seeks never drop keyframes.
+// available on TV SoCs. Remote streams use 5000ms network caching so minor CDN
+// jitter never empties the read-ahead buffer while keeping start & seek recovery
+// responsive. Aggressive frame-skipping / clock-jitter flags are omitted so
+// variable-bitrate streams and seeks never drop keyframes.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
-    '--network-caching=8000',
-    '--live-caching=8000',
+    '--network-caching=5000',
+    '--live-caching=5000',
     '--file-caching=3000',
     '--prefetch-buffer-size=16384',
     '--prefetch-read-size=1048576',
@@ -76,16 +76,16 @@ const TV_VLC_OPTIONS = [
 ];
 
 // Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// Remote streams use 8000ms network caching (matching Vega's minBufferMs: 8000 cushion);
-// loopback proxy / local gateway streams tune caching to 3000-5000ms in buildVlcInitOptions
-// to balance deep read-ahead against responsive HTTP Range seeks.
+// Remote streams use 5000ms network caching; loopback proxy streams use lighter caching
+// (2500-3500ms) since LocalStreamProxyModule already maintains a native read-ahead queue,
+// and local gateway streams tune caching to 3000-3500ms for responsive HTTP Range seeks.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_jni,mediacodec_ndk,all',
-    '--network-caching=8000',
-    '--live-caching=8000',
+    '--network-caching=5000',
+    '--live-caching=5000',
     '--file-caching=3000',
-    '--prefetch-buffer-size=32768',
-    '--prefetch-read-size=2097152',
+    '--prefetch-buffer-size=16384',
+    '--prefetch-read-size=1048576',
     '--input-fast-seek',
 ];
 
@@ -113,14 +113,10 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
     const cookie = pick('cookie');
 
     const base = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
-    const loopbackNetworkCaching = isLocalProxy
-        ? (Platform.isTV ? '5000' : '4000')
-        : (Platform.isTV ? '3500' : '3000');
-    const loopbackFileCaching = isLocalProxy
-        ? (Platform.isTV ? '2500' : '2000')
-        : (Platform.isTV ? '2000' : '1500');
-    const loopbackPrefetchBuffer = isLocalProxy ? '16384' : '16384';
-    const loopbackPrefetchRead = isLocalProxy ? '1048576' : '1048576';
+    const loopbackNetworkCaching = Platform.isTV ? '4500' : '4000';
+    const loopbackFileCaching = Platform.isTV ? '2500' : '2000';
+    const loopbackPrefetchBuffer = '16384';
+    const loopbackPrefetchRead = '1048576';
 
     const options = isLocalhost
         ? base.map((opt) => {
@@ -145,6 +141,7 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
 
     if (isNetwork) {
         options.push('--http-reconnect');
+        options.push('--adaptive-logic=nearoptimal');
         // Native LocalStreamProxyModule injects upstream headers directly; avoid
         // sending external Referer/Cookie/User-Agent flags to loopback.
         if (!isLocalProxy) {
@@ -159,10 +156,6 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
         }
     }
 
-    // The VLC library has an off-by-one bug (it loops size-1 times) so the real
-    // last option is always dropped. This sacrificial entry keeps every option
-    // above effective without patching the library source.
-    options.push('--verbose=-1');
     return options;
 };
 
@@ -1090,7 +1083,10 @@ const getInitialConnectTimeoutMs = ({ isLocalFile = false, isGatewayUrl = false,
 
 /**
  * Returns true only when VLC has been actively attempting to start initial playback
- * with no metadata duration, no progress ticks, and no active error or switch lock.
+ * with no progress ticks and no active error or switch lock. Receiving container
+ * metadata duration (`nativeDuration > 0`) alone does NOT prove playback started,
+ * and fallback overlay dismissal (`overlayDismissed`) before frame 1 still keeps
+ * the watchdog armed until real progress arrives.
  */
 const shouldTriggerInitialConnectTimeout = ({
     showInitialLoad = false,
@@ -1103,12 +1099,75 @@ const shouldTriggerInitialConnectTimeout = ({
     isExiting = false,
     hasReceivedProgress = false,
     progressTicks = 0,
-    nativeDuration = 0,
 } = {}) => {
-    if (!showInitialLoad || overlayDismissed || !isReadyToPlay || !hasUrl || !isPlaying) return false;
+    if (!isReadyToPlay || !hasUrl || !isPlaying) return false;
     if (hasError || isResolvingNextEp || isExiting) return false;
-    if (hasReceivedProgress || progressTicks > 0 || nativeDuration > 0) return false;
+    if (hasReceivedProgress || progressTicks > 0) return false;
+    if (!showInitialLoad && !overlayDismissed) return false;
     return true;
+};
+
+/**
+ * Evaluates whether a stalled mid-play state should wait for active buffer refill
+ * or escalate immediately to a full VLC remount, enforcing a hard wall-clock
+ * ceiling from when progress last moved so oscillating bufferRate events cannot
+ * postpone recovery indefinitely.
+ */
+const evaluateStallRecoveryAction = ({
+    forceFullRemount = false,
+    isLocalFile = false,
+    isTV = false,
+    nowMs = Date.now(),
+    lastProgressRealTimeMs = 0,
+    lastSeekIssuedMs = 0,
+    lastBufferEventMs = 0,
+    lastBufferRate = 100,
+} = {}) => {
+    const stallRecoveryThresholdMs = isLocalFile ? 6000 : (isTV ? 20000 : 16000);
+    const maxTotalStallMs = isLocalFile ? 8000 : (isTV ? 28000 : 22000);
+    const baselineProgressMs = Math.max(lastProgressRealTimeMs || 0, lastSeekIssuedMs || 0);
+    const sinceProgressMs = Math.max(0, nowMs - baselineProgressMs);
+    const effectiveBufferMs = lastBufferEventMs > 0 ? lastBufferEventMs : baselineProgressMs;
+    const sinceBufferMs = Math.max(0, nowMs - effectiveBufferMs);
+
+    if (forceFullRemount || sinceProgressMs >= maxTotalStallMs) {
+        return {
+            action: 'remount',
+            waitMs: 0,
+            sinceProgressMs,
+            sinceBufferMs,
+            stallRecoveryThresholdMs,
+            maxTotalStallMs,
+        };
+    }
+
+    const bufferActivelyRefilling = lastBufferRate < 100 && sinceBufferMs < stallRecoveryThresholdMs;
+    if (bufferActivelyRefilling || sinceProgressMs < stallRecoveryThresholdMs || sinceBufferMs < stallRecoveryThresholdMs) {
+        const remainingProgressMs = Math.max(0, stallRecoveryThresholdMs - sinceProgressMs);
+        const remainingBufferMs = Math.max(0, stallRecoveryThresholdMs - sinceBufferMs);
+        const remainingTotalMs = Math.max(500, maxTotalStallMs - sinceProgressMs);
+        const waitMs = Math.min(
+            remainingTotalMs,
+            Math.max(2500, Math.min(stallRecoveryThresholdMs, Math.max(remainingProgressMs, remainingBufferMs)))
+        );
+        return {
+            action: 'wait',
+            waitMs,
+            sinceProgressMs,
+            sinceBufferMs,
+            stallRecoveryThresholdMs,
+            maxTotalStallMs,
+        };
+    }
+
+    return {
+        action: 'remount',
+        waitMs: 0,
+        sinceProgressMs,
+        sinceBufferMs,
+        stallRecoveryThresholdMs,
+        maxTotalStallMs,
+    };
 };
 
 export {
@@ -1180,4 +1239,5 @@ export {
     INITIAL_PROXY_FALLBACK_MS,
     getInitialConnectTimeoutMs,
     shouldTriggerInitialConnectTimeout,
+    evaluateStallRecoveryAction,
 };

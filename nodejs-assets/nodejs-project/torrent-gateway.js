@@ -429,8 +429,8 @@ const getOrCreateSession = async (infoHash, trackers) => {
   if (!client) {
     log('[Gateway] Client was null during session creation, re-initializing client');
     client = new WebTorrent({
-      // Scale connections for mobile vs TV while preventing OOM.
-      maxConns: IS_TV_DEVICE ? 60 : 120,
+      // Scale connections conservatively to avoid saturating consumer Wi-Fi router NAT tables.
+      maxConns: IS_TV_DEVICE ? 45 : 72,
       dht: true,
       tracker: true,
       utp: true,
@@ -451,8 +451,8 @@ const getOrCreateSession = async (infoHash, trackers) => {
         path: DOWNLOADS_DIR,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
         strategy: 'sequential',
-        maxConns: IS_TV_DEVICE ? 45 : 100,
-        maxWebConns: IS_TV_DEVICE ? 4 : 12,
+        maxConns: IS_TV_DEVICE ? 35 : 55,
+        maxWebConns: IS_TV_DEVICE ? 4 : 10,
         destroyStoreOnDestroy: true,
         storeCacheSlots: IS_TV_DEVICE ? 24 : 96,
       });
@@ -516,31 +516,65 @@ const cleanupStreamSession = (session) => {
 // and the player's stall recovery re-seeked -> the "stuck / jumps back" loop.
 // We now keep exactly ONE gateway-managed read-ahead window per session and
 // MOVE it to the playhead instead of piling up new ones.
-const setReadAheadWindow = (session, startPiece, forwardWindow) => {
+const setReadAheadWindow = (session, startPiece, forwardWindow, streamId = '__default__') => {
   const torrent = session && session.torrent;
   if (!torrent || torrent.destroyed || !torrent.pieces || !torrent.pieces.length) return;
   const lastPiece = torrent.pieces.length - 1;
   startPiece = Math.max(0, Math.min(startPiece, lastPiece));
   forwardWindow = Math.max(startPiece, Math.min(forwardWindow, lastPiece));
-  const prev = session._readAheadWindow;
+  if (!session._streamWindows) {
+    session._streamWindows = new Map();
+  }
+  const key = streamId || '__default__';
+  const prev = session._streamWindows.get(key) || (key === '__default__' ? session._readAheadWindow : null);
   if (prev && prev.from === startPiece && prev.to === forwardWindow) return;
   if (prev) {
     try { torrent.deselect(prev.from, prev.to, true); } catch (_) { }
-    session._readAheadWindow = null;
   }
   try {
     session.torrent.select(startPiece, forwardWindow, true);
-    session._readAheadWindow = { from: startPiece, to: forwardWindow };
-  } catch (_) { }
+    const nextWindow = { from: startPiece, to: forwardWindow };
+    session._streamWindows.set(key, nextWindow);
+    session._readAheadWindow = nextWindow;
+  } catch (_) {
+    session._streamWindows.delete(key);
+  }
 };
 
-const clearReadAheadWindow = (session) => {
-  const prev = session && session._readAheadWindow;
+const releaseReadAheadWindow = (session, streamId) => {
+  if (!session || !streamId || !session._streamWindows) return;
+  const prev = session._streamWindows.get(streamId);
   if (!prev) return;
-  session._readAheadWindow = null;
+  session._streamWindows.delete(streamId);
   try {
     if (session.torrent && !session.torrent.destroyed) {
       session.torrent.deselect(prev.from, prev.to, true);
+    }
+  } catch (_) { }
+  let latest = null;
+  for (const w of session._streamWindows.values()) {
+    latest = w;
+  }
+  session._readAheadWindow = latest;
+};
+
+const clearReadAheadWindow = (session) => {
+  if (!session) return;
+  const windows = [];
+  if (session._streamWindows && session._streamWindows.size > 0) {
+    for (const w of session._streamWindows.values()) {
+      windows.push(w);
+    }
+    session._streamWindows.clear();
+  } else if (session._readAheadWindow) {
+    windows.push(session._readAheadWindow);
+  }
+  session._readAheadWindow = null;
+  try {
+    if (session.torrent && !session.torrent.destroyed) {
+      for (const w of windows) {
+        try { session.torrent.deselect(w.from, w.to, true); } catch (_) { }
+      }
     }
   } catch (_) { }
 };
@@ -557,12 +591,17 @@ const clearHeadTailRanges = (session) => {
 
 const clearCriticalRange = (session) => {
   const prev = session && session._criticalRange;
-  if (!prev) return;
-  session._criticalRange = null;
+  if (session) {
+    session._criticalRange = null;
+  }
   const torrent = session && session.torrent;
   if (!torrent || torrent.destroyed || !Array.isArray(torrent._critical)) return;
-  for (let i = prev.from; i <= prev.to; i += 1) {
-    torrent._critical[i] = false;
+  if (torrent._critical.length > 0) {
+    torrent._critical.fill(false);
+  } else if (prev) {
+    for (let i = prev.from; i <= prev.to; i += 1) {
+      torrent._critical[i] = false;
+    }
   }
 };
 
@@ -643,11 +682,16 @@ const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
 
   touchSession(session);
   session.totalRequests += 1;
+  const streamId = `stream_${session.totalRequests}`;
   session.activeStreams += 1;
   let streamFinished = false;
+  let isConcurrentProbe = false;
   const finishStream = () => {
     if (streamFinished) return;
     streamFinished = true;
+    if (!isConcurrentProbe) {
+      releaseReadAheadWindow(session, streamId);
+    }
     cleanupStreamSession(session);
   };
   session.lastFile = file;
@@ -727,22 +771,58 @@ const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
     const fileEndPiece = pieceLength && file.length > 0
       ? Math.max(firstPiece, Math.ceil((file.offset + file.length) / pieceLength) - 1)
       : firstPiece;
-    // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
-    // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
-    const numCritical = pieceLength ? Math.min(IS_TV_DEVICE ? 6 : 8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
-    const critEnd = Math.min(fileEndPiece, firstPiece + numCritical);
-    clearCriticalRange(session);
-    try {
-      session.torrent.critical(firstPiece, critEnd);
-      session._criticalRange = { from: firstPiece, to: critEnd };
-    } catch (_) { }
-    if (pieceLength) {
-      const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
-      // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
-      // so consecutive playback buffer pieces arrive cleanly in sequence.
-      const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 25 : 64));
-      setReadAheadWindow(session, firstPiece, forwardWindow);
-      session._lastRangeStartPiece = firstPiece;
+    const rangeLen = end - start + 1;
+    const isSmallOrTailProbe = Boolean(range) && (
+      rangeLen <= 4 * 1024 * 1024 ||
+      (total > 16 * 1024 * 1024 && start >= total - 8 * 1024 * 1024 && session.activeStreams > 1)
+    );
+    const hasActivePrimaryWindow = Boolean(
+      session._readAheadWindow ||
+      (session._streamWindows && session._streamWindows.size > 0)
+    );
+    isConcurrentProbe = isSmallOrTailProbe && hasActivePrimaryWindow;
+
+    if (isConcurrentProbe) {
+      try {
+        session.torrent.critical(firstPiece, Math.min(fileEndPiece, firstPiece + 2));
+      } catch (_) { }
+    } else {
+      if (start > 0) {
+        clearHeadTailRanges(session);
+      }
+      // Fix [TV-6]: cap critical pieces at 6 max. numCritical used to be 12 which
+      // at 4 MB pieceLength = 48 MB burst priority, stalling large-file streams on TV.
+      const numCritical = pieceLength ? Math.min(IS_TV_DEVICE ? 6 : 8, Math.ceil((8 * 1024 * 1024) / pieceLength)) : 4;
+      const critEnd = Math.min(fileEndPiece, firstPiece + numCritical);
+      clearCriticalRange(session);
+      try {
+        session.torrent.critical(firstPiece, critEnd);
+        session._criticalRange = { from: firstPiece, to: critEnd };
+      } catch (_) { }
+      if (pieceLength) {
+        const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
+        // Prioritize a forward sliding window (up to 64 pieces on mobile / 25 on TV)
+        // so consecutive playback buffer pieces arrive cleanly in sequence.
+        const forwardWindow = Math.min(rangeEndPiece, firstPiece + (IS_TV_DEVICE ? 25 : 64));
+        const prevAnchorPiece = session._lastRangeStartPiece;
+        if (session._streamWindows && session._streamWindows.has('__default__')) {
+          releaseReadAheadWindow(session, '__default__');
+        }
+        setReadAheadWindow(session, firstPiece, forwardWindow, streamId);
+        if (Number.isInteger(prevAnchorPiece) && Math.abs(firstPiece - prevAnchorPiece) > 8 && Array.isArray(session.torrent.wires)) {
+          for (const wire of session.torrent.wires) {
+            if (!wire || !Array.isArray(wire.requests) || typeof wire.cancel !== 'function') continue;
+            for (const reqItem of wire.requests.slice()) {
+              if (reqItem && (reqItem.piece < firstPiece || reqItem.piece > forwardWindow)) {
+                try {
+                  wire.cancel(reqItem.piece, reqItem.offset, reqItem.length);
+                } catch (_) { }
+              }
+            }
+          }
+        }
+        session._lastRangeStartPiece = firstPiece;
+      }
     }
 
     // Send HTTP response headers IMMEDIATELY so the media player (VLC, etc.) does
@@ -792,13 +872,25 @@ const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
       req.once('close', finish);
       res.once('close', finish);
 
+      const targetReadyPieces = (!isConcurrentProbe && start > 0 && pieceLength && firstPiece < fileEndPiece && pieceLength < 4 * 1024 * 1024) ? 2 : 1;
+      let cushionDeadline = null;
+
       const check = () => {
         if (settled || req.destroyed || res.destroyed || req.aborted) { finish(); return; }
         try {
           const bf = session.torrent && session.torrent.bitfield;
           if (bf && typeof bf.get === 'function' && bf.get(firstPiece)) {
-            finish();
-            return;
+            if (targetReadyPieces < 2 || bf.get(firstPiece + 1)) {
+              finish();
+              return;
+            }
+            if (cushionDeadline === null) {
+              cushionDeadline = Math.min(deadline, Date.now() + 2500);
+            }
+            if (Date.now() >= cushionDeadline) {
+              finish();
+              return;
+            }
           }
         } catch (_) { /* bitfield not ready yet */ }
         if (Date.now() >= deadline) { finish(); return; }
@@ -821,6 +913,40 @@ const streamFile = async (req, res, session, fileIdx, reqOrigin = '') => {
     };
 
     const stream = range ? file.createReadStream({ start, end }) : file.createReadStream();
+    if (pieceLength && !isConcurrentProbe) {
+      let streamedBytes = 0;
+      let currentWindowStartPiece = firstPiece;
+      let lastTrackedPiece = firstPiece;
+      const windowSize = IS_TV_DEVICE ? 25 : 64;
+      const stepThreshold = Math.max(1, Math.floor(windowSize / 8));
+      const rangeEndPiece = Math.ceil((file.offset + end + 1) / pieceLength) - 1;
+      stream.on('data', (chunk) => {
+        if (!chunk || !chunk.length) return;
+        streamedBytes += chunk.length;
+        const currentPiece = Math.floor((globalStart + streamedBytes) / pieceLength);
+        if (currentPiece > lastTrackedPiece) {
+          if (Array.isArray(session.torrent._critical)) {
+            const clearFrom = Math.max(firstPiece, currentPiece - 4);
+            for (let p = clearFrom; p < currentPiece; p += 1) {
+              session.torrent._critical[p] = false;
+            }
+          }
+          const bf = session.torrent && session.torrent.bitfield;
+          const lookaheadEnd = Math.min(rangeEndPiece, currentPiece + 3);
+          for (let p = currentPiece + 1; p <= lookaheadEnd; p += 1) {
+            if (bf && typeof bf.get === 'function' && !bf.get(p)) {
+              try { session.torrent.critical(p, p); } catch (_) { }
+            }
+          }
+          lastTrackedPiece = currentPiece;
+        }
+        if (currentPiece >= currentWindowStartPiece + stepThreshold) {
+          currentWindowStartPiece = currentPiece;
+          session._lastRangeStartPiece = currentPiece;
+          setReadAheadWindow(session, currentPiece, Math.min(rangeEndPiece, currentPiece + windowSize), streamId);
+        }
+      });
+    }
     req.once('aborted', () => destroyReadStream(stream));
     req.once('close', () => destroyReadStream(stream));
     res.once('close', () => destroyReadStream(stream));
@@ -927,8 +1053,8 @@ const handleDownloadRequest = async (req, res, urlObj, reqOrigin = '') => {
       torrent = client.add(magnet, {
         path: downloadDir,
         announce: [...new Set([...DEFAULT_TRACKERS, ...trackers])],
-        maxConns: IS_TV_DEVICE ? 25 : 100,
-        maxWebConns: IS_TV_DEVICE ? 2 : 15,
+        maxConns: IS_TV_DEVICE ? 25 : 55,
+        maxWebConns: IS_TV_DEVICE ? 2 : 10,
         destroyStoreOnDestroy: true,
         storeCacheSlots: 20
       });
@@ -1273,7 +1399,8 @@ const requestHandler = async (req, res) => {
                 const startPiece = firstMissingPiece(session.torrent, anchorPiece, endPiece);
                 // Forward buffer window (up to 50 pieces ~100MB on mobile, 25 pieces on TV)
                 const forwardWindow = Math.min(endPiece, startPiece + (IS_TV_DEVICE ? 25 : 50));
-                if (startPiece <= forwardWindow) {
+                const hasActiveStreamWindow = session.activeStreams > 0 || (session._streamWindows && session._streamWindows.size > 0);
+                if (startPiece <= forwardWindow && !hasActiveStreamWindow) {
                   setReadAheadWindow(session, startPiece, forwardWindow);
                 }
               }
@@ -1341,8 +1468,8 @@ const startGateway = ({ port = 3045, host = '127.0.0.1', onLog: logger } = {}) =
     if (!client) {
 
       client = new WebTorrent({
-        // Scale connections for mobile vs TV while preventing OOM.
-        maxConns: IS_TV_DEVICE ? 60 : 120,
+        // Scale connections conservatively to avoid saturating consumer Wi-Fi router NAT tables.
+        maxConns: IS_TV_DEVICE ? 45 : 72,
         dht: true,
         tracker: true,
         utp: true,
@@ -1480,6 +1607,9 @@ module.exports._getInternalClientForTests = () => client;
 module.exports._chooseStreamFileForTests = chooseStreamFile;
 module.exports._parseFileIndexForTests = parseFileIndex;
 module.exports._setReadAheadWindowForTests = setReadAheadWindow;
+module.exports._releaseReadAheadWindowForTests = releaseReadAheadWindow;
+module.exports._clearReadAheadWindowForTests = clearReadAheadWindow;
+module.exports._streamFileForTests = streamFile;
 module.exports._firstMissingPieceForTests = firstMissingPiece;
 module.exports._getRequestRejectionForTests = getRequestRejection;
 module.exports._resolveSafeDownloadDirForTests = resolveSafeDownloadDir;

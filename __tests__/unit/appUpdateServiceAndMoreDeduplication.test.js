@@ -11,7 +11,7 @@ const {
 describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smoothness', () => {
     describe('1. AppUpdateService OTA Engine', () => {
         test('BOT_SERVER_UPDATE_CHECK_URL matches Glacierhosting bot server endpoint', () => {
-            expect(BOT_SERVER_UPDATE_CHECK_URL).toBe('https://1e4fecb5.glacierhosting.org/api/streamer/update/check');
+            expect(BOT_SERVER_UPDATE_CHECK_URL).toBe('https://b5cf2c80.glacierhosting.org/api/streamer/update/check');
         });
 
         test('isVersionNewer correctly compares semantic versions', () => {
@@ -37,7 +37,7 @@ describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smooth
                     update_available: true,
                     version: '1.3.01',
                     version_code: 1301,
-                    download_url: 'https://1e4fecb5.glacierhosting.org/apk/streamer_1.3.01.apk',
+                    download_url: 'https://b5cf2c80.glacierhosting.org/apk/streamer_1.3.01.apk',
                     changelog: '• Smooth tab transitions\n• Auto-update support',
                     file_size: 45000000,
                 }),
@@ -47,7 +47,7 @@ describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smooth
             const update = await checkForAppUpdates({ force: true });
             expect(mockFetch).toHaveBeenCalled();
             const calledUrl = mockFetch.mock.calls[0][0];
-            expect(calledUrl).toContain('https://1e4fecb5.glacierhosting.org/api/streamer/update/check');
+            expect(calledUrl).toContain('https://b5cf2c80.glacierhosting.org/api/streamer/update/check');
             expect(calledUrl).toContain('version=');
             expect(calledUrl).toContain('version_code=');
             expect(calledUrl).toContain('abi=');
@@ -56,7 +56,7 @@ describe('AppUpdateService, Player More Menu Deduplication & Discover Tab Smooth
             expect(update.hasUpdate).toBe(true);
             expect(update.version).toBe('1.3.01');
             expect(update.versionCode).toBe(1301);
-            expect(update.downloadUrl).toBe('https://1e4fecb5.glacierhosting.org/apk/streamer_1.3.01.apk');
+            expect(update.downloadUrl).toBe('https://b5cf2c80.glacierhosting.org/apk/streamer_1.3.01.apk');
         });
     });
 

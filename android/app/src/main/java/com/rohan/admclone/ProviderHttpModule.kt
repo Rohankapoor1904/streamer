@@ -1,5 +1,9 @@
 package com.rohan.admclone
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Base64
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
@@ -117,9 +121,56 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
     }
 
     private val baseClientInitialized = AtomicBoolean(false)
+    @Volatile private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun registerNetworkCallbackIfNeeded() {
+        if (registeredNetworkCallback != null) return
+        try {
+            val cm = reactApplicationContext.applicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    evictNetworkPools()
+                }
+                override fun onLost(network: Network) {
+                    evictNetworkPools()
+                }
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        dnsCache.clear()
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            registeredNetworkCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = registeredNetworkCallback ?: return
+        registeredNetworkCallback = null
+        try {
+            val cm = reactApplicationContext.applicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun evictNetworkPools() {
+        dnsCache.clear()
+        if (baseClientInitialized.get()) {
+            try {
+                baseHttpClient.connectionPool.evictAll()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     private val baseHttpClient: OkHttpClient by lazy {
         baseClientInitialized.set(true)
+        registerNetworkCallbackIfNeeded()
         OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
@@ -150,6 +201,7 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
     }
 
     override fun invalidate() {
+        unregisterNetworkCallback()
         requests.values.forEach { it.cancel() }
         executor.shutdownNow()
         dnsCache.clear()

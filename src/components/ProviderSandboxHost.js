@@ -37,27 +37,46 @@ const buildHtml = (runtime) => `<!DOCTYPE html>
 </body>
 </html>`;
 
+const SANDBOX_SOURCE = {
+  html: buildHtml(SANDBOX_RUNTIME),
+  baseUrl: SANDBOX_ORIGIN,
+};
+
 const ProviderSandboxHost = () => {
   const webViewRef = useRef(null);
+  const reloadingRef = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   const inject = useCallback((script) => {
     webViewRef.current?.injectJavaScript(script);
   }, []);
 
+  // Remount via reloadKey instead of calling webViewRef.current.reload():
+  // .reload() attempts a network load of the synthetic SANDBOX_ORIGIN
+  // (.invalid) without the inline HTML runtime, permanently breaking ready.
   const requestReload = useCallback(() => {
+    reloadingRef.current = true;
     sandboxBridge.handleReload();
-    webViewRef.current?.reload();
+    setReloadKey((k) => k + 1);
   }, []);
 
   const handleRendererGone = useCallback(() => {
+    reloadingRef.current = true;
     sandboxBridge.handleReload();
     setReloadKey((k) => k + 1);
   }, []);
 
   useEffect(() => {
+    reloadingRef.current = false;
     sandboxBridge.register(inject, requestReload);
-    return () => sandboxBridge.unregister();
+    return () => {
+      if (reloadingRef.current) {
+        // Keep queued invokes triggered during remount until the fresh WebView registers.
+        sandboxBridge.detachForReload();
+      } else {
+        sandboxBridge.unregister();
+      }
+    };
   }, [inject, requestReload, reloadKey]);
 
   const onMessage = useCallback((event) => {
@@ -78,7 +97,7 @@ const ProviderSandboxHost = () => {
       <WebView
         key={reloadKey}
         ref={webViewRef}
-        source={{ html: buildHtml(SANDBOX_RUNTIME), baseUrl: SANDBOX_ORIGIN }}
+        source={SANDBOX_SOURCE}
         originWhitelist={['*']}
         javaScriptEnabled={true}
         domStorageEnabled={true}

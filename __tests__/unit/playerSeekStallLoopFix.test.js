@@ -78,9 +78,10 @@ describe('Seek stall loop: player recovery & spinner', () => {
     expect(body).toContain('decideVlcPlaybackRecovery(');
   });
 
-  test('gateway /api/resume is only pinged on a paused -> playing transition', () => {
+  test('gateway /api/resume is only pinged when resuming a previously paused gateway session', () => {
     expect(src).toContain('const prevIsPlayingForGatewayRef = useRef(isPlaying);');
-    expect(src).toMatch(/if \(!wasPlaying\) \{\s*resumeGatewaySession\(safeUrl\)/);
+    expect(src).toContain('const gatewaySessionPausedRef = useRef(false);');
+    expect(src).toMatch(/if \(!wasPlaying && gatewaySessionPausedRef\.current\) \{\s*gatewaySessionPausedRef\.current = false;\s*resumeGatewaySession\(safeUrl\)/);
   });
 
   test('spinner liveness check runs before the seek early-returns in onVlcProgress', () => {

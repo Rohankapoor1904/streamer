@@ -4,7 +4,7 @@ import {
 } from './protocol';
 import { handleProviderRpc } from './providerRpc';
 
-const MAX_ACTIVE_INVOKES = 3;
+const MAX_ACTIVE_INVOKES = 8;
 
 const randomToken = () => {
   let token = '';
@@ -31,6 +31,7 @@ class SandboxBridge {
     // WebView), and at most once per cooldown window.
     this.timeoutStrikes = 0;
     this.lastReloadAt = 0;
+    this.startFailed = false;
     this.demandHandler = null;
   }
 
@@ -43,12 +44,23 @@ class SandboxBridge {
   register(injector, requestReload) {
     this.injector = injector;
     this.reloadRequester = requestReload;
+    this.startFailed = false;
     this.startReadyTimer();
+  }
+
+  detachForReload() {
+    this.injector = null;
+    this.ready = false;
+    if (this.readyTimer) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
   }
 
   unregister() {
     this.injector = null;
     this.ready = false;
+    this.startFailed = false;
     if (this.readyTimer) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
@@ -68,6 +80,14 @@ class SandboxBridge {
     if (!this.injector || !this.ready) {
       if (!this.injector) {
         this.demandHandler?.();
+      } else if (this.startFailed && this.reloadRequester && (Date.now() - this.lastReloadAt) > 15_000) {
+        this.startFailed = false;
+        this.lastReloadAt = Date.now();
+        this.queue.push(message);
+        this.reloadRequester();
+        return;
+      } else if (!this.readyTimer) {
+        this.startReadyTimer();
       }
       this.queue.push(message);
       return;
@@ -105,6 +125,7 @@ class SandboxBridge {
       if (this.ready) {
         return;
       }
+      this.startFailed = true;
       this.queue.length = 0;
       this.waitQueue.length = 0;
       this.activeTokens.clear();
@@ -160,6 +181,7 @@ class SandboxBridge {
     switch (message.type) {
       case 'ready':
         this.ready = true;
+        this.startFailed = false;
         if (this.readyTimer) {
           clearTimeout(this.readyTimer);
           this.readyTimer = null;
@@ -231,6 +253,18 @@ class SandboxBridge {
       return Promise.reject(new Error('Provider request aborted'));
     }
 
+    if (
+      this.injector &&
+      !this.ready &&
+      this.startFailed &&
+      this.reloadRequester &&
+      (Date.now() - this.lastReloadAt) > 15_000
+    ) {
+      this.startFailed = false;
+      this.lastReloadAt = Date.now();
+      this.reloadRequester();
+    }
+
     const token = randomToken();
 
     return new Promise((resolve, reject) => {
@@ -292,6 +326,7 @@ class SandboxBridge {
   /** Called by the host component when the WebView reloads. */
   handleReload() {
     this.ready = false;
+    this.startFailed = false;
     this.queue.length = 0;
     this.waitQueue.length = 0;
     this.activeTokens.clear();

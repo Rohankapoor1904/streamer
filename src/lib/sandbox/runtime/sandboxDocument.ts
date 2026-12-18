@@ -47,6 +47,8 @@ export interface SandboxWorkerLike {
   terminate: () => void;
   onmessage: ((_event: {data: SandboxMessage}) => void) | null;
   onerror: ((_event: {message?: string}) => void) | null;
+  __sandboxDead?: boolean;
+  __sandboxInline?: boolean;
 }
 
 interface ActiveInvoke {
@@ -56,6 +58,7 @@ interface ActiveInvoke {
 
 const active = new Map<string, ActiveInvoke>();
 let workerUrl = '';
+let blobWorkersBroken = false;
 
 const getWorkerUrl = (): string => {
   if (!workerUrl) {
@@ -177,6 +180,8 @@ const createInlineWorker = (): SandboxWorkerLike => {
     setInterval: trackedSetInterval,
     clearInterval: trackedClearInterval,
     Promise,
+    AbortController:
+      typeof AbortController !== 'undefined' ? AbortController : undefined,
     console,
     URL,
     URLSearchParams,
@@ -219,7 +224,8 @@ const createInlineWorker = (): SandboxWorkerLike => {
     }, 0);
   }
 
-  return instance;
+    instance.__sandboxInline = true;
+    return instance;
 };
 
 /**
@@ -232,13 +238,34 @@ const createInlineWorker = (): SandboxWorkerLike => {
 const WARM_POOL_SIZE = 3;
 const warmPool: SandboxWorkerLike[] = [];
 
+const drainWarmPool = (): void => {
+  while (warmPool.length > 0) {
+    const stale = warmPool.shift();
+    if (stale) {
+      stale.__sandboxDead = true;
+      try {
+        stale.terminate();
+      } catch {
+        // already gone
+      }
+    }
+  }
+};
+
 const spawnWorker = (): SandboxWorkerLike => {
   try {
-    if (typeof Worker !== 'function') {
+    if (blobWorkersBroken || typeof Worker !== 'function') {
       return createInlineWorker();
     }
-    return new Worker(getWorkerUrl());
+    const worker = new Worker(getWorkerUrl()) as SandboxWorkerLike;
+    worker.__sandboxInline = false;
+    worker.__sandboxDead = false;
+    worker.onerror = () => {
+      worker.__sandboxDead = true;
+    };
+    return worker;
   } catch {
+    blobWorkersBroken = true;
     return createInlineWorker();
   }
 };
@@ -254,10 +281,25 @@ const prewarmWorker = (): void => {
 };
 
 const takeWorker = (): SandboxWorkerLike => {
-  const worker = warmPool.shift() ?? spawnWorker();
+  let worker: SandboxWorkerLike | undefined;
+  while (warmPool.length > 0) {
+    const candidate = warmPool.shift();
+    if (candidate && !candidate.__sandboxDead) {
+      worker = candidate;
+      break;
+    }
+    if (candidate) {
+      try {
+        candidate.terminate();
+      } catch {
+        // ignore dead worker termination failures
+      }
+    }
+  }
+  const resolved = worker ?? spawnWorker();
   // Refill the pool off the critical path.
   setTimeout(prewarmWorker, 0);
-  return worker;
+  return resolved;
 };
 
 const cleanup = (token: string): void => {
@@ -282,46 +324,62 @@ const handleInvoke = (
     return;
   }
 
-  let worker: SandboxWorkerLike;
-  try {
-    worker = takeWorker();
-  } catch {
-    worker = createInlineWorker();
-  }
-
-  const timer = setTimeout(() => {
-    cleanup(token);
-    send({type: 'result', token, error: 'Provider execution timed out'});
-  }, message.timeoutMs) as unknown as number;
-
-  active.set(token, {worker, timer});
-
-  worker.onmessage = (event: {data: SandboxMessage}) => {
-    const payload = event.data;
-    if (!payload || !('type' in payload) || !active.has(token)) {
-      return;
+  const runWithWorker = (forceInline: boolean): void => {
+    let worker: SandboxWorkerLike;
+    try {
+      worker = forceInline ? createInlineWorker() : takeWorker();
+    } catch {
+      worker = createInlineWorker();
     }
-    const scopedPayload = { ...payload, token } as SandboxMessage;
-    if (scopedPayload.type === 'rpc' || scopedPayload.type === 'log') {
-      send(scopedPayload);
-      return;
-    }
-    if (scopedPayload.type === 'result') {
-      send(scopedPayload);
+
+    const timer = setTimeout(() => {
       cleanup(token);
-    }
+      send({type: 'result', token, error: 'Provider execution timed out'});
+    }, message.timeoutMs) as unknown as number;
+
+    let workerAlive = false;
+    active.set(token, {worker, timer});
+
+    worker.onmessage = (event: {data: SandboxMessage}) => {
+      const payload = event.data;
+      if (!payload || !('type' in payload) || !active.has(token)) {
+        return;
+      }
+      workerAlive = true;
+      const scopedPayload = {...payload, token} as SandboxMessage;
+      if (scopedPayload.type === 'rpc' || scopedPayload.type === 'log') {
+        send(scopedPayload);
+        return;
+      }
+      if (scopedPayload.type === 'result') {
+        send(scopedPayload);
+        cleanup(token);
+      }
+    };
+
+    worker.onerror = event => {
+      if (!active.has(token)) {
+        return;
+      }
+      if (!workerAlive && !worker.__sandboxInline && !forceInline) {
+        blobWorkersBroken = true;
+        drainWarmPool();
+        cleanup(token);
+        runWithWorker(true);
+        return;
+      }
+      send({
+        type: 'result',
+        token,
+        error: event.message || 'Provider execution failed',
+      });
+      cleanup(token);
+    };
+
+    worker.postMessage(message);
   };
 
-  worker.onerror = event => {
-    send({
-      type: 'result',
-      token,
-      error: event.message || 'Provider execution failed',
-    });
-    cleanup(token);
-  };
-
-  worker.postMessage(message);
+  runWithWorker(false);
 };
 
 const handleHostMessage = (message: HostMessage): void => {

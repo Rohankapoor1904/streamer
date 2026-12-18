@@ -273,7 +273,7 @@ describe('Security, Sandbox, and Reliability Hardening (14 issues)', () => {
           update_available: true,
           version: '9.9.9',
           version_code: 9999,
-          download_url: 'https://1e4fecb5.glacierhosting.org/api/streamer/update/download?abi=arm64-v8a',
+          download_url: 'https://b5cf2c80.glacierhosting.org/api/streamer/update/download?abi=arm64-v8a',
           files: {
             'arm64-v8a': {
               fallback_url: 'https://github.com/Rohankapoor1904/streamer-releases/releases/download/v9.9.9/app-arm64.apk',

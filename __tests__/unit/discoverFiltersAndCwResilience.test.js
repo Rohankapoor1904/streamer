@@ -90,6 +90,12 @@ describe('Discover Filters, Dynamic Quality, Responsive Layout & CW Resilience',
             expect(discoverScreenSrc).toContain("sortBy === 'Rating'");
             expect(discoverScreenSrc).toContain('parseFloat(b.imdbRating');
         });
+
+        test('Filter and CW bottom sheets avoid fixed percentage height inside AnimatedSheetModal', () => {
+            expect(discoverScreenSrc).not.toMatch(/modalContent:\s*\{[^}]*height:\s*['"]65%['"]/);
+            expect(discoverScreenSrc).toContain('Math.round(windowHeight * 0.85)');
+            expect(discoverScreenSrc).toContain('style={{ flexShrink: 1 }}');
+        });
     });
 
     describe('4. ExtensionManager Provider Details & Language Extraction', () => {

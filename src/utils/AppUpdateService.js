@@ -11,7 +11,7 @@ try {
 /**
  * AppUpdateService
  * Connects to the Glacierhosting bot server using Cherrygram-parity OTA endpoints:
- *   GET https://1e4fecb5.glacierhosting.org/api/cherrygram/update/check?version=...&version_code=...&abi=...
+ *   GET https://b5cf2c80.glacierhosting.org/api/streamer/update/check?version=...&version_code=...&abi=...
  *
  * Provides:
  *   - Automatic device ABI detection (arm64-v8a, armeabi-v7a, universal, x86_64)
@@ -20,7 +20,7 @@ try {
  *   - Android FileProvider package install intent execution
  */
 
-export const BOT_SERVER_UPDATE_CHECK_URL = 'https://1e4fecb5.glacierhosting.org/api/streamer/update/check';
+export const BOT_SERVER_UPDATE_CHECK_URL = 'https://b5cf2c80.glacierhosting.org/api/streamer/update/check';
 export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour check throttle
 const LAST_CHECK_KEY = '@adm_last_app_update_check_v1';
 
@@ -55,7 +55,7 @@ export const isSafeUpdateUrl = (url) => {
 // Only these hosts may serve update APKs. A tampered update-check response
 // can therefore not redirect users to an arbitrary third-party APK.
 export const UPDATE_HOST_RULES = [
-    { host: '1e4fecb5.glacierhosting.org' },
+    { host: 'b5cf2c80.glacierhosting.org' },
     { host: 'github.com', pathPrefix: '/rohankapoor1904/streamer-releases/' },
     { host: 'objects.githubusercontent.com' },
     { host: 'release-assets.githubusercontent.com' },

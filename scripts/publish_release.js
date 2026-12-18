@@ -33,7 +33,7 @@ const OTA_ONLY = args.has('--ota-only');
 
 const REPO_OWNER = 'Rohankapoor1904';
 const REPO_NAME = 'streamer-releases';
-const OTA_HOST = '1e4fecb5.glacierhosting.org';
+const OTA_HOST = 'b5cf2c80.glacierhosting.org';
 const OTA_BASE = `https://${OTA_HOST}/api/streamer/update`;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024; // Cloudflare 100 MB limit
 const CURL = process.platform === 'win32' ? 'curl.exe' : 'curl';

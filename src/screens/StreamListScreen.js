@@ -1253,7 +1253,7 @@ const StreamListScreen = ({ route, navigation }) => {
           quality: stream.quality || undefined,
           stream: stream,
           selectedStream: stream,
-          headers: stream.headers || null,
+          headers: stream.headers || stream.behaviorHints?.proxyHeaders?.request || null,
           availableStreams: sortStreams(streams),
           targetProvider: stream.addonId?.replace('provider.', '') || stream.providerValue || targetProvider || null,
           targetProviderName: stream.addonName || targetProviderName || null,

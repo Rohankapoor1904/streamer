@@ -207,6 +207,8 @@ const styles = StyleSheet.create({
   },
   sheetContentWrap: {
     width: '100%',
+    maxHeight: '92%',
+    flexShrink: 1,
   },
   dialogContentWrap: {
     width: '100%',
