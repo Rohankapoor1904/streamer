@@ -2,6 +2,92 @@
 
 ---
 
+## 🚀 Release v1.3.17 (Build 1317) — 2026-12-18 (32 MB Byte-Bounded Read-Ahead, VLC 8s Buffering, Host-Level Parallel Learning & RFC 8305 Happy Eyeballs)
+
+**Type:** Deep Streaming Buffering Elimination, Transport Optimization, Signed APK Release & Bot Server OTA Publish (`--ota-only`)
+**Focus:**
+1. **32 MB Byte-Bounded Read-Ahead Queue (`android/app/src/main/java/com/rohan/admclone/LocalStreamProxyModule.kt`)**:
+   - **Root Cause:** `LinkedBlockingQueue(128)` bounded by item count only held ~1–2 MB because OkHttp TLS `byteStream().read()` delivers `<= 8–16 KB` chunks per call.
+   - **Fix:** Replaced count bound with `READ_AHEAD_MAX_BYTES = 32L * 1024L * 1024L` tracked atomically via `queuedBytes` + `ReentrantLock`/`Condition` wakeup, and switched starvation/low-water checks to byte thresholds (`<= 512 KB` / `<= 256 KB`).
+2. **VLC Buffering & Prefetch Tuning (`src/screens/player/playerHelpers.js`)**:
+   - Raised `--network-caching` and `--live-caching` from `5000` (remote) / `4000-4500` (loopback) to `8000` (`8500` TV loopback), `--file-caching` to `4000` (`3000` mobile loopback), and `--prefetch-buffer-size` from `16384` to `32768` (`32 MB`).
+3. **Aggressive Stall Detection & Zero-Delay First Reconnect (`LocalStreamProxyModule.kt`)**:
+   - Tuned `mediaHttpClient` to `connectTimeout(4, TimeUnit.SECONDS)`, `readTimeout(8, TimeUnit.SECONDS)`, `writeTimeout(10, TimeUnit.SECONDS)` so silent cellular carrier stalls trigger failover in <= 8s instead of hanging 30s; removed the 250ms first-reconnect sleep when resuming via `Range: bytes=producerPos-`.
+4. **Proactive Host-Level Parallel Learning, 1s Upgrade, 4 MB Chunks & Bounded-Range Support (`LocalStreamProxyModule.kt`)**:
+   - Added `slowParallelHosts` (15-min TTL) so repeat URLs / subsequent episodes from an already-known throttled host enter `executeParallelWithBufferedFallback` immediately after initial headers are validated (`skipSingleProbe`).
+   - Tuned `MEASURE_MIN_NANOS = 1_000_000_000L` (1s), `MEASURE_MIN_BYTES = 128 KB`, `FORCE_SAMPLE_NANOS = 2s` with single-window upgrade, and raised `MAX_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024` (4 MB chunks) to cut HTTP TTFB overhead.
+   - Enabled parallel upgrades on `requiresBoundedRanges` hosts with chunk sizes clamped by `effectiveMaxChunk` (`minOf(4 MB, boundedChunkBytes)`) to prevent `"Truncated chunk"` errors.
+5. **Buffered Parallel Fallback (`LocalStreamProxyModule.kt`)**:
+   - Replaced unbuffered synchronous `streamSingleRangeFallback` on parallel failure (`429`/`503`/`403`) with `streamSingleWithReadAhead` inside `executeParallelWithBufferedFallback`, retaining the full 32 MB read-ahead buffer.
+6. **RFC 8305 Port-Exact Happy Eyeballs & Wi-Fi Lock Transport/API Guard (`NetworkResilienceHelper.kt`, `ProviderHttpModule.kt`, `LocalStreamProxyModule.kt`)**:
+   - Implemented `NetworkResilienceHelper.warmHostFamily(host, port)` (150ms IPv6 head-start TCP race vs IPv4, 10-min per-host winner cache, `isClatActiveOnCellular` using `isClatIpv4Address`) invoked in `LocalStreamProxyModule` and `ProviderHttpModule`, letting healthy carrier IPv6 bypass NAT64 while falling back to 464XLAT IPv4 in <= 200ms on IPv6 stalls.
+   - Guarded `acquireHighPerfWifiLock` via `isWifiTransportActive` (skipping lock on 5G cellular, releasing on Wi-Fi loss) and selected `WIFI_MODE_FULL_HIGH_PERF` on Android `< 14` (`API < 34`) vs `WIFI_MODE_FULL_LOW_LATENCY` on Android `14+`.
+7. **Release Bump, Build & OTA Verification**:
+   - **Version Bump & Publisher Resilience (`package.json`, `app.json`, `android/app/build.gradle`, `release-notes/v1.3.17.md`, `scripts/publish_release.js`)**: Bumped version from `1.3.16` (`1316`) to `1.3.17` (`1317`), authored `release-notes/v1.3.17.md`, and hardened `scripts/publish_release.js` `uploadToOtaServer` with `--http1.1`, `--speed-time 45` stall detection, 3-attempt automatic retries, and `OTA_SKIP_ABIS`.
+   - `cd android && .\gradlew.bat compileDebugKotlin`: `BUILD SUCCESSFUL in 3m 5s`.
+   - `npm run type-check`: `0` errors.
+   - `npx eslint --quiet` on `playerHelpers.js` and updated test files: `0` errors.
+   - `npx jest --forceExit --no-coverage --maxWorkers=2`: `110/110` test suites passed, `1069/1069` tests passed (updated assertions in `network5gAndBannerResilience.test.js`, `postSeekBufferingFixes.test.js`, `playerAndSandboxConnectionResilience.test.js`, `playerResetAspectAndSeekFixes.test.js`, `playerMidPlayBufferingVegaParity.test.js`, `playerPhase2Fixes.test.js`, `torrentStreamerRangePrioritization.test.js`).
+   - `powershell -ExecutionPolicy Bypass -File .\build_release.ps1`: `BUILD SUCCESSFUL in 5m 52s`; generated and verified all 5 signed release APKs (`arm64-v8a` 70.00 MB / `73395635` bytes, `armeabi-v7a` 74.96 MB / `78606133` bytes, `universal` 219.11 MB, `x86` 66.72 MB / `69957899` bytes, `x86_64` 73.17 MB / `76722431` bytes), each verified with `bundle=4918100 bytes, resTtf=25 (large=21)`.
+   - `npm run release:ota` (`node scripts/publish_release.js --ota-only`): Metadata updated on `b5cf2c80.glacierhosting.org` (`/api/streamer/update/set` and `D:\bot\data\streamer_update.json` → `v1.3.17` / `1317`). Initial uploads returned `HTTP 200`, **however** remote GlacierHosting restarts during large multipart uploads (root cause: `D:\bot\web_dashboard.py` line 3994 buffers the entire ~70–75 MB APK via `await file.read()` on ephemeral storage) cleared `streamer_updates/`; live checks currently return `HTTP/1.1 307 Temporary Redirect` to GitHub fallback URLs (`404` until GitHub Release `v1.3.17` assets are uploaded or remote server storage/streaming upload is fixed).
+
+---
+
+## 🚀 Release v1.3.16 (Build 1316) — 2026-12-18 (5G Speed Hotfix, OkHttp 4.9 Adaptive Dual-Stack & HTTP/1.1 Media Streaming)
+
+**Type:** Native OkHttp Throughput & Dual-Stack DNS Hotfix, Signed APK Release & Bot Server OTA Publish (`--ota-only`)
+**Focus:**
+1. **Root Causes Found (Code Inspection + Web Research)**:
+   - **OkHttp 4.9.2 lacks RFC 8305 Happy Eyeballs (`fastFallback`)**: `NetworkResilienceHelper.hasNativeIpv4Route()` previously treated 464XLAT (`192.0.0.0/29`) on 5G cellular as no-IPv4 and forced IPv6-first (`v6 + v4`) across RN `fetch`, Glide, `ProviderHttpModule`, and `LocalStreamProxyModule`, causing 8–15s sequential connect stalls and IPv6 Path-MTU drops on dual-stack CDNs.
+   - **Duplicate `DiskLruCache` on `http-cache`**: `OkHttpClientProvider.createClient()` vs `createClient(context)` invoked our factory twice, creating multiple `Cache` instances on the same `http-cache` directory and letting `LocalStreamProxyModule` inherit `http-cache`.
+   - **HTTP/2 `INITIAL_WINDOW_SIZE` & Aggressive `pingInterval`**: On OkHttp 4.9.2, HTTP/2 flow control (`64 KB` initial window) + `pingInterval(10s–15s)` on saturated cellular video/download links triggers `PING`/`PONG` lag teardowns and throttles single-stream bandwidth.
+   - **Noisy 5G `onLinkPropertiesChanged` Pool Nukes**: Evicting all `ConnectionPool`s and DNS caches unconditionally on every `onLinkPropertiesChanged` tore down warm TCP/TLS sockets during routine RA/metric updates.
+   - **Over-Delayed Parallel Range Upgrade**: Raising `MEASURE_MIN_NANOS` (`3s`), `MEASURE_MIN_BYTES` (`512 KB`), `severelyStarvedWindows >= 2`, `MAX_PARALLEL_CHUNK_BYTES` (`2 MB`), and `STALE_LARGE_STREAM_NANOS` (`8s`) left throttled single connections stuck for 6–20+ seconds before switching to parallel HTTP/1.1 workers.
+2. **Fixes Applied (`NetworkResilienceHelper.kt`, `ProviderHttpModule.kt`, `LocalStreamProxyModule.kt`)**:
+   - Restored IPv4-first (`v4 + v6`) whenever `lp.linkAddresses` or `lp.routes` exposes any IPv4 route (native or 464XLAT), flipping to `v6 + v4` only when zero IPv4 interfaces/routes exist, plus `EventListener.Factory` (`connectFailed`) per-host address-family failover (`hostFamilyOverrides`).
+   - Replaced per-factory `Cache` construction with a single singleton `OkHttpClient` (`rnSharedCache`) in `NetworkResilienceHelper.installReactNativeHttpFactory()`, and set `.cache(null)` explicitly in `LocalStreamProxyModule`.
+   - Removed `.pingInterval(...)` across all OkHttp builders and isolated `LocalStreamProxyModule` progressive streams onto `mediaHttpClient` (`Protocol.HTTP_1_1`, kernel TCP BDP scaling without HTTP/2 `WINDOW_UPDATE` head-of-line throttling).
+   - Added `NetworkResilienceHelper.NetworkChangeFilter` (tracking `networkHandle` + `buildIpSignature(lp)`) across all 3 `NetworkCallback`s so pools evict only on real network switches or actual interface IP changes.
+   - Tuned `LocalStreamProxyModule` back to fast parallel upgrade (`MEASURE_MIN_NANOS = 2s`, `MEASURE_MIN_BYTES = 256 KB`, `FORCE_SAMPLE_NANOS = 4s`, immediate upgrade on `severelyStarved` or `consecutiveSlowWindows >= 2`, `MAX_PARALLEL_CHUNK_BYTES = 1 MB`, `STALE_LARGE_STREAM_NANOS = 3s`).
+3. **Release Bump, Build & OTA Verification**:
+   - **Version Bump & Release Notes (`package.json`, `app.json`, `android/app/build.gradle`, `release-notes/v1.3.16.md`)**: Bumped version from `1.3.15` (`1315`) to `1.3.16` (`1316`) and authored `release-notes/v1.3.16.md`.
+   - `cd android && .\gradlew.bat compileDebugKotlin`: `BUILD SUCCESSFUL in 1m 1s`.
+   - `npm run type-check`: `0` errors.
+   - `npx eslint --quiet` on updated test files: `0` errors.
+   - `npx jest --forceExit --no-coverage --maxWorkers=2`: `110/110` test suites passed, `1069/1069` tests passed (updated assertions in `network5gAndBannerResilience.test.js`, `postSeekBufferingFixes.test.js`, `playerAndSandboxConnectionResilience.test.js`).
+   - `powershell -ExecutionPolicy Bypass -File .\build_release.ps1`: `BUILD SUCCESSFUL in 4m 39s`; generated and verified all 5 signed release APKs (`arm64-v8a` 69.99 MB / `73393983` bytes, `armeabi-v7a` 74.96 MB / `78604481` bytes, `universal` 219.10 MB, `x86` 66.72 MB / `69956251` bytes, `x86_64` 73.17 MB / `76720779` bytes), each verified with `bundle=4918096 bytes, resTtf=25 (large=21)`.
+   - `npm run release:ota` (`node scripts/publish_release.js --ota-only`): Uploaded all 4 ABI APKs (`HTTP 200`) to `b5cf2c80.glacierhosting.org`, wrote `D:\bot\data\streamer_update.json`, updated `/api/streamer/update/set` (`universal` APK skipped direct upload > 95 MB Cloudflare limit, using GitHub fallback URL).
+
+---
+
+## 🚀 Release v1.3.15 (Build 1315) — 2026-12-18 (5G Network, Sandbox, Banner & Player Speed Resilience)
+
+**Type:** 5G CGNAT/464XLAT Native Networking, Proxy Throughput & Stall Prevention, Sandbox Concurrency/WAF Fast-Fail, Banner Image Fallback/Retry, Signed APK Release & Bot Server OTA Publish (`--ota-only`)
+**Focus:**
+1. **Shared 5G/464XLAT & CGNAT Native Networking (`android/app/src/main/java/com/rohan/admclone/NetworkResilienceHelper.kt`, `MainApplication.kt`, `ProviderHttpModule.kt`, `LocalStreamProxyModule.kt`)**:
+   - **Root Cause:** `OkHttpClientProvider` (RN `fetch`/`axios`) and `expo-image` (`ExpoImageOkHttpClientGlideModule`) used default OkHttp clients (5-min idle pool, `connectTimeout(0)`, `maxRequestsPerHost=5`, no `pingInterval`, no `NetworkCallback` eviction), `ProviderHttpModule` used a 3-min `ConnectionPool` with no `pingInterval` and unconditional IPv4-first DNS, and `LocalStreamProxyModule.hasActiveIpv4Route()` treated Android 464XLAT synthetic `192.0.0.0/29` addresses on IPv6-native 5G cellular as native IPv4 while ignoring `onLinkPropertiesChanged`.
+   - **Fix:** Added `NetworkResilienceHelper` with RFC 7335 464XLAT detection (`isClatIpv4Address`, `hasNativeIpv4Route`, `orderAddressesForNetwork`), NAT-safe `ConnectionPool(16, 30, TimeUnit.SECONDS)`, `pingInterval(10-15s)`, `maxRequestsPerHost=16`, `onLinkPropertiesChanged` pool/DNS eviction, and installed resilient OkHttp clients on both RN `OkHttpClientProvider` and `Glide` (`GlideUrl` + `GlideUrlWrapper`) in `MainApplication.onCreate()`.
+2. **LocalStreamProxyModule & Player Mid-Play Recovery (`android/app/src/main/java/com/rohan/admclone/LocalStreamProxyModule.kt`, `src/screens/PlayerScreen.js`)**:
+   - Raised `STALE_LARGE_STREAM_NANOS` from `1s` to `8s` (`8_000_000_000L`) so paused or buffer-full primary streams are never cancelled when VLC opens secondary Range/probe sockets.
+   - Required sustained slowness (`MEASURE_MIN_NANOS = 3s`, `severelyStarvedWindows >= 2` or `consecutiveSlowWindows >= 3`) before downgrading HTTP/2 streams to `Protocol.HTTP_1_1` parallel chunks, and raised `MAX_PARALLEL_CHUNK_BYTES` from `1 MB` to `2 MB`.
+   - Updated `PlayerScreen.js` `onVlcError` `midPlayErrorRecoveryTimerRef` to pass `forceFullRemount = !isBufferRefilling` (`lastBufferEventMsRef.current >= errorAtMs`), avoiding unnecessary player remounts while VLC is actively refilling its buffer.
+3. **Provider Sandbox Concurrency & WAF Queue Fast-Fail (`src/lib/sandbox/sandboxBridge.js`, `src/components/WafWebViewDialog.js`, `src/utils/wafResolver.js`)**:
+   - Raised `MAX_ACTIVE_INVOKES` from `8` to `16` (matching `ExtensionManager`'s `PHASE1_CONCURRENCY = 16`) and `MAX_WAF_WAITERS` from `10` to `16`; prevented collateral WebView reloads on slow-provider timeouts while `lastActivityAt` (`rpc`/`log`/`result`) shows the sandbox event loop is alive (`timeoutStrikes >= 5` + `> 25s` inactivity).
+   - Added `onError` and non-challenge (`!== 403/429/503`) `onHttpError` fast-fail handlers to `WafWebViewDialog.js` in background mode so unreachable domains free `wafSerialTail` immediately instead of stalling 8s per dead host.
+4. **Banner & Poster Fallback + Bounded Retry (`src/utils/useImageRetry.js`, `src/screens/DiscoverScreen.js`, `src/screens/MovieDetailsScreen.js`)**:
+   - Added `buildHeroImageCandidates` (ordered backdrop → Metahub → poster fallback chain) and `useImageRetry` (up to 2 timed retries on transient network errors), removed `isCellular` portrait-poster forcing on `DiscoverScreen` hero banners, and wired retry/fallback across `DiscoverScreen` (`renderHeroBanner`, `GridItem`, `HorizontalPoster`, `CWCard`) and `MovieDetailsScreen` (hero + `EpisodeImage`).
+5. **Release Bump, Build & OTA Verification**:
+   - **Version Bump & Release Notes (`package.json`, `app.json`, `android/app/build.gradle`, `release-notes/v1.3.15.md`)**: Bumped version from `1.3.14` (`1314`) to `1.3.15` (`1315`) and authored `release-notes/v1.3.15.md`.
+   - `cd android && .\gradlew.bat compileDebugKotlin`: `BUILD SUCCESSFUL in 3m 1s`.
+   - `npm run type-check` (`tsc --noEmit`): `0` errors.
+   - `npx eslint --quiet` on all modified/new JS files: `0` errors.
+   - `npx jest --forceExit --no-coverage --maxWorkers=2`: `110/110` test suites passed, `1069/1069` tests passed (including new `__tests__/unit/network5gAndBannerResilience.test.js` and updated assertions in `discoverAndProviderPhase4Fixes.test.js` and `postSeekBufferingFixes.test.js`).
+   - `powershell -ExecutionPolicy Bypass -File .\build_release.ps1`: `BUILD SUCCESSFUL in 4m 17s`; generated all 5 signed release APKs (`arm64-v8a` 69.99 MB / `73388611` bytes, `armeabi-v7a` 74.96 MB / `78599109` bytes, `universal` 219.10 MB / `229742375` bytes, `x86` 66.71 MB / `69950875` bytes, `x86_64` 73.16 MB / `76715407` bytes), each verified with `bundle=4918096 bytes, resTtf=25 (large=21)`.
+   - `npm run release:ota` (`node scripts/publish_release.js --ota-only`): Uploaded all 4 ABI APKs (`HTTP 200`) to `b5cf2c80.glacierhosting.org`, updated `/api/streamer/update/set` and `D:\bot\data\streamer_update.json` (universal APK skipped direct upload at >95 MB Cloudflare limit, using GitHub fallback URL).
+   - Live OTA endpoint verification (`curl.exe`): `GET /api/streamer/update/check?version=1.3.14&version_code=1314&abi=arm64-v8a` returned `update_available: true`, `version: "1.3.15"`, `version_code: 1315`, `file_size: 73388611`; `GET -r 0-3 /api/streamer/update/download?abi=arm64-v8a` returned `HTTP/1.1 206 Partial Content` (`content-range: bytes 0-3/73388611`).
+
+---
+
 ## 🚀 Release v1.3.14 (Build 1314) — 2026-12-18 (UI Polish, Splash Animation, OTA Server Switch & Streaming Resilience)
 
 **Type:** Bottom Sheet Layout Fix, Splash Depth & Boundary Animation Upgrade, OTA Endpoint Update, Signed APK Release & Bot Server OTA Publish (`--ota-only`)

@@ -366,7 +366,7 @@ describe('VLC Player 00:00 Reset Fixes (Aspect Ratio, Startup/Buffering, Rapid S
     expect(patchVlc).toContain('Error reattaching surface to existing player');
 
     expect(proxySrc).toContain('onBeforeFirstWrite');
-    expect(proxySrc).toContain('streamSingleRangeFallback');
+    expect(proxySrc).toContain('executeParallelWithBufferedFallback');
     expect(proxySrc).toContain('streamSingleWithReadAhead');
     expect(proxySrc).toContain('markUnsuitable(urlState)');
   });

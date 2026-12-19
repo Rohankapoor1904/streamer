@@ -222,8 +222,8 @@ describe('Post-Seek Periodic Buffering Fixes (Phases 1-3)', () => {
       const preOpenFastPath = innerBody.slice(0, firstOpenIdx);
 
       expect(preOpenFastPath).not.toContain('streamParallelChunks(');
-      expect(ktSrc).toContain('private const val MAX_PARALLEL_CHUNK_BYTES = 1024 * 1024');
-      expect(ktSrc).toContain('chunkSize = minOf(MAX_PARALLEL_CHUNK_BYTES, chunkSize * 2)');
+      expect(ktSrc).toContain('private const val MAX_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024');
+      expect(ktSrc).toContain('chunkSize = minOf(effectiveMaxChunk, chunkSize * 2)');
 
       const parallelStart = ktSrc.indexOf('private fun streamParallelChunks(');
       const parallelBody = ktSrc.slice(parallelStart, ktSrc.indexOf('private fun fetchChunkBytes(', parallelStart));
@@ -239,9 +239,9 @@ describe('Post-Seek Periodic Buffering Fixes (Phases 1-3)', () => {
       expect(postWriteTopUpIdx).toBeGreaterThan(deliveredIdx);
     });
 
-    test('enforces tighter stale large-stream pruning (2 max, 1s stale) without list.size >= 2 precondition', () => {
+    test('enforces bounded stale large-stream pruning (2 max, 3s stale) without list.size >= 2 precondition', () => {
       expect(ktSrc).toContain('private const val MAX_CONCURRENT_LARGE_STREAMS_PER_ENTRY = 2');
-      expect(ktSrc).toContain('private const val STALE_LARGE_STREAM_NANOS = 1_000_000_000L');
+      expect(ktSrc).toContain('private const val STALE_LARGE_STREAM_NANOS = 3_000_000_000L');
       const reqStart = ktSrc.indexOf('private fun proxyStreamRequest(');
       const reqBody = ktSrc.slice(reqStart, ktSrc.indexOf('private fun proxyStreamRequestInner(', reqStart));
       expect(reqBody).not.toContain('list.size >= 2');
@@ -346,14 +346,14 @@ describe('Post-Seek Periodic Buffering Fixes (Phases 1-3)', () => {
   });
 
   describe('Phase 3: PlayerScreen.js & playerHelpers.js buffering grace, caching & seek guards', () => {
-    test('sets SEEK_BUFFER_GRACE_MS = 1200 and 4000ms/4500ms loopback caching with full prefetch', () => {
+    test('sets SEEK_BUFFER_GRACE_MS = 1200 and 8000ms/8500ms loopback caching with 32 MB prefetch', () => {
       expect(SEEK_BUFFER_GRACE_MS).toBe(1200);
       expect(helpersSrc).toContain('const SEEK_BUFFER_GRACE_MS = 1200;');
 
       const opts = buildVlcInitOptions({}, true, { isLocalhost: true, isLocalProxy: true });
-      expect(opts).toContain(Platform.isTV ? '--network-caching=4500' : '--network-caching=4000');
-      expect(opts).toContain(Platform.isTV ? '--file-caching=2500' : '--file-caching=2000');
-      expect(opts).toContain('--prefetch-buffer-size=16384');
+      expect(opts).toContain(Platform.isTV ? '--network-caching=8500' : '--network-caching=8000');
+      expect(opts).toContain(Platform.isTV ? '--file-caching=4000' : '--file-caching=3000');
+      expect(opts).toContain('--prefetch-buffer-size=32768');
       expect(opts).toContain('--prefetch-read-size=1048576');
     });
 

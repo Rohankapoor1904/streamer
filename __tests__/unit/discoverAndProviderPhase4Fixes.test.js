@@ -226,7 +226,7 @@ describe('Phase 4 Fix 4: ProviderHttpModule.kt OkHttp pool & validating IPv4 DNS
     expect(ktSrc).not.toContain('OkHttpClientProvider.getOkHttpClient()');
     expect(ktSrc).toContain('private val baseHttpClient: OkHttpClient by lazy');
     expect(ktSrc).toContain('.dns(publicIpv4PreferredDns)');
-    expect(ktSrc).toContain('ConnectionPool(16, 3, TimeUnit.MINUTES)');
+    expect(ktSrc).toContain('ConnectionPool(16, 30, TimeUnit.SECONDS)');
     expect(ktSrc).toContain('DNS_CACHE_TTL_NANOS = 60_000_000_000L');
     expect(ktSrc).toContain('(raw[0].toInt() and 0xFE) == 0xFC');
     expect(ktSrc).toContain('AdmProviderHttp-');

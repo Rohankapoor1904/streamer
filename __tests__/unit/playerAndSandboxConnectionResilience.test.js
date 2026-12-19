@@ -166,9 +166,10 @@ describe('Player & Sandbox Connection Resilience Fixes', () => {
     );
     expect(ktSrc).toContain('rememberResolvedUrl(entry, urlState, res)');
     expect(ktSrc).toContain('resolveRequestTarget(entry, urlState)');
-    expect(ktSrc).toContain('consecutiveSlowWindows');
+    expect(ktSrc).toContain('shouldUpgrade');
     expect(ktSrc).toContain('socketWriteFailed');
-    expect(ktSrc).toContain('streamSingleRangeFallback(socket, output, entry, resumePos, streamEnd, cancelled, urlState, touchClientWrite)');
+    expect(ktSrc).toContain('executeParallelWithBufferedFallback(');
+    expect(ktSrc).toContain('streamSingleWithReadAhead(');
   });
 
   test('torrent-gateway dynamically advances read-ahead window while pumping sequential stream bytes', () => {
@@ -217,7 +218,9 @@ describe('Player & Sandbox Connection Resilience Fixes', () => {
     expect(proxyKt).toContain('ConnectionPool(16, 30, TimeUnit.SECONDS)');
     expect(proxyKt).toContain('connectTimeout(8, TimeUnit.SECONDS)');
     expect(proxyKt).toContain('readTimeout(30, TimeUnit.SECONDS)');
-    expect(proxyKt).toContain('pingInterval(10, TimeUnit.SECONDS)');
+    expect(proxyKt).toContain('mediaHttpClient');
+    expect(proxyKt).toContain('Protocol.HTTP_1_1');
+    expect(proxyKt).toContain('.cache(null)');
     expect(proxyKt).toContain('WIFI_MODE_FULL_LOW_LATENCY');
     expect(proxyKt).toContain('fun setStreamingWifiLock(enabled: Boolean)');
     expect(proxyKt).toContain('ConnectivityManager.NetworkCallback');

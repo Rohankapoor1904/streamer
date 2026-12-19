@@ -3962,7 +3962,8 @@ export default function PlayerScreen() {
                     midPlayErrorRecoveryTimerRef.current = null;
                     if (!isMountedRef.current || isClosingRef.current || isResolvingNextEpRef.current) return;
                     if (lastProgressRealTimeMsRef.current < errorAtMs) {
-                        handleResumeStallRef.current?.(true);
+                        const isBufferRefilling = lastBufferEventMsRef.current >= errorAtMs;
+                        handleResumeStallRef.current?.(!isBufferRefilling);
                     }
                 }, 3500);
             }

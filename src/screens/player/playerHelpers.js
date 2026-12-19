@@ -67,24 +67,24 @@ const DEFAULT_VLC_USER_AGENT =
 // variable-bitrate streams and seeks never drop keyframes.
 const TV_VLC_OPTIONS = [
     '--codec=mediacodec_jni,avcodec,all',
-    '--network-caching=5000',
-    '--live-caching=5000',
-    '--file-caching=3000',
-    '--prefetch-buffer-size=16384',
+    '--network-caching=8000',
+    '--live-caching=8000',
+    '--file-caching=4000',
+    '--prefetch-buffer-size=32768',
     '--prefetch-read-size=1048576',
     '--input-fast-seek',
 ];
 
 // Mobile: High-efficiency hardware decoding via mediacodec_jni with ndk and avcodec fallback.
-// Remote streams use 5000ms network caching; loopback proxy streams use lighter caching
-// (2500-3500ms) since LocalStreamProxyModule already maintains a native read-ahead queue,
-// and local gateway streams tune caching to 3000-3500ms for responsive HTTP Range seeks.
+// Remote streams use 8000ms network caching; loopback proxy streams use 8000ms/8500ms caching
+// alongside LocalStreamProxyModule's 32 MB native read-ahead buffer so 5G/Wi-Fi handovers and
+// upstream jitter never starve the decoder.
 const MOBILE_VLC_OPTIONS = [
     '--codec=mediacodec_jni,mediacodec_ndk,all',
-    '--network-caching=5000',
-    '--live-caching=5000',
-    '--file-caching=3000',
-    '--prefetch-buffer-size=16384',
+    '--network-caching=8000',
+    '--live-caching=8000',
+    '--file-caching=4000',
+    '--prefetch-buffer-size=32768',
     '--prefetch-read-size=1048576',
     '--input-fast-seek',
 ];
@@ -113,9 +113,9 @@ const buildVlcInitOptions = (headers, isNetwork = true, extra = null) => {
     const cookie = pick('cookie');
 
     const base = [...(Platform.isTV ? TV_VLC_OPTIONS : MOBILE_VLC_OPTIONS)];
-    const loopbackNetworkCaching = Platform.isTV ? '4500' : '4000';
-    const loopbackFileCaching = Platform.isTV ? '2500' : '2000';
-    const loopbackPrefetchBuffer = '16384';
+    const loopbackNetworkCaching = Platform.isTV ? '8500' : '8000';
+    const loopbackFileCaching = Platform.isTV ? '4000' : '3000';
+    const loopbackPrefetchBuffer = '32768';
     const loopbackPrefetchRead = '1048576';
 
     const options = isLocalhost

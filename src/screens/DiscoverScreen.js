@@ -25,8 +25,8 @@ import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import * as Network from 'expo-network';
 import { fetchCatalog, fetchPopular, fetchTrending, fetchNewReleases, fetchNowPlaying, fetchComingSoon, searchMetas, getOptimizedImageUrl, getCachedListSync } from '../utils/cinemeta';
+import { buildHeroImageCandidates, useImageRetry } from '../utils/useImageRetry';
 import { useTheme } from '../context/ThemeContext';
 import { useDownloadLikes } from '../context/DownloadContext';
 import { lightTheme, darkTheme, timeAgo } from '../styles/theme';
@@ -79,6 +79,7 @@ const HorizontalPoster = memo(({ item, theme }) => {
     const rawUri = item?.poster || item?.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
     const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'thumb') : null;
+    const { retryCount, scheduleRetry } = useImageRetry(optimizedUri, 2);
     const imgError = Boolean(optimizedUri && failedUri === optimizedUri);
     const unreleased = isMediaUnreleased(item);
 
@@ -89,13 +90,17 @@ const HorizontalPoster = memo(({ item, theme }) => {
         </View>
     ) : (
         <Image
+            key={`${optimizedUri}:${retryCount}`}
             source={{ uri: optimizedUri }}
             recyclingKey={optimizedUri}
             style={[styles.horizontalPoster, { backgroundColor: theme?.colors?.skeletonBase || '#111622' }]}
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={60}
-            onError={() => setFailedUri(optimizedUri)}
+            onError={() => {
+                setFailedUri(optimizedUri);
+                scheduleRetry(() => setFailedUri(null));
+            }}
         />
     );
 
@@ -118,6 +123,7 @@ const GridItem = memo(({ item, theme }) => {
     const rawUri = item?.poster || item?.background || null;
     const secureUri = rawUri && /^http:\/\//i.test(rawUri) ? rawUri.replace(/^http:\/\//i, 'https://') : rawUri;
     const optimizedUri = secureUri ? getOptimizedImageUrl(secureUri, 'poster') : null;
+    const { retryCount, scheduleRetry } = useImageRetry(optimizedUri, 2);
     const imgError = Boolean(optimizedUri && failedUri === optimizedUri);
 
     return (
@@ -135,13 +141,17 @@ const GridItem = memo(({ item, theme }) => {
             <View style={[styles.poster, { backgroundColor: theme.colors.skeletonBase }]}>
                 {optimizedUri && !imgError ? (
                     <Image
+                        key={`${optimizedUri}:${retryCount}`}
                         source={{ uri: optimizedUri }}
                         recyclingKey={optimizedUri}
                         style={StyleSheet.absoluteFill}
                         contentFit="cover"
                         cachePolicy="memory-disk"
                         transition={0}
-                        onError={() => setFailedUri(optimizedUri)}
+                        onError={() => {
+                            setFailedUri(optimizedUri);
+                            scheduleRetry(() => setFailedUri(null));
+                        }}
                     />
                 ) : (
                     <View style={[StyleSheet.absoluteFill, styles.posterFallback, { backgroundColor: theme.colors.cardBackground }]}>
@@ -355,6 +365,7 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
         const secure = /^http:\/\//i.test(rawPoster) ? rawPoster.replace(/^http:\/\//i, 'https://') : rawPoster;
         return getOptimizedImageUrl(secure, 'thumb');
     }, [rawPoster]);
+    const { retryCount, scheduleRetry } = useImageRetry(securePoster, 2);
     const imgError = Boolean(securePoster && failedUri === securePoster);
     const hasPoster = !!securePoster && !imgError;
     const subtitleText = React.useMemo(() => getCwSubtitle(item), [item]);
@@ -421,13 +432,17 @@ const CWCard = memo(({ item, progress, navigation, theme, onShowMenu }) => {
                 <View style={styles.cwPosterWrap}>
                     {hasPoster ? (
                         <Image
+                            key={`${securePoster}:${retryCount}`}
                             source={{ uri: securePoster }}
                             recyclingKey={securePoster}
                             style={styles.cwPoster}
                             contentFit="cover"
                             cachePolicy="memory-disk"
                             transition={200}
-                            onError={() => setFailedUri(securePoster)}
+                            onError={() => {
+                                setFailedUri(securePoster);
+                                scheduleRetry(() => setFailedUri(null));
+                            }}
                         />
                     ) : (
                         <View style={[styles.cwPoster, styles.cwPosterFallback, { backgroundColor: theme.colors.skeletonBase }]}>
@@ -573,27 +588,7 @@ const DiscoverScreen = ({ navigation }) => {
     const [belowFoldReady, setBelowFoldReady] = useState(false);
     const belowFoldTimerRef = useRef(null);
 
-    const [isCellular, setIsCellular] = useState(false);
     const [continueList, setContinueList] = useState([]);
-
-    // Determine whether the current connection is cellular (or unknown/limited).
-    const updateNetworkType = useCallback((state) => {
-        const { WIFI, ETHERNET } = Network.NetworkStateType;
-        const isHighBandwidth = state.isConnected && (
-            state.type === WIFI || state.type === ETHERNET
-        );
-        setIsCellular(!isHighBandwidth);
-    }, []);
-
-    // Subscribe to network state changes
-    useEffect(() => {
-        Network.getNetworkStateAsync()
-            .then(updateNetworkType)
-            .catch(() => setIsCellular(true));
-
-        const subscription = Network.addNetworkStateListener(updateNetworkType);
-        return () => subscription?.remove();
-    }, [updateNetworkType]);
 
     const refreshContinueWatching = useCallback(async () => {
         try {
@@ -1028,19 +1023,13 @@ const DiscoverScreen = ({ navigation }) => {
         return catalogData[0] || trendingCarouselList[0] || nowPlayingList[0] || null;
     }, [catalogData, trendingCarouselList, nowPlayingList]);
 
-    const heroUri = useMemo(() => {
-        if (!featuredItem) return null;
-        let rawBgUri = isCellular
-            ? (featuredItem.poster || featuredItem.background)
-            : (featuredItem.background || featuredItem.poster);
-        if (!rawBgUri && featuredItem.id) {
-            const match = String(featuredItem.id).match(/(tt\d+)/);
-            if (match) {
-                rawBgUri = `https://images.metahub.space/background/medium/${match[1]}/img`;
-            }
-        }
-        return rawBgUri && /^http:\/\//i.test(rawBgUri) ? rawBgUri.replace(/^http:\/\//i, 'https://') : rawBgUri;
-    }, [featuredItem, isCellular]);
+    const heroCandidates = useMemo(() => {
+        if (!featuredItem) return [];
+        return buildHeroImageCandidates(featuredItem);
+    }, [featuredItem]);
+    const [heroCandidateIdx, setHeroCandidateIdx] = useState(0);
+    const heroUri = heroCandidates[heroCandidateIdx] || null;
+    const { retryCount: heroRetryCount, scheduleRetry: scheduleHeroRetry } = useImageRetry(heroUri, 2);
 
     const [heroImgError, setHeroImgError] = useState(false);
     const [heroLogoError, setHeroLogoError] = useState(false);
@@ -1076,6 +1065,7 @@ const DiscoverScreen = ({ navigation }) => {
     useEffect(() => {
         if (prevFeaturedIdRef.current !== currentFeaturedId) {
             prevFeaturedIdRef.current = currentFeaturedId;
+            setHeroCandidateIdx(0);
             setHeroImgError(false);
             setHeroLogoError(false);
             setHeroLogoLoaded(false);
@@ -1184,13 +1174,24 @@ const DiscoverScreen = ({ navigation }) => {
                 </View>
                 {heroUri && !heroImgError && (
                     <Image
+                        key={`${heroUri}:${heroRetryCount}`}
                         source={{ uri: heroUri }}
                         style={[styles.heroImage, { position: 'absolute' }]}
                         contentFit="cover"
                         cachePolicy="memory-disk"
                         priority="high"
                         transition={0}
-                        onError={() => setHeroImgError(true)}
+                        onError={() => {
+                            if (heroCandidateIdx + 1 < heroCandidates.length) {
+                                setHeroCandidateIdx(heroCandidateIdx + 1);
+                            } else {
+                                setHeroImgError(true);
+                                scheduleHeroRetry(() => {
+                                    setHeroCandidateIdx(0);
+                                    setHeroImgError(false);
+                                });
+                            }
+                        }}
                     />
                 )}
                 {/* Top Soft Vignette Gradient */}
@@ -1791,7 +1792,7 @@ const DiscoverScreen = ({ navigation }) => {
             </>
         );
     }, [
-        featuredItem, heroUri, heroImgError, heroLogoError, heroLogoLoaded, activeGenre, activeTab, theme,
+        featuredItem, heroUri, heroRetryCount, heroCandidateIdx, heroCandidates.length, heroImgError, heroLogoError, heroLogoLoaded, activeGenre, activeTab, theme, scheduleHeroRetry,
         continueList, likedItems, renderCwItem, renderMyListItem, navigation,
         visibleNowPlaying, renderCarouselItem,
         visibleTrendingCarousel, nowPlayingList.length, trendingCarouselList.length,

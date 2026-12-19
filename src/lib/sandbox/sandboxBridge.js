@@ -4,7 +4,7 @@ import {
 } from './protocol';
 import { handleProviderRpc } from './providerRpc';
 
-const MAX_ACTIVE_INVOKES = 8;
+const MAX_ACTIVE_INVOKES = 16;
 
 const randomToken = () => {
   let token = '';
@@ -31,6 +31,7 @@ class SandboxBridge {
     // WebView), and at most once per cooldown window.
     this.timeoutStrikes = 0;
     this.lastReloadAt = 0;
+    this.lastActivityAt = 0;
     this.startFailed = false;
     this.demandHandler = null;
   }
@@ -45,6 +46,7 @@ class SandboxBridge {
     this.injector = injector;
     this.reloadRequester = requestReload;
     this.startFailed = false;
+    this.lastActivityAt = Date.now();
     this.startReadyTimer();
   }
 
@@ -182,6 +184,8 @@ class SandboxBridge {
       case 'ready':
         this.ready = true;
         this.startFailed = false;
+        this.timeoutStrikes = 0;
+        this.lastActivityAt = Date.now();
         if (this.readyTimer) {
           clearTimeout(this.readyTimer);
           this.readyTimer = null;
@@ -190,6 +194,8 @@ class SandboxBridge {
         return;
 
       case 'log':
+        this.lastActivityAt = Date.now();
+        this.timeoutStrikes = 0;
         if (message.level === 'error') {
           if (/failed to connect|connection reset|econnreset|econnrefused|enotfound|etimedout|timeout|network request failed|not verified|certificate|ssl|abort|cancel/i.test(String(message.message || ''))) {
             console.log('[provider sandbox]', message.message);
@@ -202,6 +208,8 @@ class SandboxBridge {
         return;
 
       case 'rpc': {
+        this.lastActivityAt = Date.now();
+        this.timeoutStrikes = 0;
         const entry = this.pending.get(message.token);
         if (!entry) {
           return;
@@ -227,6 +235,8 @@ class SandboxBridge {
       }
 
       case 'result':
+        this.lastActivityAt = Date.now();
+        this.timeoutStrikes = 0;
         if (message.error) {
           this.settle(message.token, new Error(message.error));
         } else {
@@ -236,7 +246,6 @@ class SandboxBridge {
           }
           // A successful invoke is proof the WebView is healthy — reset the
           // timeout strike counter so one slow provider never trips a reload.
-          this.timeoutStrikes = 0;
           this.settle(message.token, null, message.result);
         }
         return;
@@ -285,7 +294,8 @@ class SandboxBridge {
             this.settle(token, new Error(`Provider ${providerValue} timed out`));
             this.timeoutStrikes += 1;
             const now = Date.now();
-            if (this.timeoutStrikes >= 3 && now - this.lastReloadAt > 120_000) {
+            const isWebViewWedged = this.lastActivityAt > 0 && (now - this.lastActivityAt) > 25_000;
+            if (this.timeoutStrikes >= 5 && isWebViewWedged && now - this.lastReloadAt > 120_000) {
               this.timeoutStrikes = 0;
               this.lastReloadAt = now;
               this.reloadRequester?.();

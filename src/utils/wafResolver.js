@@ -25,7 +25,7 @@ const lastResolvedTimes = new Map(); // domain -> timestamp
 let wafSuppressedUntil = 0;
 let wafSerialTail = Promise.resolve();
 let wafWaitingCount = 0;
-const MAX_WAF_WAITERS = 10;
+const MAX_WAF_WAITERS = 16;
 
 export const markDomainBlocked = (url, durationMs = 5 * 60 * 1000) => {
   if (!url) return;

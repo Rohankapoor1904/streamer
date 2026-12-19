@@ -259,9 +259,9 @@ describe('Torrent Gateway Seek Prioritization, VLC Options & Episode Resolution 
       const remoteOpts = buildVlcInitOptions({}, true);
       const localOpts = buildVlcInitOptions({}, true, { isLocalhost: true });
 
-      expect(remoteOpts).toContain('--network-caching=5000');
-      expect(localOpts).toContain('--network-caching=4000');
-      expect(localOpts).toContain('--file-caching=2000');
+      expect(remoteOpts).toContain('--network-caching=8000');
+      expect(localOpts).toContain('--network-caching=8000');
+      expect(localOpts).toContain('--file-caching=3000');
 
       [remoteOpts, localOpts].forEach((opts) => {
         expect(opts).not.toContain('--drop-late-frames');

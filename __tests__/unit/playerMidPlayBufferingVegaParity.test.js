@@ -199,28 +199,28 @@ describe('PlayerScreen Mid-Play Buffering & Vega Parity Fixes', () => {
   });
 
   describe('1. buildVlcInitOptions caching, reconnects & anti-stutter flags', () => {
-    test('uses 5000ms network/live caching and 3000ms file caching for remote HTTP/HLS streams', () => {
+    test('uses 8000ms network/live caching and 4000ms file caching for remote HTTP/HLS streams', () => {
       const opts = buildVlcInitOptions({ Referer: 'https://cdn.example.com/' }, true);
-      expect(opts).toContain('--network-caching=5000');
-      expect(opts).toContain('--live-caching=5000');
-      expect(opts).toContain('--file-caching=3000');
+      expect(opts).toContain('--network-caching=8000');
+      expect(opts).toContain('--live-caching=8000');
+      expect(opts).toContain('--file-caching=4000');
       expect(opts).toContain('--http-reconnect');
       expect(opts).not.toContain('--drop-late-frames');
       expect(opts).not.toContain('--skip-frames');
       expect(opts.some((o) => o.startsWith('--clock-jitter'))).toBe(false);
     });
 
-    test('tunes local proxy and gateway loopback streams to 4000-4500ms with full read-ahead', () => {
+    test('tunes local proxy and gateway loopback streams to 8000-8500ms with 32 MB read-ahead', () => {
       const proxyOpts = buildVlcInitOptions({ Referer: 'https://cdn.example/' }, true, {
         isLocalhost: true,
         isLocalProxy: true,
       });
       const gatewayOpts = buildVlcInitOptions({}, true, { isLocalhost: true, isLocalProxy: false });
 
-      expect(proxyOpts).toContain(Platform.isTV ? '--network-caching=4500' : '--network-caching=4000');
-      expect(proxyOpts).toContain(Platform.isTV ? '--live-caching=4500' : '--live-caching=4000');
+      expect(proxyOpts).toContain(Platform.isTV ? '--network-caching=8500' : '--network-caching=8000');
+      expect(proxyOpts).toContain(Platform.isTV ? '--live-caching=8500' : '--live-caching=8000');
       expect(proxyOpts).toContain('--http-reconnect');
-      expect(gatewayOpts).toContain(Platform.isTV ? '--network-caching=4500' : '--network-caching=4000');
+      expect(gatewayOpts).toContain(Platform.isTV ? '--network-caching=8500' : '--network-caching=8000');
     });
   });
 

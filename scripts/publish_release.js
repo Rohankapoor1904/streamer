@@ -148,23 +148,57 @@ function uploadGithubAsset(uploadUrlTemplate, filePath, fileName) {
   });
 }
 
+const SKIP_UPLOAD_ABIS = new Set(
+  String(process.env.OTA_SKIP_ABIS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
 function uploadToOtaServer(filePath, abi, meta) {
+  if (SKIP_UPLOAD_ABIS.has(abi)) {
+    console.log(`  skip direct upload for ${abi} (marked in OTA_SKIP_ABIS)`);
+    return true;
+  }
   if (meta.size >= MAX_DIRECT_UPLOAD_BYTES) {
     console.log(`  skip direct upload for ${abi} (${meta.sizeMB} MB > Cloudflare limit) — GitHub fallback URL is used`);
     return false;
   }
   // execFileSync with an argv array: no shell, so paths/values cannot inject commands.
-  const curlArgs = ['-sS', '-w', '\nHTTP_STATUS:%{http_code}', '-X', 'POST', `${OTA_BASE}/upload`,
+  const baseArgs = [
+    '--http1.1',
+    '--speed-time', '45',
+    '--speed-limit', '10240',
+    '-sS',
+    '-w', '\nHTTP_STATUS:%{http_code}',
+    '-X', 'POST', `${OTA_BASE}/upload`,
     '-F', `abi=${abi}`, '-F', `version=${VERSION}`, '-F', `version_code=${VERSION_CODE}`,
-    '-F', `md5=${meta.md5}`, '-F', `sha256=${meta.sha256}`, '-F', `file=@${filePath}`];
-  if (UPDATE_ADMIN_TOKEN) curlArgs.unshift('-H', `Authorization: Bearer ${UPDATE_ADMIN_TOKEN}`);
-  const output = execFileSync(CURL, curlArgs, { encoding: 'utf8' });
-  const status = Number((output.match(/HTTP_STATUS:(\d+)\s*$/) || [])[1] || 0);
-  const body = output.replace(/\nHTTP_STATUS:\d+\s*$/, '').trim();
-  console.log(`  OTA upload [${abi}] HTTP ${status}: ${body}`);
-  if (status === 413) return false;
-  if (status < 200 || status >= 300) throw new Error(`OTA upload failed for ${abi} (HTTP ${status})`);
-  return true;
+    '-F', `md5=${meta.md5}`, '-F', `sha256=${meta.sha256}`, '-F', `file=@${filePath}`,
+  ];
+  if (UPDATE_ADMIN_TOKEN) baseArgs.unshift('-H', `Authorization: Bearer ${UPDATE_ADMIN_TOKEN}`);
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const output = execFileSync(CURL, baseArgs, { encoding: 'utf8' });
+      const status = Number((output.match(/HTTP_STATUS:(\d+)\s*$/) || [])[1] || 0);
+      const body = output.replace(/\nHTTP_STATUS:\d+\s*$/, '').trim();
+      console.log(`  OTA upload [${abi}] HTTP ${status}: ${body}`);
+      if (status === 413) return false;
+      if (status >= 200 && status < 300) return true;
+      if (attempt < 3 && (status === 0 || status >= 500 || status === 408 || status === 429)) {
+        console.warn(`  retrying ${abi} upload (attempt ${attempt + 1}/3) after HTTP ${status}...`);
+        continue;
+      }
+      throw new Error(`OTA upload failed for ${abi} (HTTP ${status})`);
+    } catch (err) {
+      if (attempt < 3) {
+        console.warn(`  retrying ${abi} upload (attempt ${attempt + 1}/3): ${err.message || err}`);
+        continue;
+      }
+      throw err;
+    }
+  }
+  return false;
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────────────

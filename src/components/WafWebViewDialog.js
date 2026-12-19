@@ -410,6 +410,27 @@ const WafWebViewDialog = () => {
         }
         webViewRef.current?.injectJavaScript(makeGrabHtmlJs(wafNonceRef.current));
       }}
+      onError={() => {
+        if (request.isBackground && !settledRef.current) {
+          console.log(`[WafWebViewDialog] WebView network error in background for ${request.url}; failing fast.`);
+          cancel(true);
+        }
+      }}
+      onHttpError={(syntheticEvent) => {
+        const statusCode = syntheticEvent?.nativeEvent?.statusCode;
+        if (
+          request.isBackground &&
+          !settledRef.current &&
+          typeof statusCode === 'number' &&
+          statusCode >= 400 &&
+          statusCode !== 403 &&
+          statusCode !== 429 &&
+          statusCode !== 503
+        ) {
+          console.log(`[WafWebViewDialog] WebView HTTP ${statusCode} in background for ${request.url}; failing fast.`);
+          cancel(true);
+        }
+      }}
       style={showModal ? styles.visibleWebView : styles.hiddenWebView}
     />
   ) : null;

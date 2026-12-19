@@ -2,8 +2,8 @@ package com.rohan.admclone
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.util.Base64
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
@@ -109,9 +109,11 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
                     throw UnknownHostException("Provider request target is not allowed")
                 }
             }
-            val v4 = raw.filterIsInstance<Inet4Address>()
-            val v6 = raw.filter { it !is Inet4Address }
-            val sorted = v4 + v6
+            val sorted = NetworkResilienceHelper.orderAddressesForNetwork(
+                reactApplicationContext.applicationContext,
+                raw,
+                key
+            )
             if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
                 dnsCache.clear()
             }
@@ -128,16 +130,21 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         try {
             val cm = reactApplicationContext.applicationContext
                 .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val changeFilter = NetworkResilienceHelper.createNetworkChangeFilter(cm)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    evictNetworkPools()
+                    if (changeFilter.shouldEvictOnAvailable(network, cm)) {
+                        evictNetworkPools()
+                    }
                 }
                 override fun onLost(network: Network) {
-                    evictNetworkPools()
+                    if (changeFilter.shouldEvictOnLost(network)) {
+                        evictNetworkPools()
+                    }
                 }
-                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                        dnsCache.clear()
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (changeFilter.shouldEvictOnLinkPropertiesChanged(network, linkProperties)) {
+                        evictNetworkPools()
                     }
                 }
             }
@@ -174,10 +181,14 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
         OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
-                maxRequestsPerHost = 12
+                maxRequestsPerHost = 16
             })
-            .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(16, 30, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(true)
             .dns(publicIpv4PreferredDns)
+            .eventListenerFactory(NetworkResilienceHelper.createEventListenerFactory { failedHost ->
+                dnsCache.remove(failedHost)
+            })
             .build()
     }
 
@@ -191,7 +202,7 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
     }
     private val requests = ConcurrentHashMap<String, FetchTask>()
     private val threadCounter = AtomicInteger(1)
-    private val executor = Executors.newFixedThreadPool(20) { r ->
+    private val executor = Executors.newFixedThreadPool(24) { r ->
         Thread(r, "AdmProviderHttp-${threadCounter.getAndIncrement()}").apply { isDaemon = true }
     }
 
@@ -255,6 +266,7 @@ class ProviderHttpModule(reactContext: ReactApplicationContext) : ReactContextBa
 
                 val parsedUrl = url.toHttpUrlOrNull()
                     ?: throw IOException("Provider URL is not valid")
+                NetworkResilienceHelper.warmHostFamily(parsedUrl.host, parsedUrl.port)
                 val requestBuilder = Request.Builder().url(parsedUrl)
 
                 // Headers

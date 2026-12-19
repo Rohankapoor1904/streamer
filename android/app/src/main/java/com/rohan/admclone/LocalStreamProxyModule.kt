@@ -2,8 +2,8 @@ package com.rohan.admclone
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Base64
@@ -31,7 +31,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -48,6 +47,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Local loopback HTTP proxy for libVLC progressive HTTP/HTTPS streams.
@@ -69,19 +69,24 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         private const val MAX_CONNECTIONS = 4
         private const val WORKER_POOL_THREADS = 12
         private const val MAX_CONCURRENT_LARGE_STREAMS_PER_ENTRY = 2
-        private const val STALE_LARGE_STREAM_NANOS = 1_000_000_000L
+        private const val STALE_LARGE_STREAM_NANOS = 3_000_000_000L
         private const val SLOW_BYTES_PER_SECOND = 650_000L
         private const val SEVERELY_STARVED_BYTES_PER_SECOND = 300_000L
-        private const val MEASURE_MIN_NANOS = 2_000_000_000L
-        private const val MEASURE_MIN_BYTES = 512L * 1024L
+        private const val MEASURE_MIN_NANOS = 1_000_000_000L
+        private const val FORCE_SAMPLE_NANOS = 2_000_000_000L
+        private const val MEASURE_MIN_BYTES = 128L * 1024L
+        private const val READ_AHEAD_LOW_WATER_BYTES = 512L * 1024L
+        private const val READ_AHEAD_STARVED_BYTES = 256L * 1024L
         private const val MIN_PARALLEL_BYTES = 12L * 1024L * 1024L
         private const val FIRST_CHUNK_BYTES = 256 * 1024
         private const val MAX_CHUNK_BYTES = 2 * 1024 * 1024
-        private const val MAX_PARALLEL_CHUNK_BYTES = 1024 * 1024
+        private const val MAX_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024
         private const val IO_BUFFER_BYTES = 128 * 1024
         private const val OUTPUT_BUFFER_BYTES = 64 * 1024
         private const val FLUSH_SMALL_READ_BYTES = 16 * 1024
-        private const val READ_AHEAD_MAX_CHUNKS = 128
+        private const val READ_AHEAD_MAX_BYTES = 32L * 1024L * 1024L
+        private const val SLOW_HOST_TTL_NANOS = 15L * 60_000_000_000L
+        private const val MAX_SLOW_HOSTS = 128
         private const val MAX_UPSTREAM_RECONNECTS = 5
         private const val MAX_CHUNK_ATTEMPTS = 4
         private const val MAX_NON_RANGE_SKIP_BYTES = 48L * 1024L * 1024L
@@ -159,6 +164,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
     private val activeLargeStreams = ConcurrentHashMap<String, MutableList<ActiveStreamHandle>>()
     private val hostLimits = ConcurrentHashMap<String, AtomicInteger>()
     private val hostLimitDroppedAt = ConcurrentHashMap<String, Long>()
+    private val slowParallelHosts = ConcurrentHashMap<String, Long>()
     private val wifiLockGuard = Any()
     @Volatile private var highPerfWifiLock: WifiManager.WifiLock? = null
     @Volatile private var jsWifiLockRequested: Boolean = false
@@ -185,23 +191,9 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         Thread(r, "AdmStreamProxyWorker").apply { isDaemon = true }
     }
 
-    private fun hasActiveIpv4Route(): Boolean {
-        return try {
-            val cm = reactApplicationContext.applicationContext
-                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-            val net = cm.activeNetwork ?: return true
-            val lp = cm.getLinkProperties(net) ?: return true
-            lp.linkAddresses.any { la ->
-                val addr = la.address
-                addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress
-            }
-        } catch (_: Throwable) {
-            true
-        }
-    }
+    private fun hasActiveIpv4Route(): Boolean =
+        NetworkResilienceHelper.hasNativeIpv4Route(reactApplicationContext.applicationContext)
 
-    // Prefer IPv4 first when active interface has IPv4 (avoiding broken Wi-Fi IPv6 routes),
-    // while flipping to IPv6 first on IPv6-only networks and caching results for 45s.
     private val ipv4PreferredDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val key = hostname.lowercase(Locale.US)
@@ -210,21 +202,11 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             if (cached != null && (nowNs - cached.resolvedAtNs) < DNS_CACHE_TTL_NANOS) {
                 return cached.addresses
             }
-            val all = Dns.SYSTEM.lookup(hostname)
-            val ordered = if (all.size <= 1) {
-                all
-            } else {
-                val v4 = ArrayList<InetAddress>(all.size)
-                val v6 = ArrayList<InetAddress>(all.size)
-                for (addr in all) {
-                    if (addr is Inet4Address) v4.add(addr) else v6.add(addr)
-                }
-                when {
-                    v4.isEmpty() || v6.isEmpty() -> all
-                    hasActiveIpv4Route() -> v4 + v6
-                    else -> v6 + v4
-                }
-            }
+            val ordered = NetworkResilienceHelper.orderAddressesForNetwork(
+                reactApplicationContext.applicationContext,
+                Dns.SYSTEM.lookup(hostname),
+                key
+            )
             if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
                 dnsCache.clear()
             }
@@ -313,16 +295,25 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         try {
             val cm = reactApplicationContext.applicationContext
                 .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val changeFilter = NetworkResilienceHelper.createNetworkChangeFilter(cm)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    evictNetworkPools()
+                    if (changeFilter.shouldEvictOnAvailable(network, cm)) {
+                        evictNetworkPools()
+                        if (!NetworkResilienceHelper.isWifiTransportActive(reactApplicationContext.applicationContext)) {
+                            releaseWifiLock()
+                        }
+                    }
                 }
                 override fun onLost(network: Network) {
-                    evictNetworkPools()
+                    if (changeFilter.shouldEvictOnLost(network)) {
+                        evictNetworkPools()
+                        releaseWifiLock()
+                    }
                 }
-                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                        dnsCache.clear()
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (changeFilter.shouldEvictOnLinkPropertiesChanged(network, linkProperties)) {
+                        evictNetworkPools()
                     }
                 }
             }
@@ -357,34 +348,51 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         proxyClientInitialized.set(true)
         registerNetworkCallbackIfNeeded()
         OkHttpClientProvider.getOkHttpClient().newBuilder()
+            .cache(null)
             .dispatcher(buildProxyDispatcher())
             .connectionPool(proxyConnectionPool)
             .dns(ipv4PreferredDns)
+            .eventListenerFactory(NetworkResilienceHelper.createEventListenerFactory { failedHost ->
+                dnsCache.remove(failedHost)
+            })
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
             .build()
     }
 
-    // Force HTTP/1.1 on parallel Range workers so each worker uses its own TCP socket
-    // instead of multiplexing all Range chunks down one congested HTTP/2 socket.
-    private val parallelHttpClient: OkHttpClient by lazy {
+    // Force HTTP/1.1 on progressive streams and parallel Range workers so each socket
+    // uses kernel TCP receive-window auto-tuning without HTTP/2 64 KB flow-control
+    // bottlenecks or single-TCP multiplexing head-of-line blocking, with aggressive
+    // 4s connect / 8s read timeouts so silent mobile carrier stalls failover rapidly.
+    private val mediaHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .build()
     }
 
+    private val parallelHttpClient: OkHttpClient
+        get() = mediaHttpClient
+
     private fun acquireHighPerfWifiLock() {
+        val ctx = reactApplicationContext.applicationContext
+        if (!NetworkResilienceHelper.isWifiTransportActive(ctx)) {
+            releaseWifiLock()
+            return
+        }
         synchronized(wifiLockGuard) {
             try {
                 if (highPerfWifiLock == null) {
-                    val wm = reactApplicationContext.applicationContext
-                        .getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-                    val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val wm = ctx.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+                    // API 34+ deprecates HIGH_PERF and aliases it to LOW_LATENCY; on Android 10-13
+                    // HIGH_PERF favors bulk RX/TX frame aggregation over gaming RTT optimization.
+                    val lockMode = if (Build.VERSION.SDK_INT >= 34) {
                         WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                     } else {
                         @Suppress("DEPRECATION")
@@ -1096,39 +1104,72 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                 contentLength = remaining
             )
             touchClientWrite()
-            streamSingleWithReadAhead(
-                socket = socket,
-                output = output,
-                entry = entry,
-                initialCall = null,
-                initialResponse = null,
-                startPos = reqStart,
-                computedEnd = endInclusive,
-                totalLength = urlState.totalLength,
-                contentType = urlState.contentType,
-                acceptRanges = true,
-                urlState = urlState,
-                cancelled = cancelled,
-                onClientWrite = touchClientWrite
-            )
+            val boundedHostKey = resolveRequestTarget(entry, urlState).first
+            val boundedUpgradePos = if (
+                !isUnsuitable(urlState) &&
+                isKnownSlowHost(boundedHostKey) &&
+                isMediaStreamSuitableForParallel(urlState.contentType, urlState.totalLength) &&
+                endInclusive >= reqStart &&
+                (endInclusive - reqStart + 1) >= MIN_PARALLEL_BYTES &&
+                hostLimitFor(boundedHostKey).get() > 1
+            ) {
+                reqStart
+            } else {
+                streamSingleWithReadAhead(
+                    socket = socket,
+                    output = output,
+                    entry = entry,
+                    initialCall = null,
+                    initialResponse = null,
+                    startPos = reqStart,
+                    computedEnd = endInclusive,
+                    totalLength = urlState.totalLength,
+                    contentType = urlState.contentType,
+                    acceptRanges = true,
+                    urlState = urlState,
+                    cancelled = cancelled,
+                    onClientWrite = touchClientWrite
+                )
+            }
+            if (boundedUpgradePos != null && !cancelled.get() && !socket.isClosed && endInclusive >= boundedUpgradePos) {
+                executeParallelWithBufferedFallback(
+                    socket = socket,
+                    output = output,
+                    entry = entry,
+                    upgradePos = boundedUpgradePos,
+                    streamEnd = endInclusive,
+                    totalLength = urlState.totalLength,
+                    contentType = urlState.contentType,
+                    acceptRanges = true,
+                    urlState = urlState,
+                    cancelled = cancelled,
+                    touchClientWrite = touchClientWrite
+                )
+                return
+            }
             output.flush()
             return
         }
 
         // Initial request: ask for the requested range (or full stream from 0- if non-HLS GET)
         val (initUrl, initHeaders) = resolveRequestTarget(entry, urlState)
+        val parsedInitUrl = initUrl.toHttpUrlOrNull()
+        if (parsedInitUrl != null) {
+            NetworkResilienceHelper.warmHostFamily(parsedInitUrl.host, parsedInitUrl.port)
+        }
         val effectiveRange = rawRangeHeader ?: if (method == "GET" && !isLikelyHlsUrl(initUrl)) "bytes=0-" else null
+        val openClient = if (method == "GET" && !isLikelyHlsUrl(initUrl)) mediaHttpClient else httpClient
         var call: Call? = null
         var headersSent = false
         try {
             val req = buildUpstreamRequest(initUrl, initHeaders, method, effectiveRange)
-            call = httpClient.newCall(req)
+            call = openClient.newCall(req)
             var response = call.execute()
             if ((response.code == 401 || response.code == 403 || response.code == 404 || response.code == 410) && initUrl != entry.url) {
                 response.close()
                 urlState.resolvedUrl = null
                 val retryReq = buildUpstreamRequest(entry.url, entry.headers, method, effectiveRange)
-                call = httpClient.newCall(retryReq)
+                call = openClient.newCall(retryReq)
                 response = call.execute()
             }
             var probedBoundedOnOpen = false
@@ -1144,21 +1185,21 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     method,
                     "bytes=0-${MAX_CHUNK_BYTES - 1}"
                 )
-                call = httpClient.newCall(boundedReq)
+                call = openClient.newCall(boundedReq)
                 response = call.execute()
                 if (response.code == 206) {
                     probedBoundedOnOpen = true
                 } else if (response.code == 403) {
                     response.close()
                     val fallbackReq = buildUpstreamRequest(targetUrl, targetHeaders, method, null)
-                    call = httpClient.newCall(fallbackReq)
+                    call = openClient.newCall(fallbackReq)
                     response = call.execute()
                 }
             } else if (response.code == 403 && effectiveRange == null) {
                 response.close()
                 val (targetUrl, targetHeaders) = resolveRequestTarget(entry, urlState)
                 val fallbackReq = buildUpstreamRequest(targetUrl, targetHeaders, method, "bytes=0-${MAX_CHUNK_BYTES - 1}")
-                call = httpClient.newCall(fallbackReq)
+                call = openClient.newCall(fallbackReq)
                 response = call.execute()
                 if (response.code == 206) {
                     probedBoundedOnOpen = true
@@ -1309,61 +1350,54 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                 }
 
                 val streamEnd = if (outLength > 0) (reqStart + outLength - 1) else computedEnd
-                val upgradePos = streamSingleWithReadAhead(
-                    socket = socket,
-                    output = output,
-                    entry = entry,
-                    initialCall = call,
-                    initialResponse = res,
-                    startPos = reqStart,
-                    computedEnd = streamEnd,
-                    totalLength = totalLength,
-                    contentType = ct,
-                    acceptRanges = acceptRanges,
-                    urlState = urlState,
-                    cancelled = cancelled,
-                    onClientWrite = touchClientWrite
-                )
+                val hostKeyUrl = resolveRequestTarget(entry, urlState).first
+                val skipSingleProbe =
+                    !isLikelyHlsUrl(initUrl) &&
+                        !isUnsuitable(urlState) &&
+                        isKnownSlowHost(hostKeyUrl) &&
+                        acceptRanges &&
+                        totalLength > 0 &&
+                        isMediaStreamSuitableForParallel(ct, totalLength) &&
+                        streamEnd >= reqStart &&
+                        (streamEnd - reqStart + 1) >= MIN_PARALLEL_BYTES &&
+                        hostLimitFor(hostKeyUrl).get() > 1
+
+                val upgradePos = if (skipSingleProbe) {
+                    try { call.cancel() } catch (_: Throwable) {}
+                    try { res.close() } catch (_: Throwable) {}
+                    reqStart
+                } else {
+                    streamSingleWithReadAhead(
+                        socket = socket,
+                        output = output,
+                        entry = entry,
+                        initialCall = call,
+                        initialResponse = res,
+                        startPos = reqStart,
+                        computedEnd = streamEnd,
+                        totalLength = totalLength,
+                        contentType = ct,
+                        acceptRanges = acceptRanges,
+                        urlState = urlState,
+                        cancelled = cancelled,
+                        onClientWrite = touchClientWrite
+                    )
+                }
                 if (upgradePos != null && !cancelled.get() && !socket.isClosed && streamEnd >= upgradePos) {
-                    val parallelCancel = AtomicBoolean(false)
-                    val parallelCursor = AtomicLong(upgradePos)
-                    val socketWriteFailed = AtomicBoolean(false)
-                    try {
-                        streamParallelChunks(
-                            socket = socket,
-                            output = output,
-                            entry = entry,
-                            startPos = upgradePos,
-                            endInclusive = streamEnd,
-                            urlState = urlState,
-                            cancelled = parallelCancel,
-                            parentCancelled = cancelled,
-                            deliveredPos = parallelCursor,
-                            socketWriteFailed = socketWriteFailed,
-                            onBeforeFirstWrite = {
-                                urlState.parallel = true
-                                touchClientWrite()
-                                output.flush()
-                            },
-                            onClientWrite = touchClientWrite
-                        )
-                        return
-                    } catch (t: Throwable) {
-                        if (socketWriteFailed.get() || cancelled.get() || socket.isClosed || socket.isOutputShutdown) {
-                            if (!socket.isClosed && !cancelled.get()) {
-                                markUnsuitable(urlState)
-                            }
-                            if (t is IOException) throw t
-                            throw IOException("Parallel upgrade stream failed", t)
-                        }
-                        // Recover seamlessly from the last byte delivered to VLC on a single Range socket.
-                        markUnsuitable(urlState)
-                        val resumePos = parallelCursor.get()
-                        if (resumePos <= streamEnd) {
-                            streamSingleRangeFallback(socket, output, entry, resumePos, streamEnd, cancelled, urlState, touchClientWrite)
-                        }
-                        return
-                    }
+                    executeParallelWithBufferedFallback(
+                        socket = socket,
+                        output = output,
+                        entry = entry,
+                        upgradePos = upgradePos,
+                        streamEnd = streamEnd,
+                        totalLength = totalLength,
+                        contentType = ct,
+                        acceptRanges = acceptRanges,
+                        urlState = urlState,
+                        cancelled = cancelled,
+                        touchClientWrite = touchClientWrite
+                    )
+                    return
                 }
                 output.flush()
             }
@@ -1376,18 +1410,77 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun executeParallelWithBufferedFallback(
+        socket: Socket,
+        output: OutputStream,
+        entry: StreamEntry,
+        upgradePos: Long,
+        streamEnd: Long,
+        totalLength: Long,
+        contentType: String,
+        acceptRanges: Boolean,
+        urlState: UrlProbeState,
+        cancelled: AtomicBoolean,
+        touchClientWrite: () -> Unit
+    ) {
+        val parallelCancel = AtomicBoolean(false)
+        val parallelCursor = AtomicLong(upgradePos)
+        val socketWriteFailed = AtomicBoolean(false)
+        try {
+            streamParallelChunks(
+                socket = socket,
+                output = output,
+                entry = entry,
+                startPos = upgradePos,
+                endInclusive = streamEnd,
+                urlState = urlState,
+                cancelled = parallelCancel,
+                parentCancelled = cancelled,
+                deliveredPos = parallelCursor,
+                socketWriteFailed = socketWriteFailed,
+                onBeforeFirstWrite = {
+                    urlState.parallel = true
+                    touchClientWrite()
+                    output.flush()
+                },
+                onClientWrite = touchClientWrite
+            )
+            return
+        } catch (t: Throwable) {
+            if (socketWriteFailed.get() || cancelled.get() || socket.isClosed || socket.isOutputShutdown) {
+                if (!socket.isClosed && !cancelled.get()) {
+                    markUnsuitable(urlState)
+                }
+                if (t is IOException) throw t
+                throw IOException("Parallel upgrade stream failed", t)
+            }
+            // Recover seamlessly via buffered read-ahead from the last byte delivered to VLC.
+            markUnsuitable(urlState)
+            val resumePos = parallelCursor.get()
+            if (resumePos <= streamEnd) {
+                streamSingleWithReadAhead(
+                    socket = socket,
+                    output = output,
+                    entry = entry,
+                    initialCall = null,
+                    initialResponse = null,
+                    startPos = resumePos,
+                    computedEnd = streamEnd,
+                    totalLength = totalLength,
+                    contentType = contentType,
+                    acceptRanges = acceptRanges,
+                    urlState = urlState,
+                    cancelled = cancelled,
+                    onClientWrite = touchClientWrite
+                )
+            }
+        }
+    }
+
     /**
-     * Decouples upstream network reads from libVLC's loopback socket writes using a bounded
-     * 16 MB read-ahead queue (`READ_AHEAD_MAX_CHUNKS * 128 KB`).
-     *
-     * Benefits:
-     *  1. Upstream keeps downloading smoothly when VLC pauses reads briefly (buffer full or pause).
-     *  2. Throughput measurement tracks true upstream `stream.read()` speed instead of VLC
-     *     playback backpressure, preventing false-positive parallel downgrades.
-     *  3. Mid-stream upstream EOF/socket drops transparently reconnect via `Range: bytes=pos-end`
-     *     without tearing down VLC's loopback TCP socket.
-     *
-     * Returns the byte offset to upgrade to parallel streaming at, or `null` when complete.
+     * Decouples upstream network reads from libVLC's loopback socket writes using a
+     * 32 MB byte-bounded read-ahead queue (`READ_AHEAD_MAX_BYTES`), ensuring OkHttp
+     * 8-16 KB TLS record reads accumulate full buffer headroom against mobile jitter.
      */
     private fun streamSingleWithReadAhead(
         socket: Socket,
@@ -1404,17 +1497,45 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         cancelled: AtomicBoolean,
         onClientWrite: (() -> Unit)? = null
     ): Long? {
-        val queue = LinkedBlockingQueue<ReadAheadItem>(READ_AHEAD_MAX_CHUNKS)
+        val queue = LinkedBlockingQueue<ReadAheadItem>()
+        val queuedBytes = AtomicLong(0L)
+        val queueLock = ReentrantLock()
+        val spaceAvailable = queueLock.newCondition()
         val producerCancelled = AtomicBoolean(false)
         val activeCallRef = java.util.concurrent.atomic.AtomicReference<Call?>(initialCall)
 
         fun isStopped(): Boolean =
             producerCancelled.get() || cancelled.get() || socket.isClosed || socket.isOutputShutdown
 
+        fun signalSpace() {
+            queueLock.lock()
+            try {
+                spaceAvailable.signalAll()
+            } finally {
+                queueLock.unlock()
+            }
+        }
+
         fun enqueueItem(item: ReadAheadItem): Boolean {
+            if (item !is ReadAheadItem.Data) {
+                queue.add(item)
+                return true
+            }
             while (!isStopped()) {
-                if (queue.offer(item, 200, TimeUnit.MILLISECONDS)) {
+                if (queuedBytes.get() < READ_AHEAD_MAX_BYTES) {
+                    queuedBytes.addAndGet(item.bytes.size.toLong())
+                    queue.add(item)
                     return true
+                }
+                queueLock.lock()
+                try {
+                    if (queuedBytes.get() >= READ_AHEAD_MAX_BYTES && !isStopped()) {
+                        spaceAvailable.await(50, TimeUnit.MILLISECONDS)
+                    }
+                } catch (_: InterruptedException) {
+                    return false
+                } finally {
+                    queueLock.unlock()
                 }
             }
             return false
@@ -1425,7 +1546,6 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             var producerPos = startPos
             var measuredBytes = 0L
             var activeReadNanos = 0L
-            var consecutiveSlowWindows = 0
             var reconnects = 0
             var terminalSent = false
             val buffer = ByteArray(IO_BUFFER_BYTES)
@@ -1445,14 +1565,14 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                         }
                         val (targetUrl, targetHeaders) = resolveRequestTarget(entry, urlState)
                         val req = buildUpstreamRequest(targetUrl, targetHeaders, "GET", rangeSpec)
-                        val nextCall = httpClient.newCall(req)
+                        val nextCall = mediaHttpClient.newCall(req)
                         activeCallRef.set(nextCall)
                         var nextResp = nextCall.execute()
                         if ((nextResp.code == 401 || nextResp.code == 403 || nextResp.code == 404 || nextResp.code == 410) && targetUrl != entry.url) {
                             nextResp.close()
                             urlState.resolvedUrl = null
                             val fallbackReq = buildUpstreamRequest(entry.url, entry.headers, "GET", rangeSpec)
-                            val fallbackCall = httpClient.newCall(fallbackReq)
+                            val fallbackCall = mediaHttpClient.newCall(fallbackReq)
                             activeCallRef.set(fallbackCall)
                             nextResp = fallbackCall.execute()
                         }
@@ -1521,19 +1641,17 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                             producerPos += read
                             reconnects = 0
 
-                            if (queue.size <= 4) {
+                            if (queuedBytes.get() <= READ_AHEAD_LOW_WATER_BYTES) {
                                 measuredBytes += read
                                 activeReadNanos += readElapsedNs
                             } else {
                                 measuredBytes = 0L
                                 activeReadNanos = 0L
-                                consecutiveSlowWindows = 0
                             }
 
                             val hostKeyUrl = resolveRequestTarget(entry, urlState).first
                             val canUpgradeNow =
                                 !isUnsuitable(urlState) &&
-                                    !urlState.requiresBoundedRanges &&
                                     acceptRanges &&
                                     totalLength > 0 &&
                                     isMediaStreamSuitableForParallel(contentType, totalLength) &&
@@ -1541,16 +1659,17 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                                     (computedEnd - producerPos + 1) >= MIN_PARALLEL_BYTES &&
                                     hostLimitFor(hostKeyUrl).get() > 1
 
-                            if (canUpgradeNow && measuredBytes >= MEASURE_MIN_BYTES && activeReadNanos >= MEASURE_MIN_NANOS) {
+                            val sampleReady =
+                                (measuredBytes >= MEASURE_MIN_BYTES && activeReadNanos >= MEASURE_MIN_NANOS) ||
+                                    activeReadNanos >= FORCE_SAMPLE_NANOS
+                            if (canUpgradeNow && sampleReady) {
                                 val bytesPerSec = (measuredBytes * 1_000_000_000L) / maxOf(1L, activeReadNanos)
-                                val bufferHeadroomLow = queue.size <= 4
-                                val severelyStarved = bytesPerSec < SEVERELY_STARVED_BYTES_PER_SECOND && queue.size <= 2
-                                if (bytesPerSec < SLOW_BYTES_PER_SECOND && bufferHeadroomLow) {
-                                    consecutiveSlowWindows += 1
-                                } else {
-                                    consecutiveSlowWindows = 0
-                                }
-                                if ((consecutiveSlowWindows >= 3 || severelyStarved) && (computedEnd - producerPos + 1) >= MIN_PARALLEL_BYTES) {
+                                val bufferedNow = queuedBytes.get()
+                                val shouldUpgrade =
+                                    (bytesPerSec < SLOW_BYTES_PER_SECOND && bufferedNow <= READ_AHEAD_LOW_WATER_BYTES) ||
+                                        (bytesPerSec < SEVERELY_STARVED_BYTES_PER_SECOND && bufferedNow <= READ_AHEAD_STARVED_BYTES)
+                                if (shouldUpgrade && (computedEnd - producerPos + 1) >= MIN_PARALLEL_BYTES) {
+                                    markSlowHost(hostKeyUrl)
                                     try { activeCallRef.get()?.cancel() } catch (_: Throwable) {}
                                     terminalSent = enqueueItem(ReadAheadItem.UpgradeParallel(producerPos))
                                     return@submit
@@ -1579,7 +1698,11 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                     if (shouldReconnect && !isStopped()) {
                         if (!urlState.requiresBoundedRanges) {
                             reconnects += 1
-                            try { Thread.sleep(250L * reconnects) } catch (_: InterruptedException) { break }
+                            // Resume immediately on first drop since Range: bytes=$producerPos- picks up seamlessly;
+                            // apply tiny pacing only if consecutive reconnects repeat back-to-back.
+                            if (reconnects > 1) {
+                                try { Thread.sleep(minOf(200L, 50L * reconnects)) } catch (_: InterruptedException) { break }
+                            }
                         }
                         continue
                     }
@@ -1614,6 +1737,10 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
                 }
                 when (item) {
                     is ReadAheadItem.Data -> {
+                        val remainingQueued = queuedBytes.addAndGet(-item.bytes.size.toLong())
+                        if (remainingQueued < READ_AHEAD_MAX_BYTES) {
+                            signalSpace()
+                        }
                         flushTracker.writeAndMaybeFlush(output, item.bytes, item.bytes.size)
                     }
                     is ReadAheadItem.UpgradeParallel -> {
@@ -1635,6 +1762,8 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             try { activeCallRef.get()?.cancel() } catch (_: Throwable) {}
             producerFuture.cancel(true)
             queue.clear()
+            queuedBytes.set(0L)
+            signalSpace()
         }
     }
 
@@ -1708,92 +1837,31 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         return atom
     }
 
+    private fun isKnownSlowHost(url: String): Boolean {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: return false
+        val markedAt = slowParallelHosts[host] ?: return false
+        if ((System.nanoTime() - markedAt) >= SLOW_HOST_TTL_NANOS) {
+            slowParallelHosts.remove(host)
+            return false
+        }
+        return true
+    }
+
+    private fun markSlowHost(url: String) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: return
+        if (slowParallelHosts.size >= MAX_SLOW_HOSTS) {
+            slowParallelHosts.clear()
+        }
+        slowParallelHosts[host] = System.nanoTime()
+    }
+
     private fun disableParallelForHost(url: String, urlState: UrlProbeState) {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "unknown"
         val atom = hostLimits.getOrPut(host) { AtomicInteger(MAX_CONNECTIONS) }
         atom.set(1)
         hostLimitDroppedAt[host] = System.nanoTime()
+        slowParallelHosts.remove(host)
         markUnsuitable(urlState)
-    }
-
-    private fun streamSingleRangeFallback(
-        socket: Socket,
-        output: OutputStream,
-        entry: StreamEntry,
-        startPos: Long,
-        endInclusive: Long,
-        cancelled: AtomicBoolean,
-        urlState: UrlProbeState? = null,
-        onClientWrite: (() -> Unit)? = null
-    ) {
-        var cursor = startPos
-        var reconnects = 0
-        val buffer = ByteArray(IO_BUFFER_BYTES)
-        val flushTracker = BufferedFlushTracker(onClientWrite)
-        while (!cancelled.get() && !socket.isClosed && (endInclusive < 0 || cursor <= endInclusive)) {
-            val boundedCap = urlState?.boundedChunkBytes?.let { minOf(MAX_CHUNK_BYTES.toLong(), it) } ?: MAX_CHUNK_BYTES.toLong()
-            val rangeSpec = if (urlState?.requiresBoundedRanges == true && endInclusive >= cursor) {
-                val chunkEnd = minOf(endInclusive, cursor + boundedCap - 1)
-                "bytes=$cursor-$chunkEnd"
-            } else if (endInclusive >= cursor) {
-                "bytes=$cursor-$endInclusive"
-            } else {
-                "bytes=$cursor-"
-            }
-            val (targetUrl, targetHeaders) = if (urlState != null) resolveRequestTarget(entry, urlState) else (entry.url to entry.headers)
-            val req = buildUpstreamRequest(targetUrl, targetHeaders, "GET", rangeSpec)
-            var call = httpClient.newCall(req)
-            try {
-                var res = call.execute()
-                if ((res.code == 401 || res.code == 403 || res.code == 404 || res.code == 410) && urlState != null && targetUrl != entry.url) {
-                    res.close()
-                    urlState.resolvedUrl = null
-                    call = httpClient.newCall(buildUpstreamRequest(entry.url, entry.headers, "GET", rangeSpec))
-                    res = call.execute()
-                }
-                res.use { activeRes ->
-                    if (activeRes.code != 206 && !(cursor == 0L && activeRes.code == 200)) {
-                        throw IOException("Fallback range failed with status ${activeRes.code}")
-                    }
-                    if (urlState != null) rememberResolvedUrl(entry, urlState, activeRes)
-                    val stream = activeRes.body?.byteStream() ?: throw IOException("Empty fallback body")
-                    while (!cancelled.get() && !socket.isClosed && (endInclusive < 0 || cursor <= endInclusive)) {
-                        val toRead = if (endInclusive >= 0) {
-                            minOf(buffer.size.toLong(), endInclusive - cursor + 1).toInt()
-                        } else {
-                            buffer.size
-                        }
-                        if (toRead <= 0) break
-                        val read = stream.read(buffer, 0, toRead)
-                        if (read < 0) break
-                        if (read == 0) continue
-                        flushTracker.writeAndMaybeFlush(output, buffer, read)
-                        cursor += read
-                        reconnects = 0
-                    }
-                }
-                if (endInclusive < 0 || cursor > endInclusive || cancelled.get() || socket.isClosed) {
-                    output.flush()
-                    return
-                }
-                if (urlState?.requiresBoundedRanges == true) {
-                    continue
-                }
-                if (reconnects >= MAX_UPSTREAM_RECONNECTS) {
-                    throw IOException("Fallback range truncated at $cursor of $endInclusive")
-                }
-                reconnects += 1
-                try { Thread.sleep(250L * reconnects) } catch (_: InterruptedException) { return }
-            } catch (e: IOException) {
-                try { call.cancel() } catch (_: Throwable) {}
-                if (cancelled.get() || socket.isClosed || reconnects >= MAX_UPSTREAM_RECONNECTS || endInclusive < cursor) {
-                    cancelled.set(true)
-                    throw e
-                }
-                reconnects += 1
-                try { Thread.sleep(250L * reconnects) } catch (_: InterruptedException) { return }
-            }
-        }
     }
 
     private fun streamParallelChunks(
@@ -1815,7 +1883,12 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
         val inFlightCalls = ConcurrentHashMap.newKeySet<Call>()
         val futures = ArrayDeque<Future<ByteArray>>()
         var nextChunkStart = startPos
-        var chunkSize = FIRST_CHUNK_BYTES
+        val effectiveMaxChunk = if (urlState.requiresBoundedRanges) {
+            minOf(MAX_PARALLEL_CHUNK_BYTES.toLong(), urlState.boundedChunkBytes).toInt().coerceAtLeast(1)
+        } else {
+            MAX_PARALLEL_CHUNK_BYTES
+        }
+        var chunkSize = minOf(FIRST_CHUNK_BYTES, effectiveMaxChunk)
 
         fun isAborted(): Boolean =
             cancelled.get() || (parentCancelled?.get() == true) || socket.isClosed || socket.isOutputShutdown
@@ -1825,7 +1898,7 @@ class LocalStreamProxyModule(reactContext: ReactApplicationContext) :
             val cStart = nextChunkStart
             val cEnd = minOf(endInclusive, cStart + chunkSize - 1)
             nextChunkStart = cEnd + 1
-            chunkSize = minOf(MAX_PARALLEL_CHUNK_BYTES, chunkSize * 2)
+            chunkSize = minOf(effectiveMaxChunk, chunkSize * 2)
 
             val fut = workerExecutor.submit(Callable {
                 fetchChunkBytes(entry, cStart, cEnd, cancelled, parentCancelled, inFlightCalls, urlState)

@@ -107,6 +107,11 @@ class MainApplication : Application(), ReactApplication {
     super.onCreate()
     // Must be first: capture crashes that happen during early startup too.
     installNativeCrashLogger()
+    try {
+      NetworkResilienceHelper.installReactNativeHttpFactory(this)
+    } catch (t: Throwable) {
+      Log.w("MainApplication", "Failed to install RN OkHttp factory: ${t.message}")
+    }
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
       ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
     } catch (e: IllegalArgumentException) {
@@ -131,6 +136,11 @@ class MainApplication : Application(), ReactApplication {
       ApplicationLifecycleDispatcher.onApplicationCreate(this)
     } catch (t: Throwable) {
       Log.e("MainApplication", "Expo modules init failed (kotlin-reflect ABI mismatch?): ${t.message}", t)
+    }
+    try {
+      NetworkResilienceHelper.installGlideHttpClient(this)
+    } catch (t: Throwable) {
+      Log.w("MainApplication", "Failed to install Glide OkHttp client: ${t.message}")
     }
   }
 

@@ -231,8 +231,8 @@ describe('Phase 2 Player Audit: Render Storms, Proxy Caching, Seek & Episode Swi
       true,
       { isLocalhost: true, isLocalProxy: true }
     );
-    expect(proxyOpts).toContain('--network-caching=4000');
-    expect(proxyOpts).toContain('--prefetch-buffer-size=16384');
+    expect(proxyOpts).toContain('--network-caching=8000');
+    expect(proxyOpts).toContain('--prefetch-buffer-size=32768');
     expect(proxyOpts).toContain('--prefetch-read-size=1048576');
     expect(proxyOpts.some((o) => o.startsWith('--http-referrer='))).toBe(false);
     expect(proxyOpts.some((o) => o.startsWith('--http-cookies='))).toBe(false);

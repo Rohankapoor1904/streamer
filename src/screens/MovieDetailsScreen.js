@@ -31,6 +31,7 @@ import { useDownloadApp } from '../context/DownloadContext';
 import { useTheme } from '../context/ThemeContext';
 import { darkTheme, lightTheme } from '../styles/theme';
 import { getTrailerId, extractYoutubeId } from '../utils/trailer';
+import { buildHeroImageCandidates, useImageRetry } from '../utils/useImageRetry';
 import { WebView } from 'react-native-webview';
 import { detectLanguagesFromFields } from '../utils/languages';
 import { getReleaseStatusInfo } from '../utils/releaseStatus';
@@ -75,12 +76,18 @@ export const shouldShowPlotToggle = (descriptionText, measuredLines, isExpanded)
 
 const EpisodeImage = React.memo(({ uri, fallbackUri, style, theme }) => {
   const [imgError, setImgError] = useState(false);
+  const [hardFailed, setHardFailed] = useState(false);
   const secureUri = uri && /^http:\/\//i.test(uri) ? uri.replace(/^http:\/\//i, 'https://') : uri;
   const secureFallback = fallbackUri && /^http:\/\//i.test(fallbackUri) ? fallbackUri.replace(/^http:\/\//i, 'https://') : fallbackUri;
 
   const finalUri = imgError ? secureFallback : (secureUri || secureFallback);
+  const { retryCount, scheduleRetry } = useImageRetry(finalUri, 2);
 
-  if (!finalUri) {
+  useEffect(() => {
+    setHardFailed(false);
+  }, [finalUri]);
+
+  if (!finalUri || hardFailed) {
     return (
       <View style={[style, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
         <Ionicons name="image-outline" size={22} color={theme.colors.textSecondary} />
@@ -90,6 +97,7 @@ const EpisodeImage = React.memo(({ uri, fallbackUri, style, theme }) => {
 
   return (
     <Image
+      key={`${finalUri}:${retryCount}`}
       source={{ uri: finalUri }}
       recyclingKey={finalUri}
       style={style}
@@ -99,6 +107,9 @@ const EpisodeImage = React.memo(({ uri, fallbackUri, style, theme }) => {
       onError={() => {
         if (!imgError && secureFallback && finalUri !== secureFallback) {
           setImgError(true);
+        } else {
+          setHardFailed(true);
+          scheduleRetry(() => setHardFailed(false));
         }
       }}
     />
@@ -292,6 +303,10 @@ const MovieDetailsScreen = ({ route, navigation }) => {
   const releaseStatus = useMemo(() => getReleaseStatusInfo(meta || item) || { isUnreleased: false, label: '' }, [meta, item]);
 
   const [heroImgError, setHeroImgError] = useState(false);
+  const heroCandidates = useMemo(() => buildHeroImageCandidates(meta, item), [meta, item]);
+  const [heroCandidateIdx, setHeroCandidateIdx] = useState(0);
+  const activeHeroUri = heroCandidates[heroCandidateIdx] || null;
+  const { retryCount: heroRetryCount, scheduleRetry: scheduleHeroRetry } = useImageRetry(activeHeroUri, 2);
 
   const availableSeasons = useMemo(() => {
     if (!Array.isArray(meta?.videos)) return [];
@@ -357,6 +372,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
 
   const initialMediaType = item?.type || type || 'movie';
   useEffect(() => {
+    setHeroCandidateIdx(0);
     setHeroImgError(false);
     setLogoImgError(false);
     void loadFullMeta(initialMediaType);
@@ -871,11 +887,7 @@ const MovieDetailsScreen = ({ route, navigation }) => {
           ) : (
             <>
               {(() => {
-                const imdbId = meta?.id || meta?.imdb_id || item?.id || item?.imdb_id;
-                const cleanImdbId = imdbId ? String(imdbId).split(':')[0] : null;
-                const rawBg = meta?.background || (cleanImdbId && /^tt\d+/.test(cleanImdbId) ? `https://images.metahub.space/background/medium/${cleanImdbId}/img` : meta?.poster);
-                const secureBg = rawBg && typeof rawBg === 'string' && /^http:\/\//i.test(rawBg) ? rawBg.replace(/^http:\/\//i, 'https://') : rawBg;
-                if (!isTransitionFinished || !secureBg || heroImgError) {
+                if (!isTransitionFinished || !activeHeroUri || heroImgError) {
                   return (
                     <View style={[styles.heroImage, { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.skeletonBase }]}>
                       <Ionicons name="film-outline" size={54} color={theme.colors.textTertiary} />
@@ -885,12 +897,23 @@ const MovieDetailsScreen = ({ route, navigation }) => {
                 }
                 return (
                   <Image
-                    source={{ uri: secureBg }}
+                    key={`${activeHeroUri}:${heroRetryCount}`}
+                    source={{ uri: activeHeroUri }}
                     style={[styles.heroImage, { backgroundColor: theme.colors.skeletonBase }]}
                     contentFit="cover"
                     cachePolicy="memory-disk"
                     transition={300}
-                    onError={() => setHeroImgError(true)}
+                    onError={() => {
+                      if (heroCandidateIdx + 1 < heroCandidates.length) {
+                        setHeroCandidateIdx(heroCandidateIdx + 1);
+                      } else {
+                        setHeroImgError(true);
+                        scheduleHeroRetry(() => {
+                          setHeroCandidateIdx(0);
+                          setHeroImgError(false);
+                        });
+                      }
+                    }}
                   />
                 );
               })()}
